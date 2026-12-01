@@ -153,6 +153,8 @@ export class SecurityManager {
       openAtLogin: true,
       edgeDropEnabled: true,
       edgeDropSide: 'right',
+      edgeDropVerticalPos: 50,
+      edgeDropHeight: 180,
       manualTailscaleIp: '',
       adbSilentInstall: false,
       hotkeyEnabled: true,
@@ -356,8 +358,15 @@ export class SecurityManager {
   updateSettings(partial: Partial<AppSettings>): AppSettings {
     const current = this.getSettings();
     const next: AppSettings = { ...current, ...partial };
+    next.edgeDropVerticalPos = clampNumber(next.edgeDropVerticalPos, 0, 100, 50);
+    next.edgeDropHeight = clampNumber(next.edgeDropHeight, 80, 400, 180);
     this.settings = next;
     fs.writeFileSync(this.settingsFilePath, JSON.stringify(next, null, 2), 'utf8');
     return { ...next };
   }
+}
+
+function clampNumber(value: number, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
 }

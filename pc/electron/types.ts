@@ -11,6 +11,8 @@ export interface AppSettings {
   openAtLogin: boolean;
   edgeDropEnabled: boolean;
   edgeDropSide: 'right' | 'left';
+  edgeDropVerticalPos: number;
+  edgeDropHeight: number;
   manualTailscaleIp: string;
   adbSilentInstall: boolean;
   hotkeyEnabled: boolean;

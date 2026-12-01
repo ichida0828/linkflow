@@ -28,6 +28,8 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(defaults.autoCopyReceivedImages).toBe(true);
     expect(defaults.edgeDropEnabled).toBe(true);
     expect(defaults.edgeDropSide).toBe('right');
+    expect(defaults.edgeDropVerticalPos).toBe(50);
+    expect(defaults.edgeDropHeight).toBe(180);
     expect(defaults.hotkeyEnabled).toBe(true);
     expect(defaults.hotkey).toBe('CommandOrControl+Shift+S');
     expect(defaults.meteredSyncMode).toBe('thumbnail_only');
@@ -38,6 +40,8 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
       autoCopyReceivedImages: false,
       edgeDropEnabled: false,
       edgeDropSide: 'left',
+      edgeDropVerticalPos: 85,
+      edgeDropHeight: 260,
       hotkeyEnabled: false,
       hotkey: 'CommandOrControl+Alt+S',
       meteredSyncMode: 'manual_only',
@@ -54,6 +58,16 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(reloaded.autoCopyReceivedImages).toBe(false);
     expect(reloaded.edgeDropEnabled).toBe(false);
     expect(reloaded.edgeDropSide).toBe('left');
+    expect(reloaded.edgeDropVerticalPos).toBe(85);
+    expect(reloaded.edgeDropHeight).toBe(260);
+
+    // 範囲外の値は安全にクランプされること
+    const clamped = manager2.updateSettings({
+      edgeDropVerticalPos: 150,
+      edgeDropHeight: 30
+    });
+    expect(clamped.edgeDropVerticalPos).toBe(100);
+    expect(clamped.edgeDropHeight).toBe(80);
     expect(reloaded.hotkeyEnabled).toBe(false);
     expect(reloaded.hotkey).toBe('CommandOrControl+Alt+S');
     expect(reloaded.meteredSyncMode).toBe('manual_only');

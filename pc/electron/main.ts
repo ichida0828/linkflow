@@ -221,7 +221,9 @@ class LinkFlowAppController {
       devServerUrl: this.devServerUrl,
       distHtmlPath: this.distHtmlPath,
       side: settings.edgeDropSide,
-      enabled: settings.edgeDropEnabled
+      enabled: settings.edgeDropEnabled,
+      verticalPos: settings.edgeDropVerticalPos,
+      barHeight: settings.edgeDropHeight
     });
 
     this.registerIpcHandlers();
@@ -682,8 +684,18 @@ class LinkFlowAppController {
       if (partial.hotkey !== undefined || partial.hotkeyEnabled !== undefined) {
         this.registerGlobalHotkey(updated.hotkeyEnabled, updated.hotkey);
       }
-      if (partial.edgeDropEnabled !== undefined || partial.edgeDropSide !== undefined) {
-        this.edgeDrop.syncSettings(updated.edgeDropEnabled, updated.edgeDropSide);
+      if (
+        partial.edgeDropEnabled !== undefined ||
+        partial.edgeDropSide !== undefined ||
+        partial.edgeDropVerticalPos !== undefined ||
+        partial.edgeDropHeight !== undefined
+      ) {
+        this.edgeDrop.syncSettings(
+          updated.edgeDropEnabled,
+          updated.edgeDropSide,
+          updated.edgeDropVerticalPos,
+          updated.edgeDropHeight
+        );
       }
       if (partial.manualTailscaleIp !== undefined) {
         this.discovery.refreshLocalHosts();
@@ -868,7 +880,12 @@ class LinkFlowAppController {
             const next = this.security.updateSettings({
               edgeDropEnabled: !settings.edgeDropEnabled
             });
-            this.edgeDrop.syncSettings(next.edgeDropEnabled, next.edgeDropSide);
+            this.edgeDrop.syncSettings(
+              next.edgeDropEnabled,
+              next.edgeDropSide,
+              next.edgeDropVerticalPos,
+              next.edgeDropHeight
+            );
             this.broadcastState();
             rebuildMenu();
           }
