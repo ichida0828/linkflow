@@ -43,16 +43,9 @@ import type {
   TransferRecord
 } from './types';
 
-// 16x16 のシンプルな SVG トレイアイコン（外部ファイル不要）
-const TRAY_ICON_SVG =
-  'data:image/svg+xml;base64,' +
-  Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-      <rect width="32" height="32" rx="8" fill="#2563eb"/>
-      <path d="M9 12h10l-3-3m3 3-3 3M23 20H13l3 3m-3-3 3-3" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-    </svg>`,
-    'utf8'
-  ).toString('base64');
+// 32x32 のシンプルな PNG トレイ／ウィンドウアイコン（Windows の nativeImage は SVG 非対応のため PNG を使用）
+const TRAY_ICON_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAKRSURBVFhH1Zc9bBMxFMczMnZkCxJ3sDIipm5siJEBKa3dAbaKpUhIKAsLIFWCobCwMJQBhFhgBCSkslWCgS5VBpCSO6cNaSkH+Tijd7Gvznu+8zmEgb/0U5T4nd/z8/Nzrlb7XxWsdM6f5mLRBNvMVfVGdDJgnWshE29CLmQhTGwFy9HNs432KTzHTKo3egshF82Qi4Q4c9LdgMDxnJUFaQ153KMTe5GELL6C53YqZNHSbKsupIl9FEo5xxPMg3Xsi2iSdr+VX7ixJx+8OpKXmj0yhoFCxj5zQcHMsuePXv+UoF+DVPL1PhlHJOFKdA77zgQpsjzgBJxqVQki4N2X2LdavV/qTdaeHHoFQbIAzQMbwd6++JDIjzuDSuy2R3kQaSrlvec/qOOc7sZUANDBsBE4/xsNRqnFcU47d666HTaQV+9+J6ss41NrKEfj4wC2d4dkzin0NsDFQgY9gSPYP0pz53AssQ1Bd8gzrHOZDJawuLafObh4az/7Dp/ezuE0LMerkwzALWcxsGGu9P3n39lvug/4OFdM2jOkwjJIwGm+82xS5bpW7pdWPQVOXhaAar/EwAQ791ypHRYtqVOQNSFqoLj+sC/HRnV/647JCSgCjrKuFQwUvzqItVrARQsbaPYODO8zSNcKIqk3WifyAMrugc13xw1pnEq583VIVlrG6uMDMie5D6ApYCMT717vAI7+VAAgiAobmuAgoPqxTRUCJrax70yuLABmEAV768S6ei3brYiBPYW9vf30kIy5QbegTQEXm/TBOcDE1lTlFwmM5h5E5ry3gH2VSr2Q0Mm8gReUCiu3KWvTLH5LJ3UT8PhLacH5CCZS2+L+3wjvj7rP/wtBVtRpgS3Kgd99U/0HjCDEVbuAjdAAAAAASUVORK5CYII=';
 
 const PHOTO_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i;
 
@@ -250,8 +243,13 @@ class LinkFlowAppController {
     if (!this.mainWindow || this.mainWindow.isDestroyed()) {
       this.createMainWindow();
     }
-    this.mainWindow?.show();
-    this.mainWindow?.focus();
+    if (!this.mainWindow) return;
+    if (this.mainWindow.isMinimized()) {
+      this.mainWindow.restore();
+    }
+    this.mainWindow.show();
+    this.mainWindow.moveTop();
+    this.mainWindow.focus();
   }
 
   private syncClientFromPaired(): void {
@@ -785,7 +783,7 @@ class LinkFlowAppController {
       const cachedPath = await this.ensureCachedFullPhoto(photo);
       let icon = nativeImage.createFromPath(cachedPath);
       if (icon.isEmpty()) {
-        icon = nativeImage.createFromDataURL(TRAY_ICON_SVG);
+        icon = nativeImage.createFromDataURL(TRAY_ICON_PNG);
       } else {
         icon = icon.resize({ width: 96 });
       }
@@ -817,8 +815,9 @@ class LinkFlowAppController {
       height: 700,
       minWidth: 760,
       minHeight: 540,
+      center: true,
       title: `LinkFlow (${os.hostname()})`,
-      icon: nativeImage.createFromDataURL(TRAY_ICON_SVG),
+      icon: nativeImage.createFromDataURL(TRAY_ICON_PNG),
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
@@ -827,6 +826,13 @@ class LinkFlowAppController {
     });
 
     win.setMenuBarVisibility(false);
+
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.show();
+        win.focus();
+      }
+    });
 
     if (this.devServerUrl) {
       void win.loadURL(this.devServerUrl);
@@ -845,7 +851,7 @@ class LinkFlowAppController {
   }
 
   private createTray(): void {
-    const icon = nativeImage.createFromDataURL(TRAY_ICON_SVG);
+    const icon = nativeImage.createFromDataURL(TRAY_ICON_PNG);
     const tray = new Tray(icon);
     tray.setToolTip('LinkFlow - PC & Android ワイヤレス連携');
 
@@ -898,7 +904,11 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
-    void controller.init();
+    void controller.init().catch((err) => {
+      console.error('LinkFlow 初期化エラー:', err);
+      dialog.showErrorBox('LinkFlow 起動エラー', err instanceof Error ? err.message : String(err));
+      app.quit();
+    });
   });
 
   app.on('before-quit', () => {

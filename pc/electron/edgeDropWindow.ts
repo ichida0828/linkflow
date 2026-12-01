@@ -87,7 +87,13 @@ export class EdgeDropWindowManager {
     });
 
     win.setAlwaysOnTop(true, 'floating');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    if (process.platform !== 'win32') {
+      try {
+        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      } catch {
+        // 未対応環境は無視
+      }
+    }
 
     if (this.devServerUrl) {
       const targetUrl = new URL(this.devServerUrl);
