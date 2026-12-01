@@ -1,15 +1,21 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 
-/** LinkFlow 通信プロトコル定数（Phase 1 / v1） */
+/** LinkFlow 通信プロトコル定数（Phase 1 / v1 + Phase 2 拡張） */
 export const PROTOCOL_VERSION = 1 as const;
 export const PC_SERVER_PORT = 51820;
 export const ANDROID_SERVER_PORT = 51821;
 export const MDNS_SERVICE_TYPE = 'linkflow';
 export const PAIR_TOKEN_TTL_MS = 5 * 60 * 1000; // 5分
 export const WS_KEEPALIVE_INTERVAL_MS = 15 * 1000; // 15秒
+export const CLIPBOARD_TEXT_MAX_BYTES = 256 * 1024; // 256KB
+export const CLIPBOARD_IMAGE_MAX_BYTES = 8 * 1024 * 1024; // 8MB
+export const CLIPBOARD_LOOP_COOLDOWN_MS = 3000; // 3秒
 
 export type TransferKind = 'photo' | 'file' | 'apk';
 export type TransportType = 'lan' | 'tethering' | 'tailscale';
+export type ClipboardOrigin = 'pc' | 'android';
+export type FindPhoneAction = 'start' | 'stop';
 
 /** QR ペアリング URI 内のペイロード */
 export interface PairingQrPayload {
@@ -135,13 +141,229 @@ export interface WsPongMessage {
   ts: number;
 }
 
+/** Phase 2: ユニバーサルクリップボード（WS メッセージ） */
+export interface ClipboardSyncMessage {
+  type: 'clipboard_sync';
+  kind: 'text';
+  text: string;
+  hash: string;
+  origin: ClipboardOrigin;
+  ts: number;
+}
+
+/** Phase 2: POST /api/clipboard テキストリクエスト */
+export interface ClipboardTextRequest {
+  kind: 'text';
+  text: string;
+  hash: string;
+  origin: ClipboardOrigin;
+}
+
+/** Phase 2: POST /api/clipboard レスポンス */
+export interface ClipboardResponse {
+  ok: boolean;
+  hash: string;
+}
+
+/** Phase 2: 通知ミラーリング（WS: Android -> PC） */
+export interface NotificationPostedMessage {
+  type: 'notification_posted';
+  key: string;
+  packageName: string;
+  appName: string;
+  title: string;
+  text: string;
+  otpCode: string | null;
+  canReply: boolean;
+  postedAt: number;
+}
+
+/** Phase 2: 通知削除（WS: Android -> PC） */
+export interface NotificationRemovedMessage {
+  type: 'notification_removed';
+  key: string;
+}
+
+/** Phase 2: 通知簡易返信（WS: PC -> Android） */
+export interface NotificationReplyMessage {
+  type: 'notification_reply';
+  key: string;
+  text: string;
+}
+
+/** Phase 2: POST /api/notifications/reply リクエスト */
+export interface NotificationReplyRequest {
+  key: string;
+  text: string;
+}
+
+/** Phase 2: POST /api/notifications/reply レスポンス */
+export interface NotificationReplyResponse {
+  ok: boolean;
+}
+
+/** Phase 2: スマホ -> PC リモコン入力コマンド */
+export type RemoteMouseButton = 'left' | 'right' | 'middle';
+export type RemoteKeyName =
+  | 'enter'
+  | 'backspace'
+  | 'tab'
+  | 'escape'
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'space'
+  | 'copy'
+  | 'paste'
+  | 'undo'
+  | 'select_all'
+  | 'alt_tab'
+  | 'win_d';
+export type RemoteMediaCommand =
+  | 'play_pause'
+  | 'next'
+  | 'prev'
+  | 'vol_up'
+  | 'vol_down'
+  | 'vol_mute';
+export type RemotePowerCommand = 'lock' | 'sleep';
+
+export type RemoteInputCommand =
+  | { type?: 'remote_input'; action: 'mouse_move'; dx: number; dy: number }
+  | { type?: 'remote_input'; action: 'mouse_click'; button: RemoteMouseButton; doubleClick?: boolean }
+  | { type?: 'remote_input'; action: 'mouse_scroll'; dx: number; dy: number }
+  | { type?: 'remote_input'; action: 'text_input'; text: string }
+  | { type?: 'remote_input'; action: 'key_press'; key: RemoteKeyName }
+  | { type?: 'remote_input'; action: 'media'; command: RemoteMediaCommand }
+  | { type?: 'remote_input'; action: 'power'; command: RemotePowerCommand };
+
+export type RemoteInputWsMessage = RemoteInputCommand & { type: 'remote_input' };
+
+/** Phase 2: Android ステータス（電池残量・充電状態） */
+export interface DeviceStatusMessage {
+  type: 'device_status';
+  batteryLevel: number;
+  isCharging: boolean;
+  ts: number;
+}
+
+/** Phase 2: スマホを鳴らして探す（WS: PC -> Android） */
+export interface FindPhoneMessage {
+  type: 'find_phone';
+  action: FindPhoneAction;
+}
+
+/** Phase 2: POST /api/find-phone リクエスト */
+export interface FindPhoneRequest {
+  action: FindPhoneAction;
+}
+
+/** Phase 2: POST /api/find-phone レスポンス */
+export interface FindPhoneResponse {
+  ok: boolean;
+  active: boolean;
+}
+
 export type WsMessage =
   | WsHelloMessage
   | WsNetworkStatusMessage
   | WsPhotoAddedMessage
   | WsOpenUrlMessage
   | WsPingMessage
-  | WsPongMessage;
+  | WsPongMessage
+  | ClipboardSyncMessage
+  | NotificationPostedMessage
+  | NotificationRemovedMessage
+  | NotificationReplyMessage
+  | RemoteInputWsMessage
+  | DeviceStatusMessage
+  | FindPhoneMessage;
+
+/**
+ * テキスト（UTF-8）の SHA-256 を小文字64桁 hex で返す。
+ */
+export function hashClipboardText(text: string): string {
+  return crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex').toLowerCase();
+}
+
+/**
+ * バイナリバッファの SHA-256 を小文字64桁 hex で返す。
+ */
+export function hashClipboardBuffer(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+}
+
+const VALID_MOUSE_BUTTONS = new Set<string>(['left', 'right', 'middle']);
+const VALID_REMOTE_KEYS = new Set<string>([
+  'enter',
+  'backspace',
+  'tab',
+  'escape',
+  'up',
+  'down',
+  'left',
+  'right',
+  'space',
+  'copy',
+  'paste',
+  'undo',
+  'select_all',
+  'alt_tab',
+  'win_d'
+]);
+const VALID_MEDIA_COMMANDS = new Set<string>([
+  'play_pause',
+  'next',
+  'prev',
+  'vol_up',
+  'vol_down',
+  'vol_mute'
+]);
+const VALID_POWER_COMMANDS = new Set<string>(['lock', 'sleep']);
+
+/**
+ * Phase 2 リモコン入力ペイロード（WS / REST 共通）が仕様準拠か検証する。
+ */
+export function isValidRemoteInput(payload: unknown): payload is RemoteInputCommand {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return false;
+  }
+  const obj = payload as Record<string, unknown>;
+  if (obj.type !== undefined && obj.type !== 'remote_input') {
+    return false;
+  }
+  if (typeof obj.action !== 'string') {
+    return false;
+  }
+
+  switch (obj.action) {
+    case 'mouse_move':
+    case 'mouse_scroll':
+      return (
+        typeof obj.dx === 'number' &&
+        Number.isFinite(obj.dx) &&
+        typeof obj.dy === 'number' &&
+        Number.isFinite(obj.dy)
+      );
+    case 'mouse_click':
+      return (
+        typeof obj.button === 'string' &&
+        VALID_MOUSE_BUTTONS.has(obj.button) &&
+        (obj.doubleClick === undefined || typeof obj.doubleClick === 'boolean')
+      );
+    case 'text_input':
+      return typeof obj.text === 'string' && obj.text.length <= 16384;
+    case 'key_press':
+      return typeof obj.key === 'string' && VALID_REMOTE_KEYS.has(obj.key);
+    case 'media':
+      return typeof obj.command === 'string' && VALID_MEDIA_COMMANDS.has(obj.command);
+    case 'power':
+      return typeof obj.command === 'string' && VALID_POWER_COMMANDS.has(obj.command);
+    default:
+      return false;
+  }
+}
 
 /**
  * 証明書フィンガープリントが「コロンなし小文字64桁 hex」形式か検証する。

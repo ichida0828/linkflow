@@ -5,11 +5,17 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import app.linkflow.android.data.AuthStore
+import app.linkflow.android.data.BatteryMonitor
+import app.linkflow.android.data.ClipboardHelper
 import app.linkflow.android.data.FileReceiver
+import app.linkflow.android.data.FindPhoneRinger
+import app.linkflow.android.data.LocalHttpServer
 import app.linkflow.android.data.MediaRepository
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
+import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.TlsHelper
+import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.service.LinkFlowService
 
 /**
@@ -25,6 +31,12 @@ class LinkFlowApp : Application() {
         private set
     lateinit var fileReceiver: FileReceiver
         private set
+    lateinit var clipboardHelper: ClipboardHelper
+        private set
+    lateinit var batteryMonitor: BatteryMonitor
+        private set
+    lateinit var findPhoneRinger: FindPhoneRinger
+        private set
     lateinit var pcClient: PcClient
         private set
 
@@ -38,11 +50,26 @@ class LinkFlowApp : Application() {
         networkMonitor = NetworkMonitor(this)
         mediaRepository = MediaRepository(this)
         fileReceiver = FileReceiver(this)
+        clipboardHelper = ClipboardHelper(this)
+        batteryMonitor = BatteryMonitor(this)
+        findPhoneRinger = FindPhoneRinger(this)
         pcClient = PcClient(
             authStore = authStore,
             networkMonitor = networkMonitor,
             tlsIdentityProvider = { tlsIdentity },
             onOpenUrlFromPc = { url -> openUrlOnDevice(url) },
+            onClipboardTextFromPc = { text, hash, _ ->
+                if (authStore.clipboardSyncEnabled) {
+                    clipboardHelper.applyRemoteText(text, hash)
+                }
+            },
+            onNotificationReplyFromPc = { key, text ->
+                handleNotificationReply(key, text)
+            },
+            onFindPhoneFromPc = { action ->
+                handleFindPhoneAction(action)
+            },
+            batteryStatusProvider = { batteryMonitor.status.value },
         )
     }
 
@@ -53,6 +80,18 @@ class LinkFlowApp : Application() {
         runCatching {
             startActivity(intent)
         }
+    }
+
+    fun handleNotificationReply(key: String, text: String): LocalHttpServer.NotificationReplyOutcome {
+        val listener = LinkFlowNotificationListener.instance
+            ?: return LocalHttpServer.NotificationReplyOutcome.NOT_FOUND
+        return listener.replyToNotification(key, text)
+    }
+
+    fun handleFindPhoneAction(action: String): Boolean = when (action) {
+        Protocol.FIND_PHONE_START -> findPhoneRinger.startRinging()
+        Protocol.FIND_PHONE_STOP -> findPhoneRinger.stopRinging()
+        else -> findPhoneRinger.isActive()
     }
 
     fun syncForegroundServiceState() {

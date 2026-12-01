@@ -157,4 +157,64 @@ class PcClientTest {
         assertEquals(content.size.toString(), recorded.getHeader("X-File-Size"))
         assertEquals("binary-image-bytes", recorded.body.readUtf8())
     }
+
+    @Test
+    fun phase2ClipboardAndRemoteInputRestFallback_sendExpectedPayloads() = runBlocking {
+        authStore.savePairing(
+            pcId = "pc-uuid",
+            pcName = "WORK-PC",
+            authToken = "bearer-secret",
+            pcCertFingerprint = pcIdentity.fingerprint,
+            hosts = listOf("127.0.0.1"),
+            pcPort = mockServer.port,
+        )
+
+        val clipText = "テストクリップボード"
+        val clipHash = Protocol.sha256Hex(clipText)
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"hash":"$clipHash"}"""),
+        )
+        val textRes = pcClient.sendClipboardText(clipText, clipHash)
+        assertTrue(textRes.isSuccess)
+        assertEquals(clipHash, textRes.getOrThrow())
+
+        val clipTextReq = mockServer.takeRequest()
+        assertEquals("/api/clipboard", clipTextReq.path)
+        assertEquals("Bearer bearer-secret", clipTextReq.getHeader("Authorization"))
+        val clipTextBody = JSONObject(clipTextReq.body.readUtf8())
+        assertEquals("text", clipTextBody.getString("kind"))
+        assertEquals("android", clipTextBody.getString("origin"))
+        assertEquals(clipText, clipTextBody.getString("text"))
+
+        val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val pngHash = Protocol.sha256Hex(fakePng)
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"hash":"$pngHash"}"""),
+        )
+        val imgRes = pcClient.sendClipboardImage(fakePng, pngHash)
+        assertTrue(imgRes.isSuccess)
+        val clipImgReq = mockServer.takeRequest()
+        assertEquals("/api/clipboard", clipImgReq.path)
+        assertEquals("image/png", clipImgReq.getHeader("Content-Type"))
+        assertEquals(pngHash, clipImgReq.getHeader("X-Clipboard-Hash"))
+        assertEquals("android", clipImgReq.getHeader("X-Clipboard-Origin"))
+
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true}"""),
+        )
+        val remoteRes = pcClient.sendRemoteInput(Protocol.RemoteInputCommand.KeyPress("enter"))
+        assertTrue(remoteRes.isSuccess)
+        val remoteReq = mockServer.takeRequest()
+        assertEquals("/api/remote-input", remoteReq.path)
+        assertEquals("Bearer bearer-secret", remoteReq.getHeader("Authorization"))
+        val remoteBody = JSONObject(remoteReq.body.readUtf8())
+        assertEquals("key_press", remoteBody.getString("action"))
+        assertEquals("enter", remoteBody.getString("key"))
+    }
 }

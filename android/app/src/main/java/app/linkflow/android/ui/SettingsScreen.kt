@@ -1,5 +1,7 @@
 package app.linkflow.android.ui
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,11 +14,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -25,17 +33,24 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.PcClient
+import app.linkflow.android.service.LinkFlowNotificationListener
 
 @Composable
 fun SettingsScreen(
@@ -48,13 +63,36 @@ fun SettingsScreen(
     onOpenPairing: () -> Unit,
     onPairingCleared: () -> Unit,
 ) {
+    val context = LocalContext.current
+
     var deviceName by remember { mutableStateOf(authStore.getDeviceName()) }
     var manualIp by remember { mutableStateOf(authStore.manualPcIp.orEmpty()) }
     var tailscaleIp by remember { mutableStateOf(authStore.pcTailscaleIp.orEmpty()) }
     var meteredSyncMode by remember { mutableStateOf(authStore.meteredSyncMode) }
     var serviceEnabled by remember { mutableStateOf(authStore.serviceEnabled) }
+    var clipboardSyncEnabled by remember { mutableStateOf(authStore.clipboardSyncEnabled) }
+    var notificationMirrorEnabled by remember { mutableStateOf(authStore.notificationMirrorEnabled) }
+    var notificationFilterMode by remember { mutableStateOf(authStore.notificationFilterMode) }
+    var allowedPackages by remember { mutableStateOf(authStore.allowedNotificationPackages.toList().sorted()) }
+    var packageInput by remember { mutableStateOf("") }
+    var hasNotificationAccess by remember {
+        mutableStateOf(LinkFlowNotificationListener.isNotificationAccessEnabled(context))
+    }
     var savedMessage by remember { mutableStateOf<String?>(null) }
     var showUnpairDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationAccess = LinkFlowNotificationListener.isNotificationAccessEnabled(context)
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose {
+            owner?.lifecycle?.removeObserver(observer)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -221,6 +259,221 @@ fun SettingsScreen(
                             onServiceToggle(checked)
                         },
                     )
+                }
+            }
+        }
+
+        // ユニバーサルクリップボード同期設定
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ユニバーサルクリップボード同期",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "PC とスマホ間でテキスト・画像を自動同期し、アプリ復帰時にも変化を送信します",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = clipboardSyncEnabled,
+                        onCheckedChange = { checked ->
+                            clipboardSyncEnabled = checked
+                            authStore.clipboardSyncEnabled = checked
+                        },
+                    )
+                }
+            }
+        }
+
+        // 通知ミラーリング・OTP 連携設定
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "通知ミラーリング・認証コード連携",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "通知アクセス権限",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = if (hasNotificationAccess) "許可済み" else "未許可（通知の転送には許可が必要です）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasNotificationAccess) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
+                        },
+                    ) {
+                        Text("権限設定を開く")
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "通知ミラーリング",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "受信通知・OTP 認証コードを PC へ転送し、簡易返信に対応します",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = notificationMirrorEnabled,
+                        onCheckedChange = { checked ->
+                            notificationMirrorEnabled = checked
+                            authStore.notificationMirrorEnabled = checked
+                        },
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "転送対象の範囲",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    listOf(
+                        AuthStore.FILTER_MODE_ALL to "すべてのアプリ",
+                        AuthStore.FILTER_MODE_ALLOWLIST to "許可アプリ限定",
+                    ).forEach { (modeValue, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = notificationFilterMode == modeValue,
+                                    onClick = {
+                                        notificationFilterMode = modeValue
+                                        authStore.notificationFilterMode = modeValue
+                                    },
+                                    role = Role.RadioButton,
+                                )
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = notificationFilterMode == modeValue,
+                                onClick = null,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(text = label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+
+                if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = packageInput,
+                            onValueChange = { packageInput = it },
+                            label = { Text("パッケージ名（例 jp.naver.line.android）") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                val pkg = packageInput.trim()
+                                if (pkg.isNotEmpty()) {
+                                    val updated = (authStore.allowedNotificationPackages + pkg).toSortedSet()
+                                    authStore.allowedNotificationPackages = updated
+                                    allowedPackages = updated.toList()
+                                    packageInput = ""
+                                }
+                            },
+                            enabled = packageInput.isNotBlank(),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "追加")
+                        }
+                    }
+
+                    if (allowedPackages.isEmpty()) {
+                        Text(
+                            text = "許可パッケージが未登録のため通知は転送されません",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            allowedPackages.forEach { pkg ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = pkg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val updated = (authStore.allowedNotificationPackages - pkg).toSortedSet()
+                                            authStore.allowedNotificationPackages = updated
+                                            allowedPackages = updated.toList()
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "削除",
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

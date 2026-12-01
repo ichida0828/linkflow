@@ -204,3 +204,116 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
   ```json
   { "type": "pong", "ts": 1733000000000 }
   ```
+
+---
+
+## 7. Phase 2 拡張仕様（ユニバーサルクリップボード・通知・リモコン・ステータス）
+
+Phase 1（v1）と完全後方互換を保ったまま、以下の REST エンドポイントおよび WebSocket イベントを追加する。すべての保護エンドポイントは Phase 1 同様 `Authorization: Bearer <authToken>` 必須（不正時は `401 Unauthorized`）。
+
+### 7.1 ユニバーサルクリップボード（双方向・ループ防止付き）
+
+- ループ防止のため、すべてのクリップボード同期メッセージに `origin`（`"pc"` または `"android"`）と `hash`（コンテンツの SHA-256 小文字64桁 hex）を付与する。受信側は「直前に相手から適用した `hash` と一致する変化」を 3 秒間無視する。
+- **WebSocket `clipboard_sync`（双方向・テキスト用）**:
+  ```json
+  {
+    "type": "clipboard_sync",
+    "kind": "text",
+    "text": "同期するテキスト（UTF-8 最大 256KB）",
+    "hash": "<64hex>",
+    "origin": "pc",
+    "ts": 1733000000000
+  }
+  ```
+  ※ テキストの SHA-256 は `UTF-8` バイト列から算出する。
+- **REST `POST /api/clipboard`（PC `:51820`・Android `:51821` 双方 / `Bearer` 認証必須）**:
+  - **テキスト送信時（`Content-Type: application/json`）**:
+    ```json
+    {
+      "kind": "text",
+      "text": "同期するテキスト",
+      "hash": "<64hex>",
+      "origin": "pc"
+    }
+    ```
+  - **画像送信時（`Content-Type: image/png`、生 PNG バイナリ最大 8MB）**:
+    - ヘッダ `X-Clipboard-Hash: <64hex>`（省略時は受信側が PNG バイト列の SHA-256 を算出）
+    - ヘッダ `X-Clipboard-Origin: pc` | `android`
+  - **レスポンス `200 OK`**:
+    ```json
+    { "ok": true, "hash": "<64hex>" }
+    ```
+
+### 7.2 通知ミラーリング・認証コード（OTP）自動抽出・簡易返信
+
+- **WebSocket `notification_posted`（Android → PC）**:
+  ```json
+  {
+    "type": "notification_posted",
+    "key": "<sbn.key>",
+    "packageName": "jp.naver.line.android",
+    "appName": "LINE",
+    "title": "送信者名",
+    "text": "メッセージ本文",
+    "otpCode": "123456",
+    "canReply": true,
+    "postedAt": 1733000000000
+  }
+  ```
+  ※ `otpCode` は認証コード未検出時 `null`。
+- **WebSocket `notification_removed`（Android → PC）**:
+  ```json
+  {
+    "type": "notification_removed",
+    "key": "<sbn.key>"
+  }
+  ```
+- **WebSocket `notification_reply`（PC → Android）** ＆ **REST フォールバック `POST /api/notifications/reply`（Android `:51821` / `Bearer` 認証必須）**:
+  - WebSocket メッセージ:
+    ```json
+    {
+      "type": "notification_reply",
+      "key": "<sbn.key>",
+      "text": "了解！"
+    }
+    ```
+  - REST `POST /api/notifications/reply`:
+    - リクエスト JSON: `{ "key": "<sbn.key>", "text": "了解！" }`
+    - レスポンス `200 OK`: `{ "ok": true }`（返信対象が見つからない・送信失敗時は `404` または `400`）
+
+### 7.3 スマホ → PC リモコン
+
+- **WebSocket `remote_input`（Android → PC）** ＆ **REST フォールバック `POST /api/remote-input`（PC `:51820` / `Bearer` 認証必須）**:
+  - リクエスト JSON / WS ペイロード（`type` は `"remote_input"`、REST 時は `type` 省略可）：
+    - マウス相対移動: `{ "type": "remote_input", "action": "mouse_move", "dx": 12, "dy": -8 }`
+    - クリック: `{ "type": "remote_input", "action": "mouse_click", "button": "left" | "right" | "middle", "doubleClick": false }`
+    - スクロール: `{ "type": "remote_input", "action": "mouse_scroll", "dx": 0, "dy": -120 }`
+    - テキスト入力（日本語・Unicode 可）: `{ "type": "remote_input", "action": "text_input", "text": "こんにちは" }`
+    - 特殊キー: `{ "type": "remote_input", "action": "key_press", "key": "enter" | "backspace" | "tab" | "escape" | "up" | "down" | "left" | "right" | "space" | "copy" | "paste" | "undo" | "select_all" | "alt_tab" | "win_d" }`
+    - メディア／音量: `{ "type": "remote_input", "action": "media", "command": "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "vol_mute" }`
+    - 電源: `{ "type": "remote_input", "action": "power", "command": "lock" | "sleep" }`
+  - REST レスポンス `200 OK`: `{ "ok": true }`（不正 action や無効化中 `power` は `400` / `403`）
+
+### 7.4 ステータス連携（電池残量・スマホを探す）
+
+- **WebSocket `device_status`（Android → PC）**:
+  ```json
+  {
+    "type": "device_status",
+    "batteryLevel": 78,
+    "isCharging": true,
+    "ts": 1733000000000
+  }
+  ```
+- **WebSocket `find_phone`（PC → Android）** ＆ **REST フォールバック `POST /api/find-phone`（Android `:51821` / `Bearer` 認証必須）**:
+  - WebSocket メッセージ:
+    ```json
+    {
+      "type": "find_phone",
+      "action": "start"
+    }
+    ```
+    ※ `action` は `"start"` または `"stop"`。
+  - REST `POST /api/find-phone`:
+    - リクエスト JSON: `{ "action": "start" | "stop" }`
+    - レスポンス `200 OK`: `{ "ok": true, "active": true | false }`

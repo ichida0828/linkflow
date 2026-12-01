@@ -57,7 +57,14 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_METERED_SYNC_MODE = "metered_sync_mode"
         private const val KEY_DATA_SAVER_ON_METERED = "data_saver_on_metered"
         private const val KEY_SERVICE_ENABLED = "service_enabled"
+        private const val KEY_CLIPBOARD_SYNC_ENABLED = "clipboard_sync_enabled"
+        private const val KEY_NOTIFICATION_MIRROR_ENABLED = "notification_mirror_enabled"
+        private const val KEY_NOTIFICATION_FILTER_MODE = "notification_filter_mode"
+        private const val KEY_ALLOWED_NOTIFICATION_PACKAGES = "allowed_notification_packages"
         private const val MAX_SAVED_HOSTS = 10
+
+        const val FILTER_MODE_ALL = "all"
+        const val FILTER_MODE_ALLOWLIST = "allowlist"
     }
 
     @Synchronized
@@ -138,6 +145,51 @@ class AuthStore(private val prefs: SharedPreferences) {
     var serviceEnabled: Boolean
         get() = prefs.getBoolean(KEY_SERVICE_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_SERVICE_ENABLED, value).apply()
+
+    var clipboardSyncEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLIPBOARD_SYNC_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_CLIPBOARD_SYNC_ENABLED, value).apply()
+
+    var notificationMirrorEnabled: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFICATION_MIRROR_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_NOTIFICATION_MIRROR_ENABLED, value).apply()
+
+    var notificationFilterMode: String
+        get() {
+            val saved = prefs.getString(KEY_NOTIFICATION_FILTER_MODE, FILTER_MODE_ALL)
+            return if (saved == FILTER_MODE_ALLOWLIST) FILTER_MODE_ALLOWLIST else FILTER_MODE_ALL
+        }
+        set(value) {
+            val normalized = if (value == FILTER_MODE_ALLOWLIST) FILTER_MODE_ALLOWLIST else FILTER_MODE_ALL
+            prefs.edit().putString(KEY_NOTIFICATION_FILTER_MODE, normalized).apply()
+        }
+
+    var allowedNotificationPackages: Set<String>
+        get() {
+            val raw = prefs.getString(KEY_ALLOWED_NOTIFICATION_PACKAGES, null) ?: return emptySet()
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptySet()
+            return buildSet {
+                for (i in 0 until arr.length()) {
+                    val pkg = arr.optString(i).trim()
+                    if (pkg.isNotEmpty()) add(pkg)
+                }
+            }
+        }
+        set(value) {
+            val cleaned = value.map { it.trim() }.filter { it.isNotEmpty() }.toSortedSet()
+            val arr = JSONArray().apply { cleaned.forEach { put(it) } }
+            prefs.edit().putString(KEY_ALLOWED_NOTIFICATION_PACKAGES, arr.toString()).apply()
+        }
+
+    fun isNotificationPackageAllowed(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return false
+        return if (notificationFilterMode == FILTER_MODE_ALLOWLIST) {
+            pkg in allowedNotificationPackages
+        } else {
+            true
+        }
+    }
 
     fun getLastHosts(): List<String> {
         val raw = prefs.getString(KEY_LAST_HOSTS, null) ?: return emptyList()

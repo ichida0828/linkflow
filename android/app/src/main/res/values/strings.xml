@@ -5,4 +5,7 @@
     <string name="notification_channel_service_desc">PC とのワイヤレス連携を維持するための常駐通知です</string>
     <string name="notification_channel_transfer_name">LinkFlow ファイル・URL 受信</string>
     <string name="notification_channel_transfer_desc">PC から届いたファイルや APK のインストール通知です</string>
+    <string name="notification_channel_find_phone_name">スマホを探すアラーム</string>
+    <string name="notification_channel_find_phone_desc">PC からの呼び出しで端末を鳴動させる通知です</string>
+    <string name="tile_clipboard_sync_label">PCへクリップボード送信</string>
 </resources>

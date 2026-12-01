@@ -18,19 +18,27 @@ import {
 import QRCode from 'qrcode';
 import { sendApk } from './apkInstaller';
 import { AndroidHttpsClient } from './client';
+import { ClipboardSyncManager } from './clipboardSync';
 import { DiscoveryManager } from './discovery';
 import { EdgeDropWindowManager } from './edgeDropWindow';
+import {
+  formatTrayTooltip,
+  LowBatteryMonitor,
+  NotificationMirrorManager
+} from './phase2Features';
 import {
   encodePairingUri,
   isValidHttpUrl,
   PC_SERVER_PORT,
   PROTOCOL_VERSION,
   sanitizeFileName,
+  type FindPhoneAction,
   type PairingQrPayload,
   type PhotoItem,
   type TransferKind,
   type TransportType
 } from './protocol';
+import { RemoteControlManager } from './remoteControl';
 import { SecurityManager, toPublicPairedDevice } from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
@@ -103,6 +111,10 @@ class LinkFlowAppController {
   private server!: LinkFlowServer;
   private discovery!: DiscoveryManager;
   private edgeDrop!: EdgeDropWindowManager;
+  private clipboardSync!: ClipboardSyncManager;
+  private remoteControl!: RemoteControlManager;
+  private lowBattery!: LowBatteryMonitor;
+  private notificationMirror!: NotificationMirrorManager;
   private client: AndroidHttpsClient | null = null;
 
   private wsConnected = false;
@@ -110,6 +122,8 @@ class LinkFlowAppController {
   private isMetered = false;
   private lastSeenAt: number | null = null;
   private history: TransferRecord[] = [];
+  private findPhoneActive = false;
+  private rebuildTrayMenu: (() => void) | null = null;
   private photoCacheDir = '';
 
   private readonly devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -131,6 +145,60 @@ class LinkFlowAppController {
 
     this.transfer = new TransferManager(() => this.security.getSettings());
     this.syncClientFromPaired();
+
+    this.lowBattery = new LowBatteryMonitor({
+      getSettings: () => this.security.getSettings(),
+      notify: (title, body) => notifySimple(title, body)
+    });
+
+    this.clipboardSync = new ClipboardSyncManager({
+      getSettings: () => this.security.getSettings(),
+      isMetered: () => this.isMetered,
+      sendTextToAndroid: async (text, hash) => {
+        if (this.server.hasActiveWsClient && this.server.sendWsClipboardText(text, hash)) {
+          return true;
+        }
+        const paired = this.security.getPairedDevice();
+        const targetHost = this.discovery.resolveBestTargetHost();
+        if (paired && this.client && targetHost) {
+          try {
+            await this.client.pushClipboardText(targetHost, paired.androidPort, text, hash);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      },
+      sendImageToAndroid: async (pngBuffer, hash) => {
+        const paired = this.security.getPairedDevice();
+        const targetHost = this.discovery.resolveBestTargetHost();
+        if (paired && this.client && targetHost) {
+          try {
+            await this.client.pushClipboardImage(targetHost, paired.androidPort, pngBuffer, hash);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      },
+      onHistoryUpdated: () => {
+        this.broadcastState();
+      }
+    });
+
+    this.notificationMirror = new NotificationMirrorManager({
+      getSettings: () => this.security.getSettings(),
+      copyOtp: (otpCode) => {
+        this.clipboardSync.applyLocalSilentText(otpCode);
+      },
+      notify: (title, body) => notifySimple(title, body)
+    });
+
+    this.remoteControl = new RemoteControlManager({
+      getSettings: () => this.security.getSettings()
+    });
 
     this.discovery = new DiscoveryManager(
       this.security,
@@ -205,12 +273,48 @@ class LinkFlowAppController {
         onWsPhotoAdded: (item) => {
           this.lastSeenAt = Date.now();
           this.broadcastPhotoAdded(item);
+        },
+        onClipboardText: ({ text, hash, origin }) => {
+          this.lastSeenAt = Date.now();
+          const res = this.clipboardSync.applyRemoteText(text, hash, origin);
+          if (res.applied) {
+            this.broadcastState();
+          }
+        },
+        onClipboardImage: ({ pngBuffer, hash, origin }) => {
+          this.lastSeenAt = Date.now();
+          const res = this.clipboardSync.applyRemoteImage(pngBuffer, hash, origin);
+          if (res.applied) {
+            this.broadcastState();
+          }
+        },
+        onNotificationPosted: (msg) => {
+          this.lastSeenAt = Date.now();
+          this.notificationMirror.handlePosted(msg);
+          this.broadcastState();
+        },
+        onNotificationRemoved: (msg) => {
+          this.lastSeenAt = Date.now();
+          if (this.notificationMirror.handleRemoved(msg)) {
+            this.broadcastState();
+          }
+        },
+        onDeviceStatus: (msg) => {
+          this.lastSeenAt = Date.now();
+          this.lowBattery.update(msg);
+          this.updateTrayTooltip();
+          this.broadcastState();
+        },
+        onRemoteInput: async (cmd) => {
+          this.lastSeenAt = Date.now();
+          await this.remoteControl.execute(cmd);
         }
       }
     });
 
     await this.server.start();
     await this.discovery.start(this.server.listeningPort);
+    this.clipboardSync.start();
 
     const settings = this.security.getSettings();
     this.applyOpenAtLogin(settings.openAtLogin);
@@ -235,6 +339,8 @@ class LinkFlowAppController {
   shutdown(): void {
     this.isQuitting = true;
     globalShortcut.unregisterAll();
+    this.clipboardSync?.stop();
+    void this.remoteControl?.shutdown();
     this.discovery?.stop();
     void this.server?.stop();
     this.edgeDrop?.destroy();
@@ -295,8 +401,69 @@ class LinkFlowAppController {
       pairedDevice: toPublicPairedDevice(paired),
       connection,
       settings: this.security.getSettings(),
-      history: [...this.history]
+      history: [...this.history],
+      deviceStatus: this.lowBattery.getStatus(),
+      notifications: this.notificationMirror.getNotifications(),
+      clipboardHistory: this.clipboardSync.getHistory(),
+      findPhoneActive: this.findPhoneActive
     };
+  }
+
+  private updateTrayTooltip(): void {
+    if (!this.tray) return;
+    const paired = this.security.getPairedDevice();
+    this.tray.setToolTip(formatTrayTooltip(paired?.deviceName, this.lowBattery.getStatus()));
+  }
+
+  private performTogglePrivacyMode(): AppSettings {
+    const current = this.security.getSettings();
+    const updated = this.security.updateSettings({ privacyMode: !current.privacyMode });
+    this.rebuildTrayMenu?.();
+    this.broadcastState();
+    return updated;
+  }
+
+  private async performToggleFindPhone(action?: FindPhoneAction): Promise<boolean> {
+    const nextAction: FindPhoneAction = action ?? (this.findPhoneActive ? 'stop' : 'start');
+    let delivered = this.server.sendWsFindPhone(nextAction);
+
+    if (!delivered) {
+      const paired = this.security.getPairedDevice();
+      const targetHost = this.discovery.resolveBestTargetHost();
+      if (paired && this.client && targetHost) {
+        const res = await this.client.findPhone(targetHost, paired.androidPort, nextAction);
+        this.findPhoneActive = res.active;
+        this.rebuildTrayMenu?.();
+        this.broadcastState();
+        return this.findPhoneActive;
+      }
+    }
+
+    if (!delivered) {
+      throw new Error('Android 端末に接続できていないため、スマホの鳴動を切り替えられません');
+    }
+
+    this.findPhoneActive = nextAction === 'start';
+    this.rebuildTrayMenu?.();
+    this.broadcastState();
+    return this.findPhoneActive;
+  }
+
+  private async performReplyNotification(key: string, text: string): Promise<boolean> {
+    const trimmed = text.trim();
+    if (!key || !trimmed) return false;
+
+    if (this.server.hasActiveWsClient && this.server.sendWsNotificationReply(key, trimmed)) {
+      return true;
+    }
+
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+    if (!paired || !this.client || !targetHost) {
+      throw new Error('Android 端末に接続できていません');
+    }
+    const res = await this.client.replyNotification(targetHost, paired.androidPort, key, trimmed);
+    return res.ok;
   }
 
   private broadcastState(): void {
@@ -672,6 +839,11 @@ class LinkFlowAppController {
       this.client = null;
       this.wsConnected = false;
       this.transport = null;
+      this.findPhoneActive = false;
+      this.lowBattery.clearStatus();
+      this.notificationMirror.clearAll();
+      this.updateTrayTooltip();
+      this.rebuildTrayMenu?.();
       this.broadcastState();
       return this.getSnapshot();
     });
@@ -699,6 +871,9 @@ class LinkFlowAppController {
       }
       if (partial.manualTailscaleIp !== undefined) {
         this.discovery.refreshLocalHosts();
+      }
+      if (partial.privacyMode !== undefined || partial.edgeDropEnabled !== undefined) {
+        this.rebuildTrayMenu?.();
       }
       this.broadcastState();
       return updated;
@@ -819,6 +994,28 @@ class LinkFlowAppController {
     ipcMain.handle('linkflow:edge-drop-set-expanded', (_event, expanded: boolean) => {
       this.edgeDrop.setExpanded(expanded);
     });
+
+    ipcMain.handle('linkflow:send-clipboard-text', async (_event, text: string) => {
+      const item = await this.clipboardSync.sendManualText(text);
+      this.broadcastState();
+      return item;
+    });
+
+    ipcMain.handle('linkflow:reply-notification', (_event, key: string, text: string) =>
+      this.performReplyNotification(key, text)
+    );
+
+    ipcMain.handle('linkflow:dismiss-notification', (_event, key: string) => {
+      if (this.notificationMirror.dismiss(key)) {
+        this.broadcastState();
+      }
+    });
+
+    ipcMain.handle('linkflow:toggle-find-phone', (_event, action?: FindPhoneAction) =>
+      this.performToggleFindPhone(action)
+    );
+
+    ipcMain.handle('linkflow:toggle-privacy-mode', () => this.performTogglePrivacyMode());
   }
 
   private createMainWindow(): void {
@@ -865,7 +1062,8 @@ class LinkFlowAppController {
   private createTray(): void {
     const icon = nativeImage.createFromDataURL(TRAY_ICON_PNG);
     const tray = new Tray(icon);
-    tray.setToolTip('LinkFlow - PC & Android ワイヤレス連携');
+    this.tray = tray;
+    this.updateTrayTooltip();
 
     const rebuildMenu = () => {
       const settings = this.security.getSettings();
@@ -873,6 +1071,25 @@ class LinkFlowAppController {
         {
           label: 'LinkFlow を開く',
           click: () => this.showMainWindow()
+        },
+        {
+          label: 'プライバシーモード切替',
+          type: 'checkbox',
+          checked: settings.privacyMode,
+          click: () => {
+            this.performTogglePrivacyMode();
+          }
+        },
+        {
+          label: this.findPhoneActive ? 'スマホの鳴動を止める' : 'スマホを鳴らして探す',
+          click: () => {
+            void this.performToggleFindPhone().catch((err) => {
+              notifySimple(
+                'LinkFlow',
+                err instanceof Error ? err.message : 'スマホの鳴動操作に失敗しました'
+              );
+            });
+          }
         },
         {
           label: settings.edgeDropEnabled ? 'エッジドロップを無効にする' : 'エッジドロップを有効にする',
@@ -902,9 +1119,9 @@ class LinkFlowAppController {
       tray.setContextMenu(menu);
     };
 
+    this.rebuildTrayMenu = rebuildMenu;
     rebuildMenu();
     tray.on('click', () => this.showMainWindow());
-    this.tray = tray;
   }
 }
 

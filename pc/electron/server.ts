@@ -4,22 +4,35 @@ import https from 'node:https';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  CLIPBOARD_IMAGE_MAX_BYTES,
+  CLIPBOARD_TEXT_MAX_BYTES,
+  hashClipboardBuffer,
+  hashClipboardText,
   isValidCertFingerprint,
   isValidHttpUrl,
+  isValidRemoteInput,
   PC_SERVER_PORT,
   PROTOCOL_VERSION,
   WS_KEEPALIVE_INTERVAL_MS,
+  type ClipboardOrigin,
+  type ClipboardResponse,
+  type DeviceStatusMessage,
+  type FindPhoneAction,
   type HealthResponse,
+  type NotificationPostedMessage,
+  type NotificationRemovedMessage,
   type OpenUrlResponse,
   type PairRequest,
   type PairResponse,
   type PhotoItem,
+  type RemoteInputCommand,
   type TransferKind,
   type UploadResponse,
   type WsHelloMessage,
   type WsMessage,
   type WsNetworkStatusMessage
 } from './protocol';
+import { RemotePowerControlDisabledError } from './remoteControl';
 import { verifyBearerHeader, type SecurityManager } from './security';
 import type { ReceiveFileResult, TransferManager } from './transfer';
 import type { PairedDeviceInfo } from './types';
@@ -40,6 +53,13 @@ export interface LinkFlowServerCallbacks {
   onWsHello?: (msg: WsHelloMessage, remoteIp: string | null) => void;
   onWsNetworkStatus?: (msg: WsNetworkStatusMessage, remoteIp: string | null) => void;
   onWsPhotoAdded?: (item: PhotoItem) => void;
+  // Phase 2 コールバック
+  onClipboardText?: (msg: { text: string; hash: string; origin: ClipboardOrigin; ts: number }) => void | Promise<void>;
+  onClipboardImage?: (msg: { pngBuffer: Buffer; hash: string; origin: ClipboardOrigin; ts: number }) => void | Promise<void>;
+  onNotificationPosted?: (msg: NotificationPostedMessage) => void;
+  onNotificationRemoved?: (msg: NotificationRemovedMessage) => void;
+  onDeviceStatus?: (msg: DeviceStatusMessage) => void;
+  onRemoteInput?: (cmd: RemoteInputCommand) => void | Promise<void>;
 }
 
 export interface LinkFlowServerOptions {
@@ -241,20 +261,61 @@ export class LinkFlowServer {
     this.boundPort = null;
   }
 
+  private broadcastWs(payload: WsMessage): boolean {
+    const serialized = JSON.stringify(payload);
+    let sent = false;
+    for (const ws of this.activeSockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(serialized);
+        sent = true;
+      }
+    }
+    return sent;
+  }
+
   /**
    * 接続中の Android WebSocket クライアントへ open_url メッセージを送信する。
    */
   sendWsOpenUrl(url: string): boolean {
     if (!isValidHttpUrl(url)) return false;
-    const msg = JSON.stringify({ type: 'open_url', url } satisfies WsMessage);
-    let sent = false;
-    for (const ws of this.activeSockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(msg);
-        sent = true;
-      }
-    }
-    return sent;
+    return this.broadcastWs({ type: 'open_url', url });
+  }
+
+  /**
+   * 接続中の Android WebSocket クライアントへ clipboard_sync（テキスト）を送信する。
+   */
+  sendWsClipboardText(text: string, hash = hashClipboardText(text)): boolean {
+    if (Buffer.byteLength(text, 'utf8') > CLIPBOARD_TEXT_MAX_BYTES) return false;
+    return this.broadcastWs({
+      type: 'clipboard_sync',
+      kind: 'text',
+      text,
+      hash,
+      origin: 'pc',
+      ts: Date.now()
+    });
+  }
+
+  /**
+   * 接続中の Android WebSocket クライアントへ notification_reply を送信する。
+   */
+  sendWsNotificationReply(key: string, text: string): boolean {
+    if (!key || !text) return false;
+    return this.broadcastWs({
+      type: 'notification_reply',
+      key,
+      text
+    });
+  }
+
+  /**
+   * 接続中の Android WebSocket クライアントへ find_phone を送信する。
+   */
+  sendWsFindPhone(action: FindPhoneAction): boolean {
+    return this.broadcastWs({
+      type: 'find_phone',
+      action
+    });
   }
 
   private getRequestPathname(req: IncomingMessage): string {
@@ -367,6 +428,57 @@ export class LinkFlowServer {
         // キープアライブ応答を受理
         break;
       }
+      case 'clipboard_sync': {
+        if (
+          msg.kind === 'text' &&
+          typeof msg.text === 'string' &&
+          Buffer.byteLength(msg.text, 'utf8') <= CLIPBOARD_TEXT_MAX_BYTES
+        ) {
+          const hash =
+            typeof msg.hash === 'string' && /^[0-9a-f]{64}$/i.test(msg.hash)
+              ? msg.hash.toLowerCase()
+              : hashClipboardText(msg.text);
+          const origin: ClipboardOrigin = msg.origin === 'pc' ? 'pc' : 'android';
+          const ts = typeof msg.ts === 'number' ? msg.ts : Date.now();
+          void this.callbacks.onClipboardText?.({ text: msg.text, hash, origin, ts });
+        }
+        break;
+      }
+      case 'notification_posted': {
+        if (
+          typeof msg.key === 'string' &&
+          msg.key.length > 0 &&
+          typeof msg.appName === 'string' &&
+          typeof msg.title === 'string' &&
+          typeof msg.text === 'string'
+        ) {
+          this.callbacks.onNotificationPosted?.(msg);
+        }
+        break;
+      }
+      case 'notification_removed': {
+        if (typeof msg.key === 'string' && msg.key.length > 0) {
+          this.callbacks.onNotificationRemoved?.(msg);
+        }
+        break;
+      }
+      case 'device_status': {
+        if (typeof msg.batteryLevel === 'number' && typeof msg.isCharging === 'boolean') {
+          this.callbacks.onDeviceStatus?.(msg);
+        }
+        break;
+      }
+      case 'remote_input': {
+        if (isValidRemoteInput(msg)) {
+          if (msg.action === 'power' && !this.security.getSettings().allowRemotePowerControl) {
+            break;
+          }
+          void Promise.resolve(this.callbacks.onRemoteInput?.(msg)).catch(() => {
+            // WS 経由の単発エラーは無視
+          });
+        }
+        break;
+      }
     }
   }
 
@@ -408,6 +520,16 @@ export class LinkFlowServer {
 
       if (method === 'POST' && pathname === '/api/open-url') {
         await this.handleOpenUrl(req, res);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/clipboard') {
+        await this.handleClipboard(req, res);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/remote-input') {
+        await this.handleRemoteInput(req, res);
         return;
       }
 
@@ -546,5 +668,118 @@ export class LinkFlowServer {
       url: validUrl
     };
     sendJson(res, 200, response);
+  }
+
+  private async handleClipboard(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const rawContentType = req.headers['content-type'];
+    const contentType = (Array.isArray(rawContentType) ? rawContentType[0] : rawContentType ?? '').toLowerCase();
+
+    if (contentType.startsWith('image/png')) {
+      const data = await readBodyBuffer(req, CLIPBOARD_IMAGE_MAX_BYTES);
+      if (data.length === 0) {
+        sendJson(res, 400, { error: 'empty_image' });
+        return;
+      }
+
+      const rawHashHeader = req.headers['x-clipboard-hash'];
+      const hashHeader = Array.isArray(rawHashHeader) ? rawHashHeader[0] : rawHashHeader;
+      if (hashHeader !== undefined && !/^[0-9a-f]{64}$/i.test(hashHeader.trim())) {
+        sendJson(res, 400, { error: 'invalid_hash' });
+        return;
+      }
+      const hash = hashHeader ? hashHeader.trim().toLowerCase() : hashClipboardBuffer(data);
+
+      const rawOriginHeader = req.headers['x-clipboard-origin'];
+      const originHeader = (Array.isArray(rawOriginHeader) ? rawOriginHeader[0] : rawOriginHeader)?.trim();
+      const origin: ClipboardOrigin = originHeader === 'pc' ? 'pc' : 'android';
+
+      await this.callbacks.onClipboardImage?.({
+        pngBuffer: data,
+        hash,
+        origin,
+        ts: Date.now()
+      });
+
+      const response: ClipboardResponse = { ok: true, hash };
+      sendJson(res, 200, response);
+      return;
+    }
+
+    if (contentType.includes('application/json')) {
+      const raw = await readBodyBuffer(req, CLIPBOARD_TEXT_MAX_BYTES + 4096);
+      let parsed: { kind?: unknown; text?: unknown; hash?: unknown; origin?: unknown };
+      try {
+        parsed = JSON.parse(raw.toString('utf8')) as {
+          kind?: unknown;
+          text?: unknown;
+          hash?: unknown;
+          origin?: unknown;
+        };
+      } catch {
+        sendJson(res, 400, { error: 'invalid_json' });
+        return;
+      }
+
+      if (
+        parsed.kind !== 'text' ||
+        typeof parsed.text !== 'string' ||
+        Buffer.byteLength(parsed.text, 'utf8') > CLIPBOARD_TEXT_MAX_BYTES
+      ) {
+        sendJson(res, 400, { error: 'invalid_clipboard_payload' });
+        return;
+      }
+
+      const hash =
+        typeof parsed.hash === 'string' && /^[0-9a-f]{64}$/i.test(parsed.hash)
+          ? parsed.hash.toLowerCase()
+          : hashClipboardText(parsed.text);
+      const origin: ClipboardOrigin = parsed.origin === 'pc' ? 'pc' : 'android';
+
+      await this.callbacks.onClipboardText?.({
+        text: parsed.text,
+        hash,
+        origin,
+        ts: Date.now()
+      });
+
+      const response: ClipboardResponse = { ok: true, hash };
+      sendJson(res, 200, response);
+      return;
+    }
+
+    sendJson(res, 400, { error: 'unsupported_content_type' });
+  }
+
+  private async handleRemoteInput(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const raw = await readBodyBuffer(req, 64 * 1024);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.toString('utf8')) as unknown;
+    } catch {
+      sendJson(res, 400, { error: 'invalid_json' });
+      return;
+    }
+
+    if (!isValidRemoteInput(parsed)) {
+      sendJson(res, 400, { error: 'invalid_remote_input' });
+      return;
+    }
+
+    if (parsed.action === 'power' && !this.security.getSettings().allowRemotePowerControl) {
+      sendJson(res, 403, { error: 'power_control_disabled' });
+      return;
+    }
+
+    try {
+      await this.callbacks.onRemoteInput?.(parsed);
+    } catch (err) {
+      if (err instanceof RemotePowerControlDisabledError) {
+        sendJson(res, 403, { error: 'power_control_disabled' });
+        return;
+      }
+      throw err;
+    }
+
+    sendJson(res, 200, { ok: true });
   }
 }

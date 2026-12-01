@@ -160,6 +160,12 @@ export class SecurityManager {
       hotkeyEnabled: true,
       hotkey: 'CommandOrControl+Shift+S',
       meteredSyncMode: 'thumbnail_only',
+      clipboardSyncEnabled: true,
+      notificationMirrorEnabled: true,
+      privacyMode: false,
+      autoCopyOtp: true,
+      lowBatteryNotifyEnabled: true,
+      allowRemotePowerControl: true,
       ...options.defaultSettings
     };
 

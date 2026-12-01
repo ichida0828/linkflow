@@ -4,11 +4,22 @@ import https from 'node:https';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
 import {
+  CLIPBOARD_IMAGE_MAX_BYTES,
+  CLIPBOARD_TEXT_MAX_BYTES,
+  hashClipboardBuffer,
+  hashClipboardText,
   isValidCertFingerprint,
   isValidHttpUrl,
+  type ClipboardResponse,
+  type ClipboardTextRequest,
+  type FindPhoneAction,
+  type FindPhoneRequest,
+  type FindPhoneResponse,
   type HealthResponse,
   type KnockRequest,
   type KnockResponse,
+  type NotificationReplyRequest,
+  type NotificationReplyResponse,
   type OpenUrlResponse,
   type RecentPhotosResponse,
   type TransferKind,
@@ -323,5 +334,71 @@ export class AndroidHttpsClient {
     }
     const contentType = String(res.headers['content-type'] ?? 'application/octet-stream');
     return { buffer: res.body, contentType };
+  }
+
+  /** Phase 2: POST /api/clipboard（テキスト送信） */
+  async pushClipboardText(
+    host: string,
+    port: number,
+    text: string,
+    hash = hashClipboardText(text)
+  ): Promise<ClipboardResponse> {
+    if (Buffer.byteLength(text, 'utf8') > CLIPBOARD_TEXT_MAX_BYTES) {
+      throw new Error('クリップボードテキストが上限（256KB）を超えています。');
+    }
+    const payload: ClipboardTextRequest = {
+      kind: 'text',
+      text,
+      hash,
+      origin: 'pc'
+    };
+    return this.requestJson<ClipboardResponse>(host, port, 'POST', '/api/clipboard', payload, true);
+  }
+
+  /** Phase 2: POST /api/clipboard（PNG 画像バイナリ送信） */
+  async pushClipboardImage(
+    host: string,
+    port: number,
+    pngBuffer: Buffer,
+    hash = hashClipboardBuffer(pngBuffer)
+  ): Promise<ClipboardResponse> {
+    if (pngBuffer.length === 0 || pngBuffer.length > CLIPBOARD_IMAGE_MAX_BYTES) {
+      throw new Error('クリップボード画像が空または上限（8MB）を超えています。');
+    }
+    const headers: Record<string, string> = {
+      'Content-Type': 'image/png',
+      'X-Clipboard-Hash': hash,
+      'X-Clipboard-Origin': 'pc'
+    };
+    const res = await this.requestRaw(host, port, 'POST', '/api/clipboard', headers, pngBuffer, true);
+    const text = res.body.toString('utf8');
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw new HttpStatusError(res.statusCode, text);
+    }
+    return JSON.parse(text) as ClipboardResponse;
+  }
+
+  /** Phase 2: POST /api/notifications/reply */
+  async replyNotification(
+    host: string,
+    port: number,
+    key: string,
+    text: string
+  ): Promise<NotificationReplyResponse> {
+    const payload: NotificationReplyRequest = { key, text };
+    return this.requestJson<NotificationReplyResponse>(
+      host,
+      port,
+      'POST',
+      '/api/notifications/reply',
+      payload,
+      true
+    );
+  }
+
+  /** Phase 2: POST /api/find-phone */
+  async findPhone(host: string, port: number, action: FindPhoneAction): Promise<FindPhoneResponse> {
+    const payload: FindPhoneRequest = { action };
+    return this.requestJson<FindPhoneResponse>(host, port, 'POST', '/api/find-phone', payload, true);
   }
 }

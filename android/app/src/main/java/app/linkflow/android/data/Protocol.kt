@@ -5,10 +5,11 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * LinkFlow 共通通信プロトコル（Phase 1 / v1）の定数・モデル・パーサ定義。
+ * LinkFlow 共通通信プロトコル（Phase 1 / Phase 2 拡張）の定数・モデル・パーサ定義。
  * 仕様の正は linkflow/docs/protocol.md。
  */
 object Protocol {
@@ -19,6 +20,15 @@ object Protocol {
     const val ANDROID_PORT = 51821
     const val MDNS_SERVICE_TYPE = "_linkflow._tcp."
     const val PING_INTERVAL_MS = 15_000L
+
+    // Phase 2 定数
+    const val ORIGIN_PC = "pc"
+    const val ORIGIN_ANDROID = "android"
+    const val CLIPBOARD_KIND_TEXT = "text"
+    const val MAX_CLIPBOARD_TEXT_BYTES = 256 * 1024
+    const val MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024
+    const val FIND_PHONE_START = "start"
+    const val FIND_PHONE_STOP = "stop"
 
     private val FINGERPRINT_REGEX = Regex("^[0-9a-f]{64}$")
 
@@ -208,10 +218,211 @@ object Protocol {
         }
     }
 
+    // Phase 2 データモデル
+
+    data class ClipboardSyncRequest(
+        val kind: String,
+        val text: String,
+        val hash: String,
+        val origin: String,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("kind", kind)
+            put("text", text)
+            put("hash", hash)
+            put("origin", origin)
+        }
+
+        companion object {
+            fun fromJson(json: JSONObject): ClipboardSyncRequest {
+                val kind = json.optString("kind").trim().lowercase()
+                val text = json.optString("text")
+                val rawHash = json.optString("hash").trim().lowercase()
+                val origin = json.optString("origin", ORIGIN_PC).trim().lowercase().ifEmpty { ORIGIN_PC }
+                val effectiveHash = if (isValidFingerprint(rawHash)) rawHash else sha256Hex(text)
+                return ClipboardSyncRequest(
+                    kind = kind,
+                    text = text,
+                    hash = effectiveHash,
+                    origin = origin,
+                )
+            }
+        }
+    }
+
+    data class ClipboardSyncResponse(
+        val ok: Boolean = true,
+        val hash: String,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("ok", ok)
+            put("hash", hash)
+        }
+
+        companion object {
+            fun fromJson(json: JSONObject): ClipboardSyncResponse = ClipboardSyncResponse(
+                ok = json.optBoolean("ok", false),
+                hash = json.optString("hash").trim().lowercase(),
+            )
+        }
+    }
+
+    data class NotificationPostedPayload(
+        val key: String,
+        val packageName: String,
+        val appName: String,
+        val title: String,
+        val text: String,
+        val otpCode: String?,
+        val canReply: Boolean,
+        val postedAt: Long,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("type", "notification_posted")
+            put("key", key)
+            put("packageName", packageName)
+            put("appName", appName)
+            put("title", title)
+            put("text", text)
+            put("otpCode", otpCode ?: JSONObject.NULL)
+            put("canReply", canReply)
+            put("postedAt", postedAt)
+        }
+    }
+
+    data class NotificationRemovedPayload(
+        val key: String,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("type", "notification_removed")
+            put("key", key)
+        }
+    }
+
+    data class NotificationReplyRequest(
+        val key: String,
+        val text: String,
+    ) {
+        companion object {
+            fun fromJson(json: JSONObject): NotificationReplyRequest = NotificationReplyRequest(
+                key = json.optString("key").trim(),
+                text = json.optString("text"),
+            )
+        }
+    }
+
+    sealed interface RemoteInputCommand {
+        fun toJson(includeType: Boolean = true): JSONObject
+
+        data class MouseMove(val dx: Int, val dy: Int) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "mouse_move")
+                put("dx", dx)
+                put("dy", dy)
+            }
+        }
+
+        data class MouseClick(
+            val button: String = "left",
+            val doubleClick: Boolean = false,
+        ) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "mouse_click")
+                put("button", button)
+                put("doubleClick", doubleClick)
+            }
+        }
+
+        data class MouseScroll(val dx: Int = 0, val dy: Int) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "mouse_scroll")
+                put("dx", dx)
+                put("dy", dy)
+            }
+        }
+
+        data class TextInput(val text: String) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "text_input")
+                put("text", text)
+            }
+        }
+
+        data class KeyPress(val key: String) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "key_press")
+                put("key", key)
+            }
+        }
+
+        data class Media(val command: String) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "media")
+                put("command", command)
+            }
+        }
+
+        data class Power(val command: String) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "power")
+                put("command", command)
+            }
+        }
+    }
+
+    data class DeviceStatusPayload(
+        val batteryLevel: Int,
+        val isCharging: Boolean,
+        val ts: Long = System.currentTimeMillis(),
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("type", "device_status")
+            put("batteryLevel", batteryLevel.coerceIn(0, 100))
+            put("isCharging", isCharging)
+            put("ts", ts)
+        }
+    }
+
+    data class FindPhoneRequest(
+        val action: String,
+    ) {
+        companion object {
+            fun fromJson(json: JSONObject): FindPhoneRequest = FindPhoneRequest(
+                action = json.optString("action").trim().lowercase(),
+            )
+        }
+    }
+
+    data class FindPhoneResponse(
+        val ok: Boolean = true,
+        val active: Boolean,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("ok", ok)
+            put("active", active)
+        }
+    }
+
     sealed interface WsInboundEvent {
         data class OpenUrl(val url: String) : WsInboundEvent
         data class Ping(val ts: Long) : WsInboundEvent
         data class Pong(val ts: Long) : WsInboundEvent
+        data class ClipboardSync(
+            val kind: String,
+            val text: String,
+            val hash: String,
+            val origin: String,
+            val ts: Long,
+        ) : WsInboundEvent
+        data class NotificationReply(val key: String, val text: String) : WsInboundEvent
+        data class FindPhone(val action: String) : WsInboundEvent
         data class Unknown(val type: String) : WsInboundEvent
     }
 
@@ -354,12 +565,93 @@ object Protocol {
         put("ts", ts)
     }.toString()
 
+    // Phase 2 WebSocket ビルダー & SHA-256 ユーティリティ
+
+    fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(StandardCharsets.UTF_8))
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun buildClipboardSyncJson(
+        text: String,
+        hash: String = sha256Hex(text),
+        origin: String = ORIGIN_ANDROID,
+        ts: Long = System.currentTimeMillis(),
+    ): String = JSONObject().apply {
+        put("type", "clipboard_sync")
+        put("kind", CLIPBOARD_KIND_TEXT)
+        put("text", text)
+        put("hash", hash.trim().lowercase())
+        put("origin", origin)
+        put("ts", ts)
+    }.toString()
+
+    fun buildNotificationPostedJson(
+        key: String,
+        packageName: String,
+        appName: String,
+        title: String,
+        text: String,
+        otpCode: String?,
+        canReply: Boolean,
+        postedAt: Long,
+    ): String = NotificationPostedPayload(
+        key = key,
+        packageName = packageName,
+        appName = appName,
+        title = title,
+        text = text,
+        otpCode = otpCode,
+        canReply = canReply,
+        postedAt = postedAt,
+    ).toJson().toString()
+
+    fun buildNotificationRemovedJson(key: String): String =
+        NotificationRemovedPayload(key = key).toJson().toString()
+
+    fun buildDeviceStatusJson(
+        batteryLevel: Int,
+        isCharging: Boolean,
+        ts: Long = System.currentTimeMillis(),
+    ): String = DeviceStatusPayload(
+        batteryLevel = batteryLevel,
+        isCharging = isCharging,
+        ts = ts,
+    ).toJson().toString()
+
+    fun buildRemoteInputJson(command: RemoteInputCommand): String =
+        command.toJson(includeType = true).toString()
+
     fun parseWsInboundEvent(rawText: String): WsInboundEvent? {
         val json = runCatching { JSONObject(rawText) }.getOrNull() ?: return null
         return when (val type = json.optString("type")) {
             "open_url" -> WsInboundEvent.OpenUrl(json.optString("url"))
             "ping" -> WsInboundEvent.Ping(json.optLong("ts", System.currentTimeMillis()))
             "pong" -> WsInboundEvent.Pong(json.optLong("ts", System.currentTimeMillis()))
+            "clipboard_sync" -> {
+                val kind = json.optString("kind").trim().lowercase()
+                val text = json.optString("text")
+                val rawHash = json.optString("hash").trim().lowercase()
+                val hash = if (isValidFingerprint(rawHash)) rawHash else sha256Hex(text)
+                val origin = json.optString("origin", ORIGIN_PC).trim().lowercase()
+                val ts = json.optLong("ts", System.currentTimeMillis())
+                WsInboundEvent.ClipboardSync(
+                    kind = kind,
+                    text = text,
+                    hash = hash,
+                    origin = origin,
+                    ts = ts,
+                )
+            }
+            "notification_reply" -> WsInboundEvent.NotificationReply(
+                key = json.optString("key").trim(),
+                text = json.optString("text"),
+            )
+            "find_phone" -> WsInboundEvent.FindPhone(
+                action = json.optString("action").trim().lowercase(),
+            )
             else -> WsInboundEvent.Unknown(type)
         }
     }

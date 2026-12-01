@@ -32,7 +32,17 @@ class LocalHttpServer(
         inputStream: InputStream,
     ) -> Protocol.UploadResponse,
     private val onOpenUrl: (url: String) -> Unit,
+    private val onClipboardText: ((text: String, hash: String, origin: String) -> String)? = null,
+    private val onClipboardImage: ((pngBytes: ByteArray, hash: String?, origin: String) -> String)? = null,
+    private val onNotificationReply: ((key: String, text: String) -> NotificationReplyOutcome)? = null,
+    private val onFindPhone: ((action: String) -> Boolean)? = null,
 ) : NanoHTTPD("0.0.0.0", port) {
+
+    enum class NotificationReplyOutcome {
+        SUCCESS,
+        NOT_FOUND,
+        FAILED,
+    }
 
     companion object {
         private const val MAX_JSON_BODY_BYTES = 1024 * 1024
@@ -75,6 +85,9 @@ class LocalHttpServer(
                 method == Method.POST && uri == "/api/knock" -> handleKnock(session)
                 method == Method.POST && uri == "/api/upload" -> handleUpload(session)
                 method == Method.POST && uri == "/api/open-url" -> handleOpenUrl(session)
+                method == Method.POST && uri == "/api/clipboard" -> handleClipboard(session)
+                method == Method.POST && uri == "/api/notifications/reply" -> handleNotificationReply(session)
+                method == Method.POST && uri == "/api/find-phone" -> handleFindPhone(session)
                 method == Method.GET && uri == "/api/photos/recent" -> handleRecentPhotos(session)
                 method == Method.GET && PHOTO_THUMB_REGEX.matches(uri) -> {
                     val rawId = PHOTO_THUMB_REGEX.matchEntire(uri)!!.groupValues[1]
@@ -175,6 +188,77 @@ class LocalHttpServer(
         return jsonOk(Protocol.OpenUrlResponse(ok = true, url = normalizedUrl).toJson())
     }
 
+    private fun handleClipboard(session: IHTTPSession): Response {
+        val contentType = headerIgnoreCase(session.headers, "content-type")
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
+
+        return if (contentType == "image/png") {
+            val contentLength = headerIgnoreCase(session.headers, "content-length")?.toIntOrNull() ?: -1
+            if (contentLength <= 0) {
+                return jsonError(Response.Status.BAD_REQUEST, "empty_image_payload")
+            }
+            if (contentLength > Protocol.MAX_CLIPBOARD_IMAGE_BYTES) {
+                return jsonError(Response.Status.BAD_REQUEST, "payload_too_large")
+            }
+            val pngBytes = readExactBytes(session.inputStream, contentLength)
+            if (pngBytes.size != contentLength) {
+                return jsonError(Response.Status.BAD_REQUEST, "incomplete_payload")
+            }
+            val headerHash = headerIgnoreCase(session.headers, "x-clipboard-hash")
+                ?.trim()?.lowercase()?.takeIf { Protocol.isValidFingerprint(it) }
+            val origin = headerIgnoreCase(session.headers, "x-clipboard-origin")
+                ?.trim()?.lowercase()?.ifEmpty { Protocol.ORIGIN_PC } ?: Protocol.ORIGIN_PC
+            val computedHash = onClipboardImage?.invoke(pngBytes, headerHash, origin)
+                ?: headerHash
+                ?: Protocol.sha256Hex(pngBytes)
+            jsonOk(Protocol.ClipboardSyncResponse(ok = true, hash = computedHash).toJson())
+        } else {
+            val bodyText = readBodyText(session)
+            val json = runCatching { JSONObject(bodyText) }.getOrNull()
+                ?: return jsonError(Response.Status.BAD_REQUEST, "invalid_json")
+            val req = Protocol.ClipboardSyncRequest.fromJson(json)
+            if (req.kind != Protocol.CLIPBOARD_KIND_TEXT) {
+                return jsonError(Response.Status.BAD_REQUEST, "unsupported_clipboard_kind")
+            }
+            if (req.text.toByteArray(StandardCharsets.UTF_8).size > Protocol.MAX_CLIPBOARD_TEXT_BYTES) {
+                return jsonError(Response.Status.BAD_REQUEST, "payload_too_large")
+            }
+            val resolvedHash = onClipboardText?.invoke(req.text, req.hash, req.origin) ?: req.hash
+            jsonOk(Protocol.ClipboardSyncResponse(ok = true, hash = resolvedHash).toJson())
+        }
+    }
+
+    private fun handleNotificationReply(session: IHTTPSession): Response {
+        val bodyText = readBodyText(session)
+        val json = runCatching { JSONObject(bodyText) }.getOrNull()
+            ?: return jsonError(Response.Status.BAD_REQUEST, "invalid_json")
+        val req = Protocol.NotificationReplyRequest.fromJson(json)
+        if (req.key.isEmpty() || req.text.isBlank()) {
+            return jsonError(Response.Status.BAD_REQUEST, "invalid_reply_request")
+        }
+        val outcome = onNotificationReply?.invoke(req.key, req.text) ?: NotificationReplyOutcome.NOT_FOUND
+        return when (outcome) {
+            NotificationReplyOutcome.SUCCESS -> jsonOk(JSONObject().put("ok", true))
+            NotificationReplyOutcome.NOT_FOUND -> jsonError(Response.Status.NOT_FOUND, "notification_not_found")
+            NotificationReplyOutcome.FAILED -> jsonError(Response.Status.BAD_REQUEST, "reply_failed")
+        }
+    }
+
+    private fun handleFindPhone(session: IHTTPSession): Response {
+        val bodyText = readBodyText(session)
+        val json = runCatching { JSONObject(bodyText) }.getOrNull()
+            ?: return jsonError(Response.Status.BAD_REQUEST, "invalid_json")
+        val req = Protocol.FindPhoneRequest.fromJson(json)
+        if (req.action != Protocol.FIND_PHONE_START && req.action != Protocol.FIND_PHONE_STOP) {
+            return jsonError(Response.Status.BAD_REQUEST, "invalid_action")
+        }
+        val active = onFindPhone?.invoke(req.action) ?: (req.action == Protocol.FIND_PHONE_START)
+        return jsonOk(Protocol.FindPhoneResponse(ok = true, active = active).toJson())
+    }
+
     private fun handleRecentPhotos(session: IHTTPSession): Response {
         val limit = session.parameters["limit"]?.firstOrNull()?.toIntOrNull()?.coerceIn(1, 100) ?: 24
         val items = photoProvider.getRecentPhotos(limit)
@@ -223,15 +307,19 @@ class LocalHttpServer(
         val length = headerIgnoreCase(session.headers, "content-length")?.toIntOrNull() ?: 0
         if (length <= 0) return ""
         require(length <= MAX_JSON_BODY_BYTES) { "payload_too_large" }
+        val buf = readExactBytes(session.inputStream, length)
+        return String(buf, StandardCharsets.UTF_8)
+    }
+
+    private fun readExactBytes(input: InputStream, length: Int): ByteArray {
         val buf = ByteArray(length)
         var offset = 0
-        val input = session.inputStream
         while (offset < length) {
             val read = input.read(buf, offset, length - offset)
             if (read <= 0) break
             offset += read
         }
-        return String(buf, 0, offset, StandardCharsets.UTF_8)
+        return if (offset == length) buf else buf.copyOf(offset)
     }
 
     private fun headerIgnoreCase(headers: Map<String, String>, key: String): String? {

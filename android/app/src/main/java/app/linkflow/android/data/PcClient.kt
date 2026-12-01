@@ -40,6 +40,10 @@ class PcClient(
     private val networkMonitor: NetworkMonitor,
     private val tlsIdentityProvider: () -> TlsHelper.DeviceTlsIdentity,
     private val onOpenUrlFromPc: (String) -> Unit = {},
+    private val onClipboardTextFromPc: (text: String, hash: String, origin: String) -> Unit = { _, _, _ -> },
+    private val onNotificationReplyFromPc: (key: String, text: String) -> Unit = { _, _ -> },
+    private val onFindPhoneFromPc: (action: String) -> Unit = { _ -> },
+    private val batteryStatusProvider: () -> BatteryMonitor.BatteryStatus? = { null },
     private val portOverride: Int? = null,
 ) {
 
@@ -90,6 +94,7 @@ class PcClient(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetMediaType = "application/octet-stream".toMediaType()
+    private val pngMediaType = "image/png".toMediaType()
 
     /**
      * ペアリング URI から得た情報を使って PC の /api/pair を実行する。
@@ -301,6 +306,212 @@ class PcClient(
         val ws = activeWebSocket ?: return
         ws.send(Protocol.buildPhotoAddedJson(item))
     }
+
+    /**
+     * クリップボードテキストを PC へ送信する（WS 優先、未接続時は REST /api/clipboard へフォールバック）。
+     */
+    suspend fun sendClipboardText(
+        text: String,
+        hash: String = Protocol.sha256Hex(text),
+    ): Result<String> {
+        val msg = Protocol.buildClipboardSyncJson(
+            text = text,
+            hash = hash,
+            origin = Protocol.ORIGIN_ANDROID,
+        )
+        val ws = activeWebSocket
+        if (ws != null && ws.send(msg)) {
+            recordHistory(
+                direction = Direction.OUTGOING,
+                kindLabel = "クリップボード",
+                title = text.take(60),
+                detail = "PC へテキストを同期しました (WS)",
+                success = true,
+            )
+            return Result.success(hash)
+        }
+
+        val restPayload = Protocol.ClipboardSyncRequest(
+            kind = Protocol.CLIPBOARD_KIND_TEXT,
+            text = text,
+            hash = hash,
+            origin = Protocol.ORIGIN_ANDROID,
+        ).toJson().toString()
+
+        return postJsonToPc("/api/clipboard", restPayload).map { body ->
+            val res = runCatching { Protocol.ClipboardSyncResponse.fromJson(JSONObject(body)) }.getOrNull()
+            val resolvedHash = res?.hash?.takeIf { it.isNotEmpty() } ?: hash
+            recordHistory(
+                direction = Direction.OUTGOING,
+                kindLabel = "クリップボード",
+                title = text.take(60),
+                detail = "PC へテキストを同期しました (REST)",
+                success = true,
+            )
+            resolvedHash
+        }
+    }
+
+    /**
+     * クリップボード PNG 画像を PC の /api/clipboard へ送信する。
+     */
+    suspend fun sendClipboardImage(
+        pngBytes: ByteArray,
+        hash: String = Protocol.sha256Hex(pngBytes),
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (pngBytes.size > Protocol.MAX_CLIPBOARD_IMAGE_BYTES) {
+            return@withContext Result.failure(IllegalArgumentException("画像サイズが上限 (8MB) を超えています"))
+        }
+        val token = authStore.authToken
+            ?: return@withContext Result.failure(IllegalStateException("PC とペアリングされていません"))
+        val fingerprint = authStore.pcCertFingerprint
+            ?: return@withContext Result.failure(IllegalStateException("PC の証明書情報がありません"))
+        val hosts = collectCandidateHosts()
+        if (hosts.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("接続先 PC のアドレスが不明です"))
+        }
+
+        val client = getPinnedClient(fingerprint)
+        val port = portOverride ?: authStore.pcPort
+        var lastError: Throwable? = null
+        for (host in hosts) {
+            val req = Request.Builder()
+                .url("https://$host:$port/api/clipboard")
+                .header("Authorization", "Bearer $token")
+                .header("X-Clipboard-Hash", hash)
+                .header("X-Clipboard-Origin", Protocol.ORIGIN_ANDROID)
+                .post(pngBytes.toRequestBody(pngMediaType))
+                .build()
+
+            val attempt = runCatching {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.code == 401) throw UnauthorizedPairException("認証エラー (401)")
+                    if (!resp.isSuccessful) throw IOException("クリップボード画像送信失敗 (${resp.code})")
+                    Protocol.ClipboardSyncResponse.fromJson(JSONObject(body)).hash.ifEmpty { hash }
+                }
+            }
+
+            if (attempt.isSuccess) {
+                authStore.addOrPromoteHost(host)
+                val resolvedHash = attempt.getOrThrow()
+                recordHistory(
+                    direction = Direction.OUTGOING,
+                    kindLabel = "クリップボード",
+                    title = "画像 (${pngBytes.size / 1024} KB)",
+                    detail = "PC ($host) へ画像を同期しました",
+                    success = true,
+                )
+                return@withContext Result.success(resolvedHash)
+            } else {
+                lastError = attempt.exceptionOrNull()
+                if (lastError is UnauthorizedPairException) break
+            }
+        }
+
+        Result.failure(lastError ?: IOException("PC への画像送信に失敗しました"))
+    }
+
+    fun sendNotificationPosted(
+        key: String,
+        packageName: String,
+        appName: String,
+        title: String,
+        text: String,
+        otpCode: String?,
+        canReply: Boolean,
+        postedAt: Long,
+    ): Boolean {
+        val ws = activeWebSocket ?: return false
+        val json = Protocol.buildNotificationPostedJson(
+            key = key,
+            packageName = packageName,
+            appName = appName,
+            title = title,
+            text = text,
+            otpCode = otpCode,
+            canReply = canReply,
+            postedAt = postedAt,
+        )
+        return ws.send(json)
+    }
+
+    fun sendNotificationRemoved(key: String): Boolean {
+        val ws = activeWebSocket ?: return false
+        return ws.send(Protocol.buildNotificationRemovedJson(key))
+    }
+
+    fun sendDeviceStatus(batteryLevel: Int, isCharging: Boolean): Boolean {
+        if (batteryLevel !in 0..100) return false
+        val ws = activeWebSocket ?: return false
+        return ws.send(Protocol.buildDeviceStatusJson(batteryLevel = batteryLevel, isCharging = isCharging))
+    }
+
+    /**
+     * リモコン入力を PC へ送信する（WS 優先、未接続時は REST /api/remote-input へフォールバック）。
+     */
+    suspend fun sendRemoteInput(command: Protocol.RemoteInputCommand): Result<Unit> {
+        val ws = activeWebSocket
+        if (ws != null && ws.send(Protocol.buildRemoteInputJson(command))) {
+            return Result.success(Unit)
+        }
+        val payload = command.toJson(includeType = true).toString()
+        return postJsonToPc("/api/remote-input", payload).map { Unit }
+    }
+
+    /**
+     * 高頻度リモコン入力（マウス移動・スクロール等）を UI をブロックせず非同期送信する。
+     */
+    fun sendRemoteInputAsync(command: Protocol.RemoteInputCommand) {
+        val ws = activeWebSocket
+        if (ws != null && ws.send(Protocol.buildRemoteInputJson(command))) {
+            return
+        }
+        scope.launch {
+            sendRemoteInput(command)
+        }
+    }
+
+    private suspend fun postJsonToPc(path: String, jsonPayload: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            val token = authStore.authToken
+                ?: return@withContext Result.failure(IllegalStateException("PC とペアリングされていません"))
+            val fingerprint = authStore.pcCertFingerprint
+                ?: return@withContext Result.failure(IllegalStateException("PC の証明書情報がありません"))
+            val hosts = collectCandidateHosts()
+            if (hosts.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("接続先 PC のアドレスが不明です"))
+            }
+
+            val client = getPinnedClient(fingerprint)
+            val port = portOverride ?: authStore.pcPort
+            var lastError: Throwable? = null
+            for (host in hosts) {
+                val req = Request.Builder()
+                    .url("https://$host:$port$path")
+                    .header("Authorization", "Bearer $token")
+                    .post(jsonPayload.toRequestBody(jsonMediaType))
+                    .build()
+
+                val attempt = runCatching {
+                    client.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (resp.code == 401) throw UnauthorizedPairException("認証エラー (401)")
+                        if (!resp.isSuccessful) throw IOException("送信失敗 (${resp.code})")
+                        body
+                    }
+                }
+
+                if (attempt.isSuccess) {
+                    authStore.addOrPromoteHost(host)
+                    return@withContext attempt
+                } else {
+                    lastError = attempt.exceptionOrNull()
+                    if (lastError is UnauthorizedPairException) break
+                }
+            }
+            Result.failure(lastError ?: IOException("PC との通信に失敗しました"))
+        }
 
     /**
      * ファイル・写真・APK を PC の /api/upload へ送信する。
@@ -526,6 +737,14 @@ class PcClient(
                             tailscaleIp = snapshot.tailscaleIp,
                         ),
                     )
+                    batteryStatusProvider()?.takeIf { it.isValid }?.let { status ->
+                        webSocket.send(
+                            Protocol.buildDeviceStatusJson(
+                                batteryLevel = status.level,
+                                isCharging = status.isCharging,
+                            ),
+                        )
+                    }
                     pingJob = scope.launch {
                         while (isActive) {
                             delay(Protocol.PING_INTERVAL_MS)
@@ -546,6 +765,24 @@ class PcClient(
                                 recordIncomingHistory("URL", validUrl, "PC から受信して開きました")
                                 onOpenUrlFromPc(validUrl)
                             }
+                        }
+                        is Protocol.WsInboundEvent.ClipboardSync -> {
+                            if (event.origin != Protocol.ORIGIN_ANDROID &&
+                                event.kind == Protocol.CLIPBOARD_KIND_TEXT
+                            ) {
+                                recordIncomingHistory(
+                                    "クリップボード",
+                                    event.text.take(60),
+                                    "PC から受信してコピーしました",
+                                )
+                                onClipboardTextFromPc(event.text, event.hash, event.origin)
+                            }
+                        }
+                        is Protocol.WsInboundEvent.NotificationReply -> {
+                            onNotificationReplyFromPc(event.key, event.text)
+                        }
+                        is Protocol.WsInboundEvent.FindPhone -> {
+                            onFindPhoneFromPc(event.action)
                         }
                         is Protocol.WsInboundEvent.Pong,
                         is Protocol.WsInboundEvent.Unknown,

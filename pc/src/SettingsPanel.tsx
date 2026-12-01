@@ -245,6 +245,90 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
         />
       </div>
 
+      <div className="setting-row">
+        <div>
+          <div style={{ fontWeight: 600 }}>ユニバーサルクリップボード同期</div>
+          <div className="muted">
+            PC とスマホ間でテキスト・画像クリップボードを自動同期します（既定 ON）
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.clipboardSyncEnabled}
+          onChange={(e) => void patch({ clipboardSyncEnabled: e.target.checked })}
+        />
+      </div>
+
+      <div className="setting-row">
+        <div>
+          <div style={{ fontWeight: 600 }}>スマホ通知ミラーリング</div>
+          <div className="muted">
+            Android に届いた通知を PC 上に通知・一覧表示します（既定 ON）
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.notificationMirrorEnabled}
+          onChange={(e) => void patch({ notificationMirrorEnabled: e.target.checked })}
+        />
+      </div>
+
+      <div className="setting-row">
+        <div>
+          <div style={{ fontWeight: 600 }}>プライバシーモード</div>
+          <div className="muted">
+            有効時は通知本文・認証コードを画面・トースト上で隠します（既定 OFF）
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.privacyMode}
+          onChange={(e) => void patch({ privacyMode: e.target.checked })}
+        />
+      </div>
+
+      <div className="setting-row">
+        <div>
+          <div style={{ fontWeight: 600 }}>認証コード (OTP) 自動コピー</div>
+          <div className="muted">
+            スマホ通知から認証コードを検出した際に PC クリップボードへ自動コピーします（既定 ON）
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.autoCopyOtp}
+          onChange={(e) => void patch({ autoCopyOtp: e.target.checked })}
+        />
+      </div>
+
+      <div className="setting-row">
+        <div>
+          <div style={{ fontWeight: 600 }}>スマホ低バッテリー通知</div>
+          <div className="muted">
+            非充電時にスマホ電池が 20% 以下になったとき PC へ通知します（既定 ON）
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.lowBatteryNotifyEnabled}
+          onChange={(e) => void patch({ lowBatteryNotifyEnabled: e.target.checked })}
+        />
+      </div>
+
+      <div className="setting-row">
+        <div>
+          <div style={{ fontWeight: 600 }}>リモート電源操作の許可（ロック／スリープ）</div>
+          <div className="muted">
+            スマホのリモコンから PC のロック・スリープ操作を受け付けます（既定 ON）
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.allowRemotePowerControl}
+          onChange={(e) => void patch({ allowRemotePowerControl: e.target.checked })}
+        />
+      </div>
+
       <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>
         <div>
           <div style={{ fontWeight: 600 }}>Tailscale IP 手動設定（任意）</div>
