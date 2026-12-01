@@ -236,9 +236,102 @@ export type RemoteInputCommand =
   | { type?: 'remote_input'; action: 'text_input'; text: string }
   | { type?: 'remote_input'; action: 'key_press'; key: RemoteKeyName }
   | { type?: 'remote_input'; action: 'media'; command: RemoteMediaCommand }
-  | { type?: 'remote_input'; action: 'power'; command: RemotePowerCommand };
+  | { type?: 'remote_input'; action: 'power'; command: RemotePowerCommand }
+  | { type?: 'remote_input'; action: 'mouse_abs_move'; xRatio: number; yRatio: number }
+  | {
+      type?: 'remote_input';
+      action: 'mouse_abs_click';
+      xRatio: number;
+      yRatio: number;
+      button: RemoteMouseButton;
+      doubleClick?: boolean;
+    }
+  | {
+      type?: 'remote_input';
+      action: 'mouse_drag';
+      startXRatio: number;
+      startYRatio: number;
+      endXRatio: number;
+      endYRatio: number;
+    };
 
 export type RemoteInputWsMessage = RemoteInputCommand & { type: 'remote_input' };
+
+/** Phase 3: 双方向リモート画面操作 */
+export type ScreenQuality = 'normal' | 'low';
+export type PhoneScreenControlAction = 'start' | 'stop';
+export type PhoneGlobalActionCommand =
+  | 'back'
+  | 'home'
+  | 'recents'
+  | 'notifications'
+  | 'lock_screen';
+
+export const SCREEN_FRAME_HEADER_BYTES = 8;
+
+/** Phase 3: スマホ画面ミラーリング開始／停止制御（WS: PC -> Android） */
+export interface PhoneScreenControlMessage {
+  type: 'phone_screen_control';
+  action: PhoneScreenControlAction;
+  quality?: ScreenQuality;
+}
+
+/** Phase 3: POST /api/screen/phone/control リクエスト */
+export interface PhoneScreenControlRequest {
+  type?: 'phone_screen_control';
+  action: PhoneScreenControlAction;
+  quality?: ScreenQuality;
+}
+
+/** Phase 3: POST /api/screen/phone/control レスポンス */
+export interface PhoneScreenControlResponse {
+  ok: boolean;
+  active: boolean;
+}
+
+/** Phase 3: スマホ画面ミラーリング状態通知（WS: Android -> PC） */
+export interface PhoneScreenStateMessage {
+  type: 'phone_screen_state';
+  active: boolean;
+  width: number;
+  height: number;
+  reason: string | null;
+}
+
+/** Phase 3: スマホ遠隔操作コマンド（WS / REST 共通: PC -> Android） */
+export type PhoneControlCommand =
+  | { type?: 'phone_control'; action: 'tap'; xRatio: number; yRatio: number }
+  | {
+      type?: 'phone_control';
+      action: 'long_press';
+      xRatio: number;
+      yRatio: number;
+      durationMs?: number;
+    }
+  | {
+      type?: 'phone_control';
+      action: 'swipe';
+      startXRatio: number;
+      startYRatio: number;
+      endXRatio: number;
+      endYRatio: number;
+      durationMs?: number;
+    }
+  | { type?: 'phone_control'; action: 'global_action'; command: PhoneGlobalActionCommand }
+  | { type?: 'phone_control'; action: 'text_input'; text: string };
+
+export type PhoneControlWsMessage = PhoneControlCommand & { type: 'phone_control' };
+
+/** Phase 3: POST /api/screen/phone/control-input レスポンス */
+export interface PhoneControlResponse {
+  ok: boolean;
+}
+
+/** Phase 3: PC 画面配信画質切替メッセージ（WS /ws/pc-screen: Android -> PC） */
+export interface PcScreenQualityMessage {
+  type: 'pc_screen_quality';
+  quality: ScreenQuality;
+}
 
 /** Phase 2: Android ステータス（電池残量・充電状態） */
 export interface DeviceStatusMessage {
@@ -278,7 +371,56 @@ export type WsMessage =
   | NotificationReplyMessage
   | RemoteInputWsMessage
   | DeviceStatusMessage
-  | FindPhoneMessage;
+  | FindPhoneMessage
+  | PhoneScreenControlMessage
+  | PhoneScreenStateMessage
+  | PhoneControlWsMessage
+  | PcScreenQualityMessage;
+
+/**
+ * Phase 3: バイナリ映像フレーム（BigEndian uint32 width + uint32 height + JPEG）をパックする。
+ */
+export function packScreenFrame(width: number, height: number, jpegBuffer: Buffer): Buffer {
+  if (
+    !Number.isInteger(width) ||
+    width <= 0 ||
+    width > 0xffffffff ||
+    !Number.isInteger(height) ||
+    height <= 0 ||
+    height > 0xffffffff
+  ) {
+    throw new RangeError('映像フレームの width / height は 1 以上 2^32-1 以下の整数である必要があります。');
+  }
+  if (!Buffer.isBuffer(jpegBuffer) || jpegBuffer.length === 0) {
+    throw new Error('映像フレームの JPEG バッファが空です。');
+  }
+  const header = Buffer.allocUnsafe(SCREEN_FRAME_HEADER_BYTES);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  return Buffer.concat([header, jpegBuffer]);
+}
+
+/**
+ * Phase 3: バイナリ映像フレーム（8バイト BigEndian ヘッダ + JPEG）を展開する。
+ * 不正またはサイズ不足のフレームは null を返す。
+ */
+export function unpackScreenFrame(
+  frame: Buffer
+): { width: number; height: number; jpegBuffer: Buffer } | null {
+  if (!Buffer.isBuffer(frame) || frame.length <= SCREEN_FRAME_HEADER_BYTES) {
+    return null;
+  }
+  const width = frame.readUInt32BE(0);
+  const height = frame.readUInt32BE(4);
+  if (width === 0 || height === 0) {
+    return null;
+  }
+  const jpegBuffer = frame.subarray(SCREEN_FRAME_HEADER_BYTES);
+  if (jpegBuffer.length === 0) {
+    return null;
+  }
+  return { width, height, jpegBuffer };
+}
 
 /**
  * テキスト（UTF-8）の SHA-256 を小文字64桁 hex で返す。
@@ -321,9 +463,20 @@ const VALID_MEDIA_COMMANDS = new Set<string>([
   'vol_mute'
 ]);
 const VALID_POWER_COMMANDS = new Set<string>(['lock', 'sleep']);
+const VALID_PHONE_GLOBAL_ACTIONS = new Set<string>([
+  'back',
+  'home',
+  'recents',
+  'notifications',
+  'lock_screen'
+]);
+
+function isNormalizedRatio(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+}
 
 /**
- * Phase 2 リモコン入力ペイロード（WS / REST 共通）が仕様準拠か検証する。
+ * Phase 2 / Phase 3 リモコン入力ペイロード（WS / REST 共通）が仕様準拠か検証する。
  */
 export function isValidRemoteInput(payload: unknown): payload is RemoteInputCommand {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -352,6 +505,23 @@ export function isValidRemoteInput(payload: unknown): payload is RemoteInputComm
         VALID_MOUSE_BUTTONS.has(obj.button) &&
         (obj.doubleClick === undefined || typeof obj.doubleClick === 'boolean')
       );
+    case 'mouse_abs_move':
+      return isNormalizedRatio(obj.xRatio) && isNormalizedRatio(obj.yRatio);
+    case 'mouse_abs_click':
+      return (
+        isNormalizedRatio(obj.xRatio) &&
+        isNormalizedRatio(obj.yRatio) &&
+        typeof obj.button === 'string' &&
+        VALID_MOUSE_BUTTONS.has(obj.button) &&
+        (obj.doubleClick === undefined || typeof obj.doubleClick === 'boolean')
+      );
+    case 'mouse_drag':
+      return (
+        isNormalizedRatio(obj.startXRatio) &&
+        isNormalizedRatio(obj.startYRatio) &&
+        isNormalizedRatio(obj.endXRatio) &&
+        isNormalizedRatio(obj.endYRatio)
+      );
     case 'text_input':
       return typeof obj.text === 'string' && obj.text.length <= 16384;
     case 'key_press':
@@ -360,6 +530,55 @@ export function isValidRemoteInput(payload: unknown): payload is RemoteInputComm
       return typeof obj.command === 'string' && VALID_MEDIA_COMMANDS.has(obj.command);
     case 'power':
       return typeof obj.command === 'string' && VALID_POWER_COMMANDS.has(obj.command);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Phase 3 スマホ遠隔操作ペイロード（WS / REST 共通）が仕様準拠か検証する。
+ */
+export function isValidPhoneControl(payload: unknown): payload is PhoneControlCommand {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return false;
+  }
+  const obj = payload as Record<string, unknown>;
+  if (obj.type !== undefined && obj.type !== 'phone_control') {
+    return false;
+  }
+  if (typeof obj.action !== 'string') {
+    return false;
+  }
+
+  switch (obj.action) {
+    case 'tap':
+      return isNormalizedRatio(obj.xRatio) && isNormalizedRatio(obj.yRatio);
+    case 'long_press':
+      return (
+        isNormalizedRatio(obj.xRatio) &&
+        isNormalizedRatio(obj.yRatio) &&
+        (obj.durationMs === undefined ||
+          (typeof obj.durationMs === 'number' &&
+            Number.isFinite(obj.durationMs) &&
+            obj.durationMs > 0 &&
+            obj.durationMs <= 10000))
+      );
+    case 'swipe':
+      return (
+        isNormalizedRatio(obj.startXRatio) &&
+        isNormalizedRatio(obj.startYRatio) &&
+        isNormalizedRatio(obj.endXRatio) &&
+        isNormalizedRatio(obj.endYRatio) &&
+        (obj.durationMs === undefined ||
+          (typeof obj.durationMs === 'number' &&
+            Number.isFinite(obj.durationMs) &&
+            obj.durationMs > 0 &&
+            obj.durationMs <= 10000))
+      );
+    case 'global_action':
+      return typeof obj.command === 'string' && VALID_PHONE_GLOBAL_ACTIONS.has(obj.command);
+    case 'text_input':
+      return typeof obj.text === 'string' && obj.text.length <= 16384;
     default:
       return false;
   }

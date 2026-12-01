@@ -56,6 +56,8 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     autoCopyOtp: true,
     lowBatteryNotifyEnabled: true,
     allowRemotePowerControl: true,
+    scrcpyPath: '',
+    scrcpyAudioEnabled: false,
     ...overrides
   };
 }

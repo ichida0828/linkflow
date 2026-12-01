@@ -353,6 +353,7 @@ private fun LinkFlowMainScreen(
                     connectionState = connectionState,
                     clipboardHelper = app.clipboardHelper,
                     pcClient = app.pcClient,
+                    pcScreenViewerClient = app.pcScreenViewerClient,
                     onOpenPairing = { showPairingScreen = true },
                 )
                 2 -> SendReceiveScreen(

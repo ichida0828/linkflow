@@ -32,6 +32,10 @@ class LocalHttpServerTest {
     private var repliedPair: Pair<String, String>? = null
     private var replyOutcome = LocalHttpServer.NotificationReplyOutcome.SUCCESS
     private var findPhoneActive = false
+    private var phoneScreenActive = false
+    private var lastScreenControl: Protocol.PhoneScreenControl? = null
+    private var lastPhoneControl: Protocol.PhoneControlCommand? = null
+    private var phoneControlOutcome = LocalHttpServer.PhoneControlOutcome.SUCCESS
 
     private val fakePhotoItem = Protocol.PhotoItem(
         id = "42",
@@ -88,6 +92,15 @@ class LocalHttpServerTest {
             onFindPhone = { action ->
                 findPhoneActive = (action == Protocol.FIND_PHONE_START)
                 findPhoneActive
+            },
+            onPhoneScreenControl = { control ->
+                lastScreenControl = control
+                phoneScreenActive = (control.action == Protocol.SCREEN_CONTROL_START)
+                phoneScreenActive
+            },
+            onPhoneControlInput = { cmd ->
+                lastPhoneControl = cmd
+                phoneControlOutcome
             },
         )
         server.startServer()
@@ -357,6 +370,92 @@ class LocalHttpServerTest {
             .post("""{"action":"invalid"}""".toRequestBody(jsonMedia))
             .build()
         client.newCall(findBadReq).execute().use { resp ->
+            assertEquals(400, resp.code)
+        }
+    }
+
+    @Test
+    fun phase3PhoneScreenControlAndControlInput_handleAuth409And200() {
+        val jsonMedia = "application/json".toMediaType()
+
+        // 認証なしは 401
+        val unauthCtrl = Request.Builder()
+            .url("${baseUrl()}/api/screen/phone/control")
+            .post("""{"action":"start","quality":"normal"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(unauthCtrl).execute().use { resp ->
+            assertEquals(401, resp.code)
+        }
+
+        val unauthInput = Request.Builder()
+            .url("${baseUrl()}/api/screen/phone/control-input")
+            .post("""{"action":"tap","xRatio":0.5,"yRatio":0.5}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(unauthInput).execute().use { resp ->
+            assertEquals(401, resp.code)
+        }
+
+        // POST /api/screen/phone/control (start / stop / invalid)
+        val startReq = Request.Builder()
+            .url("${baseUrl()}/api/screen/phone/control")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"start","quality":"low"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(startReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertTrue(json.getBoolean("active"))
+            assertEquals("low", lastScreenControl?.quality)
+        }
+
+        val stopReq = Request.Builder()
+            .url("${baseUrl()}/api/screen/phone/control")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"stop"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(stopReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals(false, json.getBoolean("active"))
+        }
+
+        val badCtrlReq = Request.Builder()
+            .url("${baseUrl()}/api/screen/phone/control")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"pause"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(badCtrlReq).execute().use { resp ->
+            assertEquals(400, resp.code)
+        }
+
+        // POST /api/screen/phone/control-input (409 accessibility_disabled / 200 / 400)
+        phoneControlOutcome = LocalHttpServer.PhoneControlOutcome.ACCESSIBILITY_DISABLED
+        val tapReq = Request.Builder()
+            .url("${baseUrl()}/api/screen/phone/control-input")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"tap","xRatio":0.5,"yRatio":0.5}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(tapReq).execute().use { resp ->
+            assertEquals(409, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertEquals("accessibility_disabled", json.getString("error"))
+        }
+
+        phoneControlOutcome = LocalHttpServer.PhoneControlOutcome.SUCCESS
+        client.newCall(tapReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(JSONObject(resp.body!!.string()).getBoolean("ok"))
+            assertTrue(lastPhoneControl is Protocol.PhoneControlCommand.Tap)
+        }
+
+        val badInputReq = Request.Builder()
+            .url("${baseUrl()}/api/screen/phone/control-input")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"tap","xRatio":0.5}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(badInputReq).execute().use { resp ->
             assertEquals(400, resp.code)
         }
     }

@@ -1,4 +1,11 @@
-import type { ClipboardOrigin, PhotoItem, TransferKind, TransportType } from './protocol';
+import type {
+  ClipboardOrigin,
+  PhoneControlCommand,
+  PhotoItem,
+  ScreenQuality,
+  TransferKind,
+  TransportType
+} from './protocol';
 
 /** モバイル回線（5G＋Tailscale）時の同期モード */
 export type MeteredSyncMode = 'thumbnail_only' | 'full_sync' | 'manual_only';
@@ -25,6 +32,9 @@ export interface AppSettings {
   autoCopyOtp: boolean;
   lowBatteryNotifyEnabled: boolean;
   allowRemotePowerControl: boolean;
+  // Phase 3 設定項目
+  scrcpyPath: string;
+  scrcpyAudioEnabled: boolean;
 }
 
 /** 永続化するペアリング済み Android 端末情報（内部用・authToken 含む） */
@@ -125,6 +135,32 @@ export interface ClipboardHistoryItem {
   ts: number;
 }
 
+/** Phase 3: スマホ画面ミラーリング状態スナップショット */
+export interface PhoneScreenStateSnapshot {
+  active: boolean;
+  width: number;
+  height: number;
+  reason: string | null;
+}
+
+/** Phase 3: scrcpy 高画質ミラーリング状態スナップショット */
+export interface ScrcpyStatus {
+  installed: boolean;
+  executablePath: string | null;
+  running: boolean;
+  adbAvailable: boolean;
+  adbDevices: string[];
+  guideMessage: string | null;
+  lastError: string | null;
+}
+
+/** Phase 3: Renderer へ配信するスマホ画面フレーム */
+export interface PhoneScreenFramePayload {
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
 /** Renderer 側へ配信する統合状態スナップショット */
 export interface LinkFlowStateSnapshot {
   pcId: string;
@@ -139,6 +175,9 @@ export interface LinkFlowStateSnapshot {
   notifications: MirroredNotificationItem[];
   clipboardHistory: ClipboardHistoryItem[];
   findPhoneActive: boolean;
+  // Phase 3 状態
+  phoneScreenState: PhoneScreenStateSnapshot;
+  scrcpyStatus: ScrcpyStatus;
 }
 
 /** Preload 経由で公開するブリッジ API 型 */
@@ -165,4 +204,12 @@ export interface LinkFlowBridgeApi {
   dismissNotification(key: string): Promise<void>;
   toggleFindPhone(action?: 'start' | 'stop'): Promise<boolean>;
   togglePrivacyMode(): Promise<AppSettings>;
+  // Phase 3 IPC & イベント
+  onPhoneScreenFrame(cb: (frame: PhoneScreenFramePayload) => void): () => void;
+  startPhoneScreenMirror(quality?: ScreenQuality): Promise<{ active: boolean }>;
+  stopPhoneScreenMirror(): Promise<{ active: boolean }>;
+  sendPhoneControl(command: PhoneControlCommand): Promise<boolean>;
+  launchScrcpy(): Promise<ScrcpyStatus>;
+  stopScrcpy(): Promise<ScrcpyStatus>;
+  getScrcpyStatus(): Promise<ScrcpyStatus>;
 }

@@ -92,6 +92,9 @@ public static class LinkFlowWin32Input {
     public static extern bool SetCursorPos(int X, int Y);
 
     [DllImport("user32.dll", SetLastError = true)]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern bool LockWorkStation();
 
     [DllImport("powrprof.dll", SetLastError = true)]
@@ -117,6 +120,57 @@ public static class LinkFlowWin32Input {
         if (GetCursorPos(out pt)) {
             SetCursorPos(pt.X + dx, pt.Y + dy);
         }
+    }
+
+    private static double ClampRatio(double ratio) {
+        if (double.IsNaN(ratio) || double.IsInfinity(ratio)) return 0.0;
+        if (ratio < 0.0) return 0.0;
+        if (ratio > 1.0) return 1.0;
+        return ratio;
+    }
+
+    private static POINT RatioToScreenPoint(double xRatio, double yRatio) {
+        int width = GetSystemMetrics(0);
+        int height = GetSystemMetrics(1);
+        if (width <= 1) width = 1;
+        if (height <= 1) height = 1;
+        int x = (int)Math.Round(ClampRatio(xRatio) * (width - 1));
+        int y = (int)Math.Round(ClampRatio(yRatio) * (height - 1));
+        return new POINT { X = x, Y = y };
+    }
+
+    public static void MoveMouseAbsolute(double xRatio, double yRatio) {
+        POINT pt = RatioToScreenPoint(xRatio, yRatio);
+        SetCursorPos(pt.X, pt.Y);
+    }
+
+    public static void ClickMouseAbsolute(double xRatio, double yRatio, string button, bool doubleClick) {
+        MoveMouseAbsolute(xRatio, yRatio);
+        ClickMouse(button, doubleClick);
+    }
+
+    public static void DragMouseAbsolute(double sx, double sy, double ex, double ey) {
+        POINT start = RatioToScreenPoint(sx, sy);
+        POINT end = RatioToScreenPoint(ex, ey);
+        SetCursorPos(start.X, start.Y);
+        INPUT[] downInput = new INPUT[] {
+            new INPUT { type = INPUT_MOUSE, u = new INPUTUNION { mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN } } }
+        };
+        SendInput(1, downInput, Marshal.SizeOf(typeof(INPUT)));
+
+        const int steps = 8;
+        for (int i = 1; i <= steps; i++) {
+            double t = (double)i / steps;
+            int ix = (int)Math.Round(start.X + (end.X - start.X) * t);
+            int iy = (int)Math.Round(start.Y + (end.Y - start.Y) * t);
+            SetCursorPos(ix, iy);
+            System.Threading.Thread.Sleep(8);
+        }
+
+        INPUT[] upInput = new INPUT[] {
+            new INPUT { type = INPUT_MOUSE, u = new INPUTUNION { mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP } } }
+        };
+        SendInput(1, upInput, Marshal.SizeOf(typeof(INPUT)));
     }
 
     public static void ClickMouse(string button, bool doubleClick) {
@@ -230,6 +284,17 @@ while ($true) {
             }
             'mouse_scroll' {
                 [LinkFlowWin32Input]::ScrollMouse([int][Math]::Round([double]$cmd.dx), [int][Math]::Round([double]$cmd.dy))
+            }
+            'mouse_abs_move' {
+                [LinkFlowWin32Input]::MoveMouseAbsolute([double]$cmd.xRatio, [double]$cmd.yRatio)
+            }
+            'mouse_abs_click' {
+                $dbl = $false
+                if ($null -ne $cmd.doubleClick) { $dbl = [bool]$cmd.doubleClick }
+                [LinkFlowWin32Input]::ClickMouseAbsolute([double]$cmd.xRatio, [double]$cmd.yRatio, [string]$cmd.button, $dbl)
+            }
+            'mouse_drag' {
+                [LinkFlowWin32Input]::DragMouseAbsolute([double]$cmd.startXRatio, [double]$cmd.startYRatio, [double]$cmd.endXRatio, [double]$cmd.endYRatio)
             }
             'text_input' {
                 [LinkFlowWin32Input]::SendUnicodeText([string]$cmd.text)

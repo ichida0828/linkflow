@@ -217,4 +217,86 @@ class ProtocolTest {
         assertTrue(findPhoneInbound is Protocol.WsInboundEvent.FindPhone)
         assertEquals("start", (findPhoneInbound as Protocol.WsInboundEvent.FindPhone).action)
     }
+
+    @Test
+    fun phase3ModelsBuildersAndParsers_matchProtocolSpec() {
+        // phone_screen_control 受信パース
+        val startCtrl = Protocol.parseWsInboundEvent(
+            """{"type":"phone_screen_control","action":"start","quality":"low"}""",
+        )
+        assertTrue(startCtrl is Protocol.WsInboundEvent.PhoneScreenControlEvent)
+        startCtrl as Protocol.WsInboundEvent.PhoneScreenControlEvent
+        assertEquals("start", startCtrl.control.action)
+        assertEquals("low", startCtrl.control.quality)
+
+        // phone_screen_state ビルダー
+        val stateJson = JSONObject(
+            Protocol.buildPhoneScreenStateJson(active = true, width = 540, height = 1200, reason = null),
+        )
+        assertEquals("phone_screen_state", stateJson.getString("type"))
+        assertTrue(stateJson.getBoolean("active"))
+        assertEquals(540, stateJson.getInt("width"))
+        assertEquals(1200, stateJson.getInt("height"))
+        assertTrue(stateJson.isNull("reason"))
+
+        // pc_screen_quality ビルダー
+        val qualityJson = JSONObject(Protocol.buildPcScreenQualityJson("low"))
+        assertEquals("pc_screen_quality", qualityJson.getString("type"))
+        assertEquals("low", qualityJson.getString("quality"))
+
+        // phone_control 全5種パース
+        val tap = Protocol.parseWsInboundEvent("""{"type":"phone_control","action":"tap","xRatio":0.25,"yRatio":0.75}""")
+        assertTrue(tap is Protocol.WsInboundEvent.PhoneControlEvent)
+        assertEquals(0.25f, ((tap as Protocol.WsInboundEvent.PhoneControlEvent).command as Protocol.PhoneControlCommand.Tap).xRatio, 0.001f)
+
+        val longPress = Protocol.parseWsInboundEvent(
+            """{"type":"phone_control","action":"long_press","xRatio":0.5,"yRatio":0.5,"durationMs":650}""",
+        )
+        assertTrue(longPress is Protocol.WsInboundEvent.PhoneControlEvent)
+        assertEquals(650L, ((longPress as Protocol.WsInboundEvent.PhoneControlEvent).command as Protocol.PhoneControlCommand.LongPress).durationMs)
+
+        val swipe = Protocol.parseWsInboundEvent(
+            """{"type":"phone_control","action":"swipe","startXRatio":0.5,"startYRatio":0.7,"endXRatio":0.5,"endYRatio":0.3,"durationMs":280}""",
+        )
+        assertTrue(swipe is Protocol.WsInboundEvent.PhoneControlEvent)
+        assertEquals(0.3f, ((swipe as Protocol.WsInboundEvent.PhoneControlEvent).command as Protocol.PhoneControlCommand.Swipe).endYRatio, 0.001f)
+
+        val global = Protocol.parseWsInboundEvent(
+            """{"type":"phone_control","action":"global_action","command":"lock_screen"}""",
+        )
+        assertTrue(global is Protocol.WsInboundEvent.PhoneControlEvent)
+        assertEquals("lock_screen", ((global as Protocol.WsInboundEvent.PhoneControlEvent).command as Protocol.PhoneControlCommand.GlobalAction).command)
+
+        val text = Protocol.parseWsInboundEvent(
+            """{"type":"phone_control","action":"text_input","text":"こんにちは"}""",
+        )
+        assertTrue(text is Protocol.WsInboundEvent.PhoneControlEvent)
+        assertEquals("こんにちは", ((text as Protocol.WsInboundEvent.PhoneControlEvent).command as Protocol.PhoneControlCommand.TextInput).text)
+
+        // 不正 phone_control は Unknown にフォールバック
+        val badGlobal = Protocol.parseWsInboundEvent(
+            """{"type":"phone_control","action":"global_action","command":"unknown_cmd"}""",
+        )
+        assertTrue(badGlobal is Protocol.WsInboundEvent.Unknown)
+
+        // RemoteInputCommand Phase 3 絶対座標拡張
+        val absMove = JSONObject(Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseAbsMove(0.4f, 0.6f)))
+        assertEquals("mouse_abs_move", absMove.getString("action"))
+        assertEquals(0.4, absMove.getDouble("xRatio"), 0.001)
+        assertEquals(0.6, absMove.getDouble("yRatio"), 0.001)
+
+        val absClick = JSONObject(
+            Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseAbsClick(0.5f, 0.5f, "right", true)),
+        )
+        assertEquals("mouse_abs_click", absClick.getString("action"))
+        assertEquals("right", absClick.getString("button"))
+        assertTrue(absClick.getBoolean("doubleClick"))
+
+        val drag = JSONObject(
+            Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseDrag(0.2f, 0.2f, 0.6f, 0.6f)),
+        )
+        assertEquals("mouse_drag", drag.getString("action"))
+        assertEquals(0.2, drag.getDouble("startXRatio"), 0.001)
+        assertEquals(0.6, drag.getDouble("endYRatio"), 0.001)
+    }
 }

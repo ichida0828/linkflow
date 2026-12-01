@@ -16,12 +16,14 @@ const HOTKEY_PRESETS = [
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdated }) => {
   const [tailscaleInput, setTailscaleInput] = useState(settings.manualTailscaleIp);
   const [hotkeyInput, setHotkeyInput] = useState(settings.hotkey);
+  const [scrcpyPathInput, setScrcpyPathInput] = useState(settings.scrcpyPath);
   const [savedToast, setSavedToast] = useState<string | null>(null);
 
   useEffect(() => {
     setTailscaleInput(settings.manualTailscaleIp);
     setHotkeyInput(settings.hotkey);
-  }, [settings.manualTailscaleIp, settings.hotkey]);
+    setScrcpyPathInput(settings.scrcpyPath);
+  }, [settings.manualTailscaleIp, settings.hotkey, settings.scrcpyPath]);
 
   const patch = async (partial: Partial<AppSettings>, message = '設定を保存しました') => {
     const next = await window.linkflow.updateSettings(partial);
@@ -327,6 +329,39 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
           checked={settings.allowRemotePowerControl}
           onChange={(e) => void patch({ allowRemotePowerControl: e.target.checked })}
         />
+      </div>
+
+      <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>
+        <div className="row" style={{ width: '100%', justifyContent: 'space-between' }}>
+          <div>
+            <div style={{ fontWeight: 600 }}>scrcpy（高画質スマホ操作モード）設定</div>
+            <div className="muted">
+              空白時は PATH または `pc/bin/scrcpy/scrcpy.exe` を自動検出します
+            </div>
+          </div>
+          <label className="row" style={{ gap: 6 }}>
+            <span className="muted">音声転送</span>
+            <input
+              type="checkbox"
+              checked={settings.scrcpyAudioEnabled}
+              onChange={(e) => void patch({ scrcpyAudioEnabled: e.target.checked })}
+            />
+          </label>
+        </div>
+        <div className="row" style={{ width: '100%', marginTop: 6 }}>
+          <input
+            className="input mono"
+            placeholder="任意: C:\tools\scrcpy\scrcpy.exe"
+            value={scrcpyPathInput}
+            onChange={(e) => setScrcpyPathInput(e.target.value)}
+          />
+          <button
+            className="btn"
+            onClick={() => void patch({ scrcpyPath: scrcpyPathInput.trim() })}
+          >
+            保存
+          </button>
+        </div>
       </div>
 
       <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>

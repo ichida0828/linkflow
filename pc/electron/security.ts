@@ -166,6 +166,8 @@ export class SecurityManager {
       autoCopyOtp: true,
       lowBatteryNotifyEnabled: true,
       allowRemotePowerControl: true,
+      scrcpyPath: '',
+      scrcpyAudioEnabled: false,
       ...options.defaultSettings
     };
 

@@ -50,6 +50,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.PcClient
+import app.linkflow.android.service.LinkFlowAccessibilityService
 import app.linkflow.android.service.LinkFlowNotificationListener
 
 @Composable
@@ -78,6 +79,9 @@ fun SettingsScreen(
     var hasNotificationAccess by remember {
         mutableStateOf(LinkFlowNotificationListener.isNotificationAccessEnabled(context))
     }
+    var hasAccessibilityAccess by remember {
+        mutableStateOf(LinkFlowAccessibilityService.isServiceEnabled(context))
+    }
     var savedMessage by remember { mutableStateOf<String?>(null) }
     var showUnpairDialog by remember { mutableStateOf(false) }
 
@@ -86,6 +90,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = LinkFlowNotificationListener.isNotificationAccessEnabled(context)
+                hasAccessibilityAccess = LinkFlowAccessibilityService.isServiceEnabled(context)
             }
         }
         owner?.lifecycle?.addObserver(observer)
@@ -473,6 +478,56 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // PC からのスマホ画面操作（ユーザー補助サービス）
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "PC からのスマホ画面操作（ADB 不要）",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ユーザー補助サービス",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = if (hasAccessibilityAccess) {
+                                "有効（PC からのタップ・スワイプ・文字入力が可能）"
+                            } else {
+                                "無効（PC からスマホ画面を操作するには設定で有効化が必要です）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasAccessibilityAccess) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
+                        },
+                    ) {
+                        Text("ユーザー補助設定を開く")
                     }
                 }
             }

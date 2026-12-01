@@ -29,16 +29,21 @@ import {
 import {
   encodePairingUri,
   isValidHttpUrl,
+  isValidPhoneControl,
   PC_SERVER_PORT,
   PROTOCOL_VERSION,
   sanitizeFileName,
   type FindPhoneAction,
   type PairingQrPayload,
+  type PhoneControlCommand,
   type PhotoItem,
+  type ScreenQuality,
   type TransferKind,
   type TransportType
 } from './protocol';
+import { PcScreenStreamer } from './pcScreenStreamer';
 import { RemoteControlManager } from './remoteControl';
+import { ScrcpyManager } from './scrcpyManager';
 import { SecurityManager, toPublicPairedDevice } from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
@@ -47,6 +52,7 @@ import type {
   ConnectionState,
   LinkFlowStateSnapshot,
   PairingDisplayInfo,
+  PhoneScreenStateSnapshot,
   PhotoTrayItem,
   TransferRecord
 } from './types';
@@ -115,6 +121,8 @@ class LinkFlowAppController {
   private remoteControl!: RemoteControlManager;
   private lowBattery!: LowBatteryMonitor;
   private notificationMirror!: NotificationMirrorManager;
+  private pcScreenStreamer!: PcScreenStreamer;
+  private scrcpyManager!: ScrcpyManager;
   private client: AndroidHttpsClient | null = null;
 
   private wsConnected = false;
@@ -123,6 +131,12 @@ class LinkFlowAppController {
   private lastSeenAt: number | null = null;
   private history: TransferRecord[] = [];
   private findPhoneActive = false;
+  private phoneScreenState: PhoneScreenStateSnapshot = {
+    active: false,
+    width: 0,
+    height: 0,
+    reason: null
+  };
   private rebuildTrayMenu: (() => void) | null = null;
   private photoCacheDir = '';
 
@@ -200,6 +214,14 @@ class LinkFlowAppController {
       getSettings: () => this.security.getSettings()
     });
 
+    this.pcScreenStreamer = new PcScreenStreamer();
+    this.scrcpyManager = new ScrcpyManager({
+      getSettings: () => this.security.getSettings(),
+      onStatusChanged: () => {
+        this.broadcastState();
+      }
+    });
+
     this.discovery = new DiscoveryManager(
       this.security,
       () => this.client,
@@ -214,6 +236,7 @@ class LinkFlowAppController {
       port: PC_SERVER_PORT,
       security: this.security,
       transfer: this.transfer,
+      pcScreenStreamer: this.pcScreenStreamer,
       callbacks: {
         getPcTailscaleIp: () => this.discovery.getNetworkSnapshot().pcTailscaleIp,
         onPaired: () => {
@@ -255,6 +278,10 @@ class LinkFlowAppController {
         },
         onWsDisconnected: () => {
           this.wsConnected = false;
+          this.phoneScreenState = {
+            ...this.phoneScreenState,
+            active: false
+          };
           this.broadcastState();
         },
         onWsHello: (msg) => {
@@ -308,6 +335,20 @@ class LinkFlowAppController {
         onRemoteInput: async (cmd) => {
           this.lastSeenAt = Date.now();
           await this.remoteControl.execute(cmd);
+        },
+        onPhoneScreenState: (msg) => {
+          this.lastSeenAt = Date.now();
+          this.phoneScreenState = {
+            active: msg.active,
+            width: msg.width,
+            height: msg.height,
+            reason: msg.reason
+          };
+          this.broadcastState();
+        },
+        onPhoneScreenFrame: (frame) => {
+          this.lastSeenAt = Date.now();
+          this.broadcastPhoneScreenFrame(frame);
         }
       }
     });
@@ -315,6 +356,7 @@ class LinkFlowAppController {
     await this.server.start();
     await this.discovery.start(this.server.listeningPort);
     this.clipboardSync.start();
+    void this.scrcpyManager.refreshStatus().then(() => this.broadcastState());
 
     const settings = this.security.getSettings();
     this.applyOpenAtLogin(settings.openAtLogin);
@@ -340,6 +382,8 @@ class LinkFlowAppController {
     this.isQuitting = true;
     globalShortcut.unregisterAll();
     this.clipboardSync?.stop();
+    this.pcScreenStreamer?.stop();
+    this.scrcpyManager?.shutdown();
     void this.remoteControl?.shutdown();
     this.discovery?.stop();
     void this.server?.stop();
@@ -405,7 +449,9 @@ class LinkFlowAppController {
       deviceStatus: this.lowBattery.getStatus(),
       notifications: this.notificationMirror.getNotifications(),
       clipboardHistory: this.clipboardSync.getHistory(),
-      findPhoneActive: this.findPhoneActive
+      findPhoneActive: this.findPhoneActive,
+      phoneScreenState: { ...this.phoneScreenState },
+      scrcpyStatus: this.scrcpyManager.getCachedStatus()
     };
   }
 
@@ -481,6 +527,60 @@ class LinkFlowAppController {
         win.webContents.send('linkflow:photo-added', item);
       }
     }
+  }
+
+  private broadcastPhoneScreenFrame(frame: {
+    width: number;
+    height: number;
+    jpegBuffer: Buffer;
+  }): void {
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
+    this.mainWindow.webContents.send('linkflow:phone-screen-frame', {
+      width: frame.width,
+      height: frame.height,
+      data: frame.jpegBuffer
+    });
+  }
+
+  private async performPhoneScreenControl(
+    action: 'start' | 'stop',
+    quality: ScreenQuality = 'normal'
+  ): Promise<{ active: boolean }> {
+    if (this.server.hasActiveWsClient && this.server.sendWsPhoneScreenControl(action, quality)) {
+      if (action === 'stop') {
+        this.phoneScreenState = { ...this.phoneScreenState, active: false };
+        this.broadcastState();
+      }
+      return { active: action === 'start' };
+    }
+
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+    if (!paired || !this.client || !targetHost) {
+      throw new Error('Android 端末に接続できていません');
+    }
+    const res = await this.client.controlPhoneScreen(targetHost, paired.androidPort, action, quality);
+    this.phoneScreenState = { ...this.phoneScreenState, active: res.active };
+    this.broadcastState();
+    return { active: res.active };
+  }
+
+  private async performSendPhoneControl(command: PhoneControlCommand): Promise<boolean> {
+    if (!isValidPhoneControl(command)) {
+      throw new Error('スマホ操作コマンドの形式が不正です');
+    }
+
+    if (this.server.hasActiveWsClient && this.server.sendWsPhoneControl(command)) {
+      return true;
+    }
+
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+    if (!paired || !this.client || !targetHost) {
+      throw new Error('Android 端末に接続できていません');
+    }
+    const res = await this.client.sendPhoneControlInput(targetHost, paired.androidPort, command);
+    return res.ok;
   }
 
   private pushHistory(record: TransferRecord): void {
@@ -840,6 +940,7 @@ class LinkFlowAppController {
       this.wsConnected = false;
       this.transport = null;
       this.findPhoneActive = false;
+      this.phoneScreenState = { active: false, width: 0, height: 0, reason: null };
       this.lowBattery.clearStatus();
       this.notificationMirror.clearAll();
       this.updateTrayTooltip();
@@ -871,6 +972,9 @@ class LinkFlowAppController {
       }
       if (partial.manualTailscaleIp !== undefined) {
         this.discovery.refreshLocalHosts();
+      }
+      if (partial.scrcpyPath !== undefined) {
+        void this.scrcpyManager.refreshStatus().then(() => this.broadcastState());
       }
       if (partial.privacyMode !== undefined || partial.edgeDropEnabled !== undefined) {
         this.rebuildTrayMenu?.();
@@ -1016,6 +1120,28 @@ class LinkFlowAppController {
     );
 
     ipcMain.handle('linkflow:toggle-privacy-mode', () => this.performTogglePrivacyMode());
+
+    ipcMain.handle(
+      'linkflow:start-phone-screen-mirror',
+      (_event, quality: ScreenQuality = 'normal') => this.performPhoneScreenControl('start', quality)
+    );
+
+    ipcMain.handle('linkflow:stop-phone-screen-mirror', () =>
+      this.performPhoneScreenControl('stop', 'normal')
+    );
+
+    ipcMain.handle('linkflow:send-phone-control', (_event, command: PhoneControlCommand) =>
+      this.performSendPhoneControl(command)
+    );
+
+    ipcMain.handle('linkflow:launch-scrcpy', async () => {
+      const settings = this.security.getSettings();
+      return this.scrcpyManager.launch({ audioEnabled: settings.scrcpyAudioEnabled });
+    });
+
+    ipcMain.handle('linkflow:stop-scrcpy', () => this.scrcpyManager.stop());
+
+    ipcMain.handle('linkflow:get-scrcpy-status', () => this.scrcpyManager.getStatus());
   }
 
   private createMainWindow(): void {
