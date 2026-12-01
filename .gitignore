@@ -1,0 +1,29 @@
+# Node / Electron
+node_modules/
+dist/
+dist-electron/
+release/
+*.log
+
+# Android / Gradle
+.gradle/
+build/
+.idea/
+.kotlin/
+*.iml
+captures/
+local.properties
+
+# 署名鍵・証明書・ビルド済みAPK（リポジトリに含めない）
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.apk
+certs/
+.env
+.env.*
+
+# OS
+.DS_Store
+Thumbs.db

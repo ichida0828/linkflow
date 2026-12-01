@@ -1,0 +1,90 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { PhotoItem } from './protocol';
+import type {
+  AppSettings,
+  ConnectionState,
+  LinkFlowBridgeApi,
+  LinkFlowStateSnapshot,
+  PairingDisplayInfo,
+  PhotoTrayItem,
+  TransferRecord
+} from './types';
+
+const api: LinkFlowBridgeApi = {
+  getState: () => ipcRenderer.invoke('linkflow:get-state') as Promise<LinkFlowStateSnapshot>,
+
+  onStateUpdated: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: LinkFlowStateSnapshot) => {
+      cb(snapshot);
+    };
+    ipcRenderer.on('linkflow:state-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('linkflow:state-updated', listener);
+    };
+  },
+
+  onPhotoAdded: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, item: PhotoItem) => {
+      cb(item);
+    };
+    ipcRenderer.on('linkflow:photo-added', listener);
+    return () => {
+      ipcRenderer.removeListener('linkflow:photo-added', listener);
+    };
+  },
+
+  generatePairing: () =>
+    ipcRenderer.invoke('linkflow:generate-pairing') as Promise<PairingDisplayInfo>,
+
+  unpairDevice: () =>
+    ipcRenderer.invoke('linkflow:unpair-device') as Promise<LinkFlowStateSnapshot>,
+
+  updateSettings: (partial: Partial<AppSettings>) =>
+    ipcRenderer.invoke('linkflow:update-settings', partial) as Promise<AppSettings>,
+
+  pickFolder: (kind: 'photos' | 'downloads') =>
+    ipcRenderer.invoke('linkflow:pick-folder', kind) as Promise<string | null>,
+
+  sendFiles: (filePaths: string[]) =>
+    ipcRenderer.invoke('linkflow:send-files', filePaths) as Promise<TransferRecord[]>,
+
+  sendUrl: (url: string) =>
+    ipcRenderer.invoke('linkflow:send-url', url) as Promise<TransferRecord>,
+
+  fetchRecentPhotos: (limit = 24) =>
+    ipcRenderer.invoke('linkflow:fetch-recent-photos', limit) as Promise<{
+      isMetered: boolean;
+      items: PhotoTrayItem[];
+    }>,
+
+  fetchPhotoFullAndCopy: (photo: PhotoItem) =>
+    ipcRenderer.invoke('linkflow:fetch-photo-full-and-copy', photo) as Promise<{
+      savedPath: string;
+      copied: boolean;
+    }>,
+
+  startPhotoDrag: (photo: PhotoItem) =>
+    ipcRenderer.invoke('linkflow:start-photo-drag', photo) as Promise<void>,
+
+  openSavedPath: (targetPath: string) =>
+    ipcRenderer.invoke('linkflow:open-saved-path', targetPath) as Promise<void>,
+
+  triggerKnock: () =>
+    ipcRenderer.invoke('linkflow:trigger-knock') as Promise<ConnectionState>,
+
+  edgeDropSetExpanded: (expanded: boolean) =>
+    ipcRenderer.invoke('linkflow:edge-drop-set-expanded', expanded) as Promise<void>,
+
+  getDropFilePaths: (files: File[]) =>
+    files
+      .map((f) => {
+        try {
+          return webUtils.getPathForFile(f);
+        } catch {
+          return '';
+        }
+      })
+      .filter((p) => p.length > 0)
+};
+
+contextBridge.exposeInMainWorld('linkflow', api);

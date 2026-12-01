@@ -1,0 +1,363 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import selfsigned from 'selfsigned';
+import { PAIR_TOKEN_TTL_MS } from './protocol';
+import type { AppSettings, PairedDeviceInfo, PublicPairedDevice } from './types';
+
+export interface PcIdentity {
+  pcId: string;
+  pcName: string;
+  certPem: string;
+  keyPem: string;
+  certFingerprint: string;
+}
+
+interface ActivePairToken {
+  token: string;
+  expiresAt: number;
+  used: boolean;
+}
+
+interface SafeStorageLike {
+  isEncryptionAvailable(): boolean;
+  encryptString(plainText: string): Buffer;
+  decryptString(encrypted: Buffer): string;
+}
+
+/**
+ * 実行環境が Electron で safeStorage が利用可能であれば取得する。
+ * Node / Vitest 環境では null を返しローカル JSON フォールバックを使う。
+ */
+function resolveSafeStorage(): SafeStorageLike | null {
+  try {
+    if (!process.versions?.electron) return null;
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const electron = require('electron') as { safeStorage?: SafeStorageLike };
+    if (electron?.safeStorage && electron.safeStorage.isEncryptionAvailable()) {
+      return electron.safeStorage;
+    }
+  } catch {
+    // Electron 外では利用不可
+  }
+  return null;
+}
+
+/**
+ * DER バイト列から SHA-256 フィンガープリント（コロンなし小文字64桁 hex）を算出する。
+ */
+export function computeCertFingerprintFromDer(der: Buffer): string {
+  return crypto.createHash('sha256').update(der).digest('hex').toLowerCase();
+}
+
+/**
+ * PEM 形式 X.509 証明書から DER SHA-256 フィンガープリント（小文字64桁 hex）を算出する。
+ */
+export function computeCertFingerprintFromPem(certPem: string): string {
+  const x509 = new crypto.X509Certificate(certPem);
+  return computeCertFingerprintFromDer(Buffer.from(x509.raw));
+}
+
+/**
+ * 2つの文字列をタイミング攻撃耐性ありで比較する。
+ */
+export function constantTimeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Authorization: Bearer <token> ヘッダを検証する。
+ */
+export function verifyBearerHeader(
+  authHeader: string | string[] | undefined,
+  expectedToken: string | null | undefined
+): boolean {
+  if (!expectedToken || !authHeader) return false;
+  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+  if (typeof raw !== 'string') return false;
+  const match = /^Bearer\s+([0-9a-fA-F]{64})$/.exec(raw.trim());
+  if (!match) return false;
+  return constantTimeEqual(match[1].toLowerCase(), expectedToken.toLowerCase());
+}
+
+/**
+ * 自己署名 X.509 証明書（RSA-2048）を生成する。
+ */
+export function generateSelfSignedCert(pcId: string): { certPem: string; keyPem: string; certFingerprint: string } {
+  const attrs = [{ name: 'commonName', value: `linkflow-pc-${pcId}` }];
+  const generated = selfsigned.generate(attrs, {
+    keySize: 2048,
+    algorithm: 'sha256',
+    days: 3650
+  });
+  const certFingerprint = computeCertFingerprintFromPem(generated.cert);
+  return {
+    certPem: generated.cert,
+    keyPem: generated.private,
+    certFingerprint
+  };
+}
+
+/**
+ * ペアリング済み端末情報から秘密値（authToken）を除いた公開情報を返す。
+ */
+export function toPublicPairedDevice(info: PairedDeviceInfo | null): PublicPairedDevice | null {
+  if (!info) return null;
+  return {
+    deviceId: info.deviceId,
+    deviceName: info.deviceName,
+    androidPort: info.androidPort,
+    androidCertFingerprint: info.androidCertFingerprint,
+    tailscaleIp: info.tailscaleIp,
+    lastLanIp: info.lastLanIp,
+    pairedAt: info.pairedAt
+  };
+}
+
+export interface SecurityManagerOptions {
+  storageDir: string;
+  pcName?: string;
+  safeStorageOverride?: SafeStorageLike | null;
+  defaultSettings?: Partial<AppSettings>;
+}
+
+/**
+ * PC 証明書・ペアリング情報・ワンタイム pairToken・設定の永続管理を行うクラス。
+ */
+export class SecurityManager {
+  private readonly storageDir: string;
+  private readonly pcName: string;
+  private readonly safeStorage: SafeStorageLike | null;
+  private readonly defaultSettings: AppSettings;
+
+  private identity: PcIdentity | null = null;
+  private pairedDevice: PairedDeviceInfo | null = null;
+  private settings: AppSettings | null = null;
+  private activePairToken: ActivePairToken | null = null;
+
+  constructor(options: SecurityManagerOptions) {
+    this.storageDir = options.storageDir;
+    this.pcName = options.pcName ?? os.hostname();
+    this.safeStorage =
+      options.safeStorageOverride !== undefined ? options.safeStorageOverride : resolveSafeStorage();
+
+    const homeDir = os.homedir();
+    this.defaultSettings = {
+      photosDir: path.join(homeDir, 'Pictures', 'LinkFlow'),
+      downloadsDir: path.join(homeDir, 'Downloads', 'LinkFlow'),
+      autoCopyReceivedImages: true,
+      openAtLogin: true,
+      edgeDropEnabled: true,
+      edgeDropSide: 'right',
+      manualTailscaleIp: '',
+      adbSilentInstall: false,
+      hotkeyEnabled: true,
+      hotkey: 'CommandOrControl+Shift+S',
+      meteredSyncMode: 'thumbnail_only',
+      ...options.defaultSettings
+    };
+
+    fs.mkdirSync(this.storageDir, { recursive: true });
+  }
+
+  private get identityFilePath(): string {
+    return path.join(this.storageDir, 'identity.dat');
+  }
+
+  private get pairedFilePath(): string {
+    return path.join(this.storageDir, 'paired.dat');
+  }
+
+  private get settingsFilePath(): string {
+    return path.join(this.storageDir, 'settings.json');
+  }
+
+  private writeProtectedJson(filePath: string, data: unknown): void {
+    const json = JSON.stringify(data, null, 2);
+    if (this.safeStorage) {
+      const encrypted = this.safeStorage.encryptString(json);
+      const envelope = JSON.stringify({ encrypted: true, payload: encrypted.toString('base64') });
+      fs.writeFileSync(filePath, envelope, { encoding: 'utf8', mode: 0o600 });
+    } else {
+      const envelope = JSON.stringify({ encrypted: false, payload: data }, null, 2);
+      fs.writeFileSync(filePath, envelope, { encoding: 'utf8', mode: 0o600 });
+    }
+  }
+
+  private readProtectedJson<T>(filePath: string): T | null {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { encrypted?: boolean; payload?: unknown };
+    if (parsed.encrypted) {
+      if (!this.safeStorage || typeof parsed.payload !== 'string') {
+        throw new Error('safeStorage が利用できないため暗号化データを復号できません。');
+      }
+      const decrypted = this.safeStorage.decryptString(Buffer.from(parsed.payload, 'base64'));
+      return JSON.parse(decrypted) as T;
+    }
+    return (parsed.payload ?? null) as T | null;
+  }
+
+  /**
+   * PC 固有 ID と自己署名証明書を読み込むか初回生成して永続化する。
+   */
+  getOrCreateIdentity(): PcIdentity {
+    if (this.identity) return this.identity;
+
+    try {
+      const loaded = this.readProtectedJson<PcIdentity>(this.identityFilePath);
+      if (loaded && loaded.pcId && loaded.certPem && loaded.keyPem && loaded.certFingerprint) {
+        this.identity = {
+          ...loaded,
+          pcName: this.pcName
+        };
+        return this.identity;
+      }
+    } catch {
+      // 読み込み失敗時は再生成する
+    }
+
+    const pcId = crypto.randomUUID();
+    const { certPem, keyPem, certFingerprint } = generateSelfSignedCert(pcId);
+    const created: PcIdentity = {
+      pcId,
+      pcName: this.pcName,
+      certPem,
+      keyPem,
+      certFingerprint
+    };
+    this.writeProtectedJson(this.identityFilePath, created);
+    this.identity = created;
+    return created;
+  }
+
+  /**
+   * 5分有効・1回限りの pairToken（32byte hex = 64文字）を発行する。
+   */
+  issuePairToken(now = Date.now()): { token: string; expiresAt: number } {
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = now + PAIR_TOKEN_TTL_MS;
+    this.activePairToken = {
+      token,
+      expiresAt,
+      used: false
+    };
+    return { token, expiresAt };
+  }
+
+  /**
+   * pairToken を検証し、有効かつ未使用であれば消費して true を返す。
+   */
+  consumePairToken(candidate: string, now = Date.now()): boolean {
+    if (!this.activePairToken) return false;
+    if (typeof candidate !== 'string' || !/^[0-9a-fA-F]{64}$/.test(candidate)) {
+      return false;
+    }
+
+    const active = this.activePairToken;
+    if (active.used || now > active.expiresAt) {
+      return false;
+    }
+
+    const matched = constantTimeEqual(candidate.toLowerCase(), active.token.toLowerCase());
+    if (!matched) {
+      return false;
+    }
+
+    // 1回限りのため即座に使用済みにする
+    active.used = true;
+    return true;
+  }
+
+  /**
+   * 256bit (64hex) の authToken を新規生成する。
+   */
+  generateAuthToken(): string {
+    return crypto.randomBytes(32).toString('hex');
+  }
+
+  /**
+   * ペアリング済み端末情報を取得する（キャッシュまたは永続ストレージ）。
+   */
+  getPairedDevice(): PairedDeviceInfo | null {
+    if (this.pairedDevice) return this.pairedDevice;
+    try {
+      const loaded = this.readProtectedJson<PairedDeviceInfo>(this.pairedFilePath);
+      this.pairedDevice = loaded;
+      return loaded;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * ペアリング済み端末情報を保存する。
+   */
+  savePairedDevice(info: PairedDeviceInfo): void {
+    this.pairedDevice = { ...info };
+    this.writeProtectedJson(this.pairedFilePath, this.pairedDevice);
+  }
+
+  /**
+   * ペアリング情報を更新する（LAN IP / Tailscale IP など）。
+   */
+  updatePairedDeviceNetwork(patch: {
+    lastLanIp?: string | null;
+    tailscaleIp?: string | null;
+    androidPort?: number;
+  }): PairedDeviceInfo | null {
+    const current = this.getPairedDevice();
+    if (!current) return null;
+    const updated: PairedDeviceInfo = {
+      ...current,
+      lastLanIp: patch.lastLanIp !== undefined ? patch.lastLanIp : current.lastLanIp,
+      tailscaleIp: patch.tailscaleIp !== undefined ? patch.tailscaleIp : current.tailscaleIp,
+      androidPort: patch.androidPort !== undefined ? patch.androidPort : current.androidPort
+    };
+    this.savePairedDevice(updated);
+    return updated;
+  }
+
+  /**
+   * ペアリングを解除して永続ファイルを削除する。
+   */
+  clearPairedDevice(): void {
+    this.pairedDevice = null;
+    if (fs.existsSync(this.pairedFilePath)) {
+      fs.unlinkSync(this.pairedFilePath);
+    }
+  }
+
+  /**
+   * 設定を読み込む。未保存なら既定値を返す。
+   */
+  getSettings(): AppSettings {
+    if (this.settings) return { ...this.settings };
+    try {
+      if (fs.existsSync(this.settingsFilePath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.settingsFilePath, 'utf8')) as Partial<AppSettings>;
+        this.settings = { ...this.defaultSettings, ...parsed };
+        return { ...this.settings };
+      }
+    } catch {
+      // 読み込みエラー時は既定値へフォールバック
+    }
+    this.settings = { ...this.defaultSettings };
+    return { ...this.settings };
+  }
+
+  /**
+   * 設定を部分更新して永続化する。
+   */
+  updateSettings(partial: Partial<AppSettings>): AppSettings {
+    const current = this.getSettings();
+    const next: AppSettings = { ...current, ...partial };
+    this.settings = next;
+    fs.writeFileSync(this.settingsFilePath, JSON.stringify(next, null, 2), 'utf8');
+    return { ...next };
+  }
+}

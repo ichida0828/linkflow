@@ -1,0 +1,127 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseAdbDevicesOutput, sendApk } from '../electron/apkInstaller';
+import type { AndroidHttpsClient } from '../electron/client';
+import { SecurityManager } from '../electron/security';
+
+describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('全設定項目の既定値と変更・永続化が正しく動作する', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-settings-'));
+    tempDirs.push(dir);
+
+    const manager1 = new SecurityManager({
+      storageDir: dir,
+      safeStorageOverride: null
+    });
+
+    const defaults = manager1.getSettings();
+    expect(defaults.autoCopyReceivedImages).toBe(true);
+    expect(defaults.edgeDropEnabled).toBe(true);
+    expect(defaults.edgeDropSide).toBe('right');
+    expect(defaults.hotkeyEnabled).toBe(true);
+    expect(defaults.hotkey).toBe('CommandOrControl+Shift+S');
+    expect(defaults.meteredSyncMode).toBe('thumbnail_only');
+    expect(defaults.openAtLogin).toBe(true);
+    expect(defaults.adbSilentInstall).toBe(false);
+
+    manager1.updateSettings({
+      autoCopyReceivedImages: false,
+      edgeDropEnabled: false,
+      edgeDropSide: 'left',
+      hotkeyEnabled: false,
+      hotkey: 'CommandOrControl+Alt+S',
+      meteredSyncMode: 'manual_only',
+      openAtLogin: false,
+      adbSilentInstall: true,
+      manualTailscaleIp: '100.64.0.55'
+    });
+
+    const manager2 = new SecurityManager({
+      storageDir: dir,
+      safeStorageOverride: null
+    });
+    const reloaded = manager2.getSettings();
+    expect(reloaded.autoCopyReceivedImages).toBe(false);
+    expect(reloaded.edgeDropEnabled).toBe(false);
+    expect(reloaded.edgeDropSide).toBe('left');
+    expect(reloaded.hotkeyEnabled).toBe(false);
+    expect(reloaded.hotkey).toBe('CommandOrControl+Alt+S');
+    expect(reloaded.meteredSyncMode).toBe('manual_only');
+    expect(reloaded.openAtLogin).toBe(false);
+    expect(reloaded.adbSilentInstall).toBe(true);
+    expect(reloaded.manualTailscaleIp).toBe('100.64.0.55');
+  });
+
+  it('adb devices 出力からオンライン端末のみを抽出する', () => {
+    const out = `
+List of devices attached
+emulator-5554\toffline
+RF8M12345AB\tdevice
+192.168.1.30:5555\tunauthorized
+`;
+    expect(parseAdbDevicesOutput(out)).toEqual(['RF8M12345AB']);
+  });
+
+  it('ADB サイレント導入 ON かつ端末接続時は adb install -r を実行し、OFF 時は /api/upload へフォールバックする', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-apk-'));
+    tempDirs.push(dir);
+    const apkPath = path.join(dir, 'app-release.apk');
+    fs.writeFileSync(apkPath, Buffer.from('PK-dummy-apk'));
+
+    const uploadMock = vi.fn().mockResolvedValue({
+      ok: true,
+      transferId: 'tx-apk-1',
+      savedPath: '/storage/emulated/0/Download/app-release.apk'
+    });
+    const fakeClient = { uploadFile: uploadMock } as unknown as AndroidHttpsClient;
+
+    const adbCommands: string[][] = [];
+    const fakeExec = async (_cmd: string, args: string[]) => {
+      adbCommands.push(args);
+      if (args[0] === 'devices') {
+        return { stdout: 'List of devices attached\nSERIAL123\tdevice\n', stderr: '' };
+      }
+      return { stdout: 'Success\n', stderr: '' };
+    };
+
+    // 1. ADB ON & 端末あり -> adb install -r
+    const adbResult = await sendApk({
+      apkPath,
+      adbSilentInstall: true,
+      targetHost: '192.168.1.20',
+      targetPort: 51821,
+      client: fakeClient,
+      execRunner: fakeExec
+    });
+    expect(adbResult.method).toBe('adb');
+    expect(adbCommands).toEqual([['devices'], ['-s', 'SERIAL123', 'install', '-r', apkPath]]);
+    expect(uploadMock).not.toHaveBeenCalled();
+
+    // 2. ADB OFF -> ワイヤレス転送 (X-Transfer-Kind: apk)
+    const wifiResult = await sendApk({
+      apkPath,
+      adbSilentInstall: false,
+      targetHost: '192.168.1.20',
+      targetPort: 51821,
+      client: fakeClient,
+      execRunner: fakeExec
+    });
+    expect(wifiResult.method).toBe('wifi');
+    expect(uploadMock).toHaveBeenCalledWith('192.168.1.20', 51821, {
+      filePath: apkPath,
+      fileName: 'app-release.apk',
+      mimeType: 'application/vnd.android.package-archive',
+      kind: 'apk'
+    });
+  });
+});

@@ -1,0 +1,550 @@
+import crypto from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import https from 'node:https';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  isValidCertFingerprint,
+  isValidHttpUrl,
+  PC_SERVER_PORT,
+  PROTOCOL_VERSION,
+  WS_KEEPALIVE_INTERVAL_MS,
+  type HealthResponse,
+  type OpenUrlResponse,
+  type PairRequest,
+  type PairResponse,
+  type PhotoItem,
+  type TransferKind,
+  type UploadResponse,
+  type WsHelloMessage,
+  type WsMessage,
+  type WsNetworkStatusMessage
+} from './protocol';
+import { verifyBearerHeader, type SecurityManager } from './security';
+import type { ReceiveFileResult, TransferManager } from './transfer';
+import type { PairedDeviceInfo } from './types';
+
+export interface LinkFlowServerCallbacks {
+  getPcTailscaleIp?: () => string | null;
+  onPaired?: (device: PairedDeviceInfo, remoteIp: string | null) => void;
+  onFileReceived?: (info: {
+    transferId: string;
+    fileName: string;
+    kind: TransferKind;
+    size: number;
+    result: ReceiveFileResult;
+  }) => void;
+  onOpenUrl?: (url: string) => void | Promise<void>;
+  onWsConnected?: (remoteIp: string | null) => void;
+  onWsDisconnected?: () => void;
+  onWsHello?: (msg: WsHelloMessage, remoteIp: string | null) => void;
+  onWsNetworkStatus?: (msg: WsNetworkStatusMessage, remoteIp: string | null) => void;
+  onWsPhotoAdded?: (item: PhotoItem) => void;
+}
+
+export interface LinkFlowServerOptions {
+  port?: number;
+  host?: string;
+  maxUploadBytes?: number;
+  security: SecurityManager;
+  transfer: TransferManager;
+  callbacks?: LinkFlowServerCallbacks;
+}
+
+function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+
+function sendUnauthorized(res: ServerResponse): void {
+  sendJson(res, 401, { error: 'unauthorized' });
+}
+
+function extractRemoteIp(rawAddress: string | undefined): string | null {
+  if (!rawAddress) return null;
+  if (rawAddress.startsWith('::ffff:')) {
+    return rawAddress.slice(7);
+  }
+  if (rawAddress === '::1') return '127.0.0.1';
+  return rawAddress;
+}
+
+function readBodyBuffer(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      total += buf.length;
+      if (total > maxBytes) {
+        settled = true;
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function normalizeTransferKind(raw: string | string[] | undefined): TransferKind {
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (val === 'photo' || val === 'file' || val === 'apk') {
+    return val;
+  }
+  return 'file';
+}
+
+/**
+ * PC 側 HTTPS + WSS サーバー（ポート 51820, 0.0.0.0 バインド）。
+ */
+export class LinkFlowServer {
+  private readonly port: number;
+  private readonly host: string;
+  private readonly maxUploadBytes: number;
+  private readonly security: SecurityManager;
+  private readonly transfer: TransferManager;
+  private readonly callbacks: LinkFlowServerCallbacks;
+
+  private httpsServer: https.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private activeSockets = new Set<WebSocket>();
+  private keepaliveTimer: NodeJS.Timeout | null = null;
+  private boundPort: number | null = null;
+
+  constructor(options: LinkFlowServerOptions) {
+    this.port = options.port ?? PC_SERVER_PORT;
+    this.host = options.host ?? '0.0.0.0';
+    this.maxUploadBytes = options.maxUploadBytes ?? 1024 * 1024 * 1024; // 1 GiB
+    this.security = options.security;
+    this.transfer = options.transfer;
+    this.callbacks = options.callbacks ?? {};
+  }
+
+  get listeningPort(): number {
+    return this.boundPort ?? this.port;
+  }
+
+  get hasActiveWsClient(): boolean {
+    for (const ws of this.activeSockets) {
+      if (ws.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  }
+
+  async start(): Promise<number> {
+    if (this.httpsServer) {
+      return this.listeningPort;
+    }
+
+    const identity = this.security.getOrCreateIdentity();
+    const httpsServer = https.createServer(
+      {
+        cert: identity.certPem,
+        key: identity.keyPem
+      },
+      (req, res) => {
+        void this.handleHttpRequest(req, res);
+      }
+    );
+
+    const wss = new WebSocketServer({ noServer: true });
+    wss.on('connection', (ws, req) => {
+      this.handleWsConnection(ws, req);
+    });
+
+    httpsServer.on('upgrade', (req, socket, head) => {
+      this.handleUpgrade(req, socket, head);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      httpsServer.once('error', reject);
+      httpsServer.listen(this.port, this.host, () => {
+        httpsServer.removeListener('error', reject);
+        resolve();
+      });
+    });
+
+    const address = httpsServer.address();
+    this.boundPort = typeof address === 'object' && address ? address.port : this.port;
+    this.httpsServer = httpsServer;
+    this.wss = wss;
+
+    this.keepaliveTimer = setInterval(() => {
+      const pingPayload = JSON.stringify({ type: 'ping', ts: Date.now() } satisfies WsMessage);
+      for (const ws of this.activeSockets) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(pingPayload);
+        }
+      }
+    }, WS_KEEPALIVE_INTERVAL_MS);
+
+    return this.boundPort;
+  }
+
+  async stop(): Promise<void> {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+
+    for (const ws of this.activeSockets) {
+      try {
+        ws.terminate();
+      } catch {
+        // 終了時エラーは無視
+      }
+    }
+    this.activeSockets.clear();
+
+    if (this.wss) {
+      await new Promise<void>((resolve) => {
+        this.wss?.close(() => resolve());
+      });
+      this.wss = null;
+    }
+
+    if (this.httpsServer) {
+      await new Promise<void>((resolve) => {
+        this.httpsServer?.close(() => resolve());
+      });
+      this.httpsServer = null;
+    }
+
+    this.boundPort = null;
+  }
+
+  /**
+   * 接続中の Android WebSocket クライアントへ open_url メッセージを送信する。
+   */
+  sendWsOpenUrl(url: string): boolean {
+    if (!isValidHttpUrl(url)) return false;
+    const msg = JSON.stringify({ type: 'open_url', url } satisfies WsMessage);
+    let sent = false;
+    for (const ws of this.activeSockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(msg);
+        sent = true;
+      }
+    }
+    return sent;
+  }
+
+  private getRequestPathname(req: IncomingMessage): string {
+    try {
+      const parsed = new URL(req.url ?? '/', 'https://localhost');
+      return parsed.pathname;
+    } catch {
+      return '/';
+    }
+  }
+
+  private isAuthorized(req: IncomingMessage): boolean {
+    const paired = this.security.getPairedDevice();
+    return verifyBearerHeader(req.headers.authorization, paired?.authToken);
+  }
+
+  private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const pathname = this.getRequestPathname(req);
+    if (pathname !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (!this.isAuthorized(req)) {
+      const body = '{"error":"unauthorized"}';
+      socket.write(
+        `HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
+      );
+      socket.destroy();
+      return;
+    }
+
+    this.wss?.handleUpgrade(req, socket, head, (ws) => {
+      this.wss?.emit('connection', ws, req);
+    });
+  }
+
+  private handleWsConnection(ws: WebSocket, req: IncomingMessage): void {
+    const remoteIp = extractRemoteIp(req.socket.remoteAddress);
+    this.activeSockets.add(ws);
+    this.callbacks.onWsConnected?.(remoteIp);
+
+    ws.on('message', (rawData) => {
+      try {
+        const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
+        const msg = JSON.parse(text) as WsMessage;
+        this.handleWsMessage(ws, msg, remoteIp);
+      } catch {
+        // 不正 JSON メッセージは無視
+      }
+    });
+
+    ws.on('close', () => {
+      this.activeSockets.delete(ws);
+      if (!this.hasActiveWsClient) {
+        this.callbacks.onWsDisconnected?.();
+      }
+    });
+
+    ws.on('error', () => {
+      this.activeSockets.delete(ws);
+    });
+  }
+
+  private handleWsMessage(ws: WebSocket, msg: WsMessage, remoteIp: string | null): void {
+    if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+
+    switch (msg.type) {
+      case 'hello': {
+        this.security.updatePairedDeviceNetwork({
+          androidPort: typeof msg.androidPort === 'number' ? msg.androidPort : undefined,
+          tailscaleIp: msg.tailscaleIp !== undefined ? msg.tailscaleIp : undefined,
+          lastLanIp: msg.transport === 'lan' || msg.transport === 'tethering' ? remoteIp : undefined
+        });
+        this.callbacks.onWsHello?.(msg, remoteIp);
+        break;
+      }
+      case 'network_status': {
+        this.security.updatePairedDeviceNetwork({
+          tailscaleIp: msg.tailscaleIp !== undefined ? msg.tailscaleIp : undefined,
+          lastLanIp: msg.transport === 'lan' || msg.transport === 'tethering' ? remoteIp : undefined
+        });
+        this.callbacks.onWsNetworkStatus?.(msg, remoteIp);
+        break;
+      }
+      case 'photo_added': {
+        if (msg.item && typeof msg.item.id === 'string') {
+          this.callbacks.onWsPhotoAdded?.(msg.item);
+        }
+        break;
+      }
+      case 'open_url': {
+        if (typeof msg.url === 'string' && isValidHttpUrl(msg.url)) {
+          void this.callbacks.onOpenUrl?.(msg.url);
+        }
+        break;
+      }
+      case 'ping': {
+        const pong: WsMessage = {
+          type: 'pong',
+          ts: typeof msg.ts === 'number' ? msg.ts : Date.now()
+        };
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(pong));
+        }
+        break;
+      }
+      case 'pong': {
+        // キープアライブ応答を受理
+        break;
+      }
+    }
+  }
+
+  private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const pathname = this.getRequestPathname(req);
+    const method = req.method?.toUpperCase() ?? 'GET';
+
+    try {
+      // 1. 無認証エンドポイント: GET /api/health
+      if (method === 'GET' && pathname === '/api/health') {
+        const identity = this.security.getOrCreateIdentity();
+        const body: HealthResponse = {
+          service: 'linkflow',
+          role: 'pc',
+          deviceId: identity.pcId,
+          deviceName: identity.pcName,
+          protocolVersion: PROTOCOL_VERSION
+        };
+        sendJson(res, 200, body);
+        return;
+      }
+
+      // 2. pairToken 認証エンドポイント: POST /api/pair
+      if (method === 'POST' && pathname === '/api/pair') {
+        await this.handlePair(req, res);
+        return;
+      }
+
+      // 3. これ以降はすべて Authorization: Bearer <authToken> 必須
+      if (!this.isAuthorized(req)) {
+        sendUnauthorized(res);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/upload') {
+        await this.handleUpload(req, res);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/open-url') {
+        await this.handleOpenUrl(req, res);
+        return;
+      }
+
+      sendJson(res, 404, { error: 'not_found' });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
+        sendJson(res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(res, 500, { error: 'internal_error' });
+    }
+  }
+
+  private async handlePair(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const raw = await readBodyBuffer(req, 1024 * 64);
+    let parsed: Partial<PairRequest>;
+    try {
+      parsed = JSON.parse(raw.toString('utf8')) as Partial<PairRequest>;
+    } catch {
+      sendJson(res, 400, { error: 'invalid_json' });
+      return;
+    }
+
+    if (
+      typeof parsed.pairToken !== 'string' ||
+      typeof parsed.deviceId !== 'string' ||
+      !parsed.deviceId ||
+      typeof parsed.deviceName !== 'string' ||
+      !parsed.deviceName ||
+      typeof parsed.androidPort !== 'number' ||
+      !Number.isInteger(parsed.androidPort) ||
+      parsed.androidPort < 1 ||
+      parsed.androidPort > 65535 ||
+      typeof parsed.androidCertFingerprint !== 'string' ||
+      !isValidCertFingerprint(parsed.androidCertFingerprint)
+    ) {
+      sendJson(res, 400, { error: 'invalid_pair_payload' });
+      return;
+    }
+
+    if (!this.security.consumePairToken(parsed.pairToken)) {
+      sendUnauthorized(res);
+      return;
+    }
+
+    const identity = this.security.getOrCreateIdentity();
+    const authToken = this.security.generateAuthToken();
+    const remoteIp = extractRemoteIp(req.socket.remoteAddress);
+    const tailscaleIp = typeof parsed.tailscaleIp === 'string' && parsed.tailscaleIp ? parsed.tailscaleIp : null;
+
+    const paired: PairedDeviceInfo = {
+      deviceId: parsed.deviceId,
+      deviceName: parsed.deviceName,
+      androidPort: parsed.androidPort,
+      androidCertFingerprint: parsed.androidCertFingerprint,
+      tailscaleIp,
+      lastLanIp: remoteIp && remoteIp !== tailscaleIp ? remoteIp : null,
+      authToken,
+      pairedAt: Date.now()
+    };
+
+    this.security.savePairedDevice(paired);
+    this.callbacks.onPaired?.(paired, remoteIp);
+
+    const pcTailscaleIp = this.callbacks.getPcTailscaleIp?.() ?? null;
+    const response: PairResponse = {
+      authToken,
+      pcId: identity.pcId,
+      pcName: identity.pcName,
+      pcTailscaleIp
+    };
+    sendJson(res, 200, response);
+  }
+
+  private async handleUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const rawHeaderId = req.headers['x-transfer-id'];
+    const transferId =
+      typeof rawHeaderId === 'string' && rawHeaderId.trim() ? rawHeaderId.trim() : crypto.randomUUID();
+
+    const rawFileNameHeader = req.headers['x-file-name'];
+    const rawFileNameStr = Array.isArray(rawFileNameHeader) ? rawFileNameHeader[0] : rawFileNameHeader;
+    const decodedFileName = rawFileNameStr ? safeDecodeURIComponent(rawFileNameStr) : 'file.bin';
+
+    const rawMimeHeader = req.headers['x-mime-type'];
+    const mimeType =
+      (Array.isArray(rawMimeHeader) ? rawMimeHeader[0] : rawMimeHeader) ?? 'application/octet-stream';
+
+    const kind = normalizeTransferKind(req.headers['x-transfer-kind']);
+
+    const data = await readBodyBuffer(req, this.maxUploadBytes);
+
+    const result = this.transfer.saveReceivedFile({
+      transferId,
+      rawFileName: decodedFileName,
+      mimeType,
+      kind,
+      data
+    });
+
+    this.callbacks.onFileReceived?.({
+      transferId,
+      fileName: decodedFileName,
+      kind,
+      size: data.length,
+      result
+    });
+
+    const response: UploadResponse = {
+      ok: true,
+      transferId,
+      savedPath: result.savedPath
+    };
+    sendJson(res, 200, response);
+  }
+
+  private async handleOpenUrl(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const raw = await readBodyBuffer(req, 1024 * 64);
+    let parsed: { url?: unknown };
+    try {
+      parsed = JSON.parse(raw.toString('utf8')) as { url?: unknown };
+    } catch {
+      sendJson(res, 400, { error: 'invalid_json' });
+      return;
+    }
+
+    if (typeof parsed.url !== 'string' || !isValidHttpUrl(parsed.url)) {
+      sendJson(res, 400, { error: 'invalid_url' });
+      return;
+    }
+
+    const validUrl = parsed.url.trim();
+    await this.callbacks.onOpenUrl?.(validUrl);
+
+    const response: OpenUrlResponse = {
+      ok: true,
+      url: validUrl
+    };
+    sendJson(res, 200, response);
+  }
+}

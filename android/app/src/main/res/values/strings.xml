@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LinkFlow</string>
+    <string name="notification_channel_service_name">LinkFlow 接続待機</string>
+    <string name="notification_channel_service_desc">PC とのワイヤレス連携を維持するための常駐通知です</string>
+    <string name="notification_channel_transfer_name">LinkFlow ファイル・URL 受信</string>
+    <string name="notification_channel_transfer_desc">PC から届いたファイルや APK のインストール通知です</string>
+</resources>

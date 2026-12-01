@@ -1,0 +1,911 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  shell,
+  Tray
+} from 'electron';
+import QRCode from 'qrcode';
+import { sendApk } from './apkInstaller';
+import { AndroidHttpsClient } from './client';
+import { DiscoveryManager } from './discovery';
+import { EdgeDropWindowManager } from './edgeDropWindow';
+import {
+  encodePairingUri,
+  isValidHttpUrl,
+  PC_SERVER_PORT,
+  PROTOCOL_VERSION,
+  sanitizeFileName,
+  type PairingQrPayload,
+  type PhotoItem,
+  type TransferKind,
+  type TransportType
+} from './protocol';
+import { SecurityManager, toPublicPairedDevice } from './security';
+import { LinkFlowServer } from './server';
+import { formatTimestampPrefix, TransferManager } from './transfer';
+import type {
+  AppSettings,
+  ConnectionState,
+  LinkFlowStateSnapshot,
+  PairingDisplayInfo,
+  PhotoTrayItem,
+  TransferRecord
+} from './types';
+
+// 16x16 のシンプルな SVG トレイアイコン（外部ファイル不要）
+const TRAY_ICON_SVG =
+  'data:image/svg+xml;base64,' +
+  Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+      <rect width="32" height="32" rx="8" fill="#2563eb"/>
+      <path d="M9 12h10l-3-3m3 3-3 3M23 20H13l3 3m-3-3 3-3" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </svg>`,
+    'utf8'
+  ).toString('base64');
+
+const PHOTO_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i;
+
+function guessMimeType(fileName: string): string {
+  const ext = path.extname(fileName).toLowerCase();
+  switch (ext) {
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.bmp':
+      return 'image/bmp';
+    case '.apk':
+      return 'application/vnd.android.package-archive';
+    case '.pdf':
+      return 'application/pdf';
+    case '.txt':
+      return 'text/plain';
+    case '.zip':
+      return 'application/zip';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function guessTransferKind(fileName: string): TransferKind {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.apk')) return 'apk';
+  if (PHOTO_EXT_REGEX.test(lower)) return 'photo';
+  return 'file';
+}
+
+function notifySimple(title: string, body: string): void {
+  try {
+    if (Notification.isSupported()) {
+      new Notification({ title, body }).show();
+    }
+  } catch {
+    // 通知不可環境は無視
+  }
+}
+
+class LinkFlowAppController {
+  private mainWindow: BrowserWindow | null = null;
+  private tray: Tray | null = null;
+  private isQuitting = false;
+
+  private security!: SecurityManager;
+  private transfer!: TransferManager;
+  private server!: LinkFlowServer;
+  private discovery!: DiscoveryManager;
+  private edgeDrop!: EdgeDropWindowManager;
+  private client: AndroidHttpsClient | null = null;
+
+  private wsConnected = false;
+  private transport: TransportType | null = null;
+  private isMetered = false;
+  private lastSeenAt: number | null = null;
+  private history: TransferRecord[] = [];
+  private photoCacheDir = '';
+
+  private readonly devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  private readonly distHtmlPath = path.resolve(__dirname, '..', 'dist', 'index.html');
+  private readonly preloadPath = path.resolve(__dirname, 'preload.js');
+
+  async init(): Promise<void> {
+    const userDataDir = app.getPath('userData');
+    this.photoCacheDir = path.join(userDataDir, 'photo-cache');
+    fs.mkdirSync(this.photoCacheDir, { recursive: true });
+
+    this.security = new SecurityManager({
+      storageDir: path.join(userDataDir, 'linkflow-store'),
+      defaultSettings: {
+        photosDir: path.join(app.getPath('pictures'), 'LinkFlow'),
+        downloadsDir: path.join(app.getPath('downloads'), 'LinkFlow')
+      }
+    });
+
+    this.transfer = new TransferManager(() => this.security.getSettings());
+    this.syncClientFromPaired();
+
+    this.discovery = new DiscoveryManager(
+      this.security,
+      () => this.client,
+      {
+        onStatusChanged: () => {
+          this.broadcastState();
+        }
+      }
+    );
+
+    this.server = new LinkFlowServer({
+      port: PC_SERVER_PORT,
+      security: this.security,
+      transfer: this.transfer,
+      callbacks: {
+        getPcTailscaleIp: () => this.discovery.getNetworkSnapshot().pcTailscaleIp,
+        onPaired: () => {
+          this.syncClientFromPaired();
+          void this.discovery.knockOnce(this.server.listeningPort);
+          this.broadcastState();
+          notifySimple('LinkFlow', 'Android 端末とペアリングしました');
+        },
+        onFileReceived: ({ transferId, fileName, kind, size, result }) => {
+          this.pushHistory({
+            id: transferId,
+            direction: 'receive',
+            kind,
+            name: fileName,
+            size,
+            savedPath: result.savedPath,
+            status: 'success',
+            detail: result.copiedToClipboard ? '保存・クリップボードへコピー済み' : '保存済み',
+            timestamp: Date.now()
+          });
+        },
+        onOpenUrl: (url) => {
+          void shell.openExternal(url);
+          this.pushHistory({
+            id: crypto.randomUUID(),
+            direction: 'receive',
+            kind: 'url',
+            name: url,
+            url,
+            status: 'success',
+            detail: 'ブラウザで開きました',
+            timestamp: Date.now()
+          });
+        },
+        onWsConnected: () => {
+          this.wsConnected = true;
+          this.lastSeenAt = Date.now();
+          this.broadcastState();
+        },
+        onWsDisconnected: () => {
+          this.wsConnected = false;
+          this.broadcastState();
+        },
+        onWsHello: (msg) => {
+          this.wsConnected = true;
+          this.transport = msg.transport;
+          this.isMetered = msg.isMetered;
+          this.lastSeenAt = Date.now();
+          this.broadcastState();
+        },
+        onWsNetworkStatus: (msg) => {
+          this.transport = msg.transport;
+          this.isMetered = msg.isMetered;
+          this.lastSeenAt = Date.now();
+          this.broadcastState();
+        },
+        onWsPhotoAdded: (item) => {
+          this.lastSeenAt = Date.now();
+          this.broadcastPhotoAdded(item);
+        }
+      }
+    });
+
+    await this.server.start();
+    await this.discovery.start(this.server.listeningPort);
+
+    const settings = this.security.getSettings();
+    this.applyOpenAtLogin(settings.openAtLogin);
+    this.registerGlobalHotkey(settings.hotkeyEnabled, settings.hotkey);
+
+    this.edgeDrop = new EdgeDropWindowManager({
+      preloadPath: this.preloadPath,
+      devServerUrl: this.devServerUrl,
+      distHtmlPath: this.distHtmlPath,
+      side: settings.edgeDropSide,
+      enabled: settings.edgeDropEnabled
+    });
+
+    this.registerIpcHandlers();
+    this.createMainWindow();
+    this.createTray();
+    this.edgeDrop.create();
+  }
+
+  shutdown(): void {
+    this.isQuitting = true;
+    globalShortcut.unregisterAll();
+    this.discovery?.stop();
+    void this.server?.stop();
+    this.edgeDrop?.destroy();
+    this.tray?.destroy();
+  }
+
+  showMainWindow(): void {
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+      this.createMainWindow();
+    }
+    this.mainWindow?.show();
+    this.mainWindow?.focus();
+  }
+
+  private syncClientFromPaired(): void {
+    const paired = this.security.getPairedDevice();
+    if (!paired) {
+      this.client = null;
+      return;
+    }
+    if (this.client) {
+      this.client.updateCredentials(paired.androidCertFingerprint, paired.authToken);
+    } else {
+      this.client = new AndroidHttpsClient({
+        expectedCertFingerprint: paired.androidCertFingerprint,
+        authToken: paired.authToken
+      });
+    }
+  }
+
+  private getSnapshot(): LinkFlowStateSnapshot {
+    const identity = this.security.getOrCreateIdentity();
+    const paired = this.security.getPairedDevice();
+    const net = this.discovery.getNetworkSnapshot();
+
+    const connection: ConnectionState = {
+      wsConnected: this.wsConnected,
+      transport: this.transport ?? net.resolvedTransport,
+      isMetered: this.isMetered,
+      androidReachable: net.androidReachable,
+      activeHost: net.activeHost,
+      lastKnockAt: net.lastKnockAt,
+      lastSeenAt: this.lastSeenAt,
+      pcHosts: net.pcHosts,
+      pcTailscaleIp: net.pcTailscaleIp,
+      tetheringGatewayIp: net.tetheringGatewayIp
+    };
+
+    return {
+      pcId: identity.pcId,
+      pcName: identity.pcName,
+      certFingerprint: identity.certFingerprint,
+      pairedDevice: toPublicPairedDevice(paired),
+      connection,
+      settings: this.security.getSettings(),
+      history: [...this.history]
+    };
+  }
+
+  private broadcastState(): void {
+    const snapshot = this.getSnapshot();
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('linkflow:state-updated', snapshot);
+      }
+    }
+  }
+
+  private broadcastPhotoAdded(item: PhotoItem): void {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('linkflow:photo-added', item);
+      }
+    }
+  }
+
+  private pushHistory(record: TransferRecord): void {
+    this.history = [record, ...this.history].slice(0, 100);
+    this.broadcastState();
+  }
+
+  private applyOpenAtLogin(enabled: boolean): void {
+    if (process.platform !== 'win32' && process.platform !== 'darwin') return;
+    try {
+      app.setLoginItemSettings({ openAtLogin: enabled });
+    } catch {
+      // 開発時など登録不可環境では無視
+    }
+  }
+
+  private registerGlobalHotkey(enabled: boolean, accelerator: string): void {
+    globalShortcut.unregisterAll();
+    if (!enabled || !accelerator.trim()) return;
+    try {
+      globalShortcut.register(accelerator.trim(), () => {
+        void this.sendClipboardToPhone();
+      });
+    } catch {
+      // 無効なキー指定時などは無視
+    }
+  }
+
+  private async sendClipboardToPhone(): Promise<void> {
+    const img = clipboard.readImage();
+    if (!img.isEmpty()) {
+      const png = img.toPNG();
+      const fileName = `clipboard_${formatTimestampPrefix(new Date())}.png`;
+      await this.sendBufferToPhone(png, fileName, 'image/png', 'photo');
+      return;
+    }
+
+    const text = clipboard.readText().trim();
+    if (!text) {
+      notifySimple('LinkFlow', 'クリップボードに送信可能な画像・URL・テキストがありません');
+      return;
+    }
+
+    if (isValidHttpUrl(text)) {
+      const record = await this.performSendUrl(text);
+      notifySimple(
+        'LinkFlow',
+        record.status === 'success' ? `URL をスマホへ送信しました: ${text}` : `URL 送信失敗: ${record.detail}`
+      );
+      return;
+    }
+
+    const buf = Buffer.from(text, 'utf8');
+    const fileName = `clipboard_${formatTimestampPrefix(new Date())}.txt`;
+    await this.sendBufferToPhone(buf, fileName, 'text/plain', 'file');
+  }
+
+  private async sendBufferToPhone(
+    buffer: Buffer,
+    fileName: string,
+    mimeType: string,
+    kind: TransferKind
+  ): Promise<TransferRecord> {
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+    if (!paired || !this.client || !targetHost) {
+      const errRec: TransferRecord = {
+        id: crypto.randomUUID(),
+        direction: 'send',
+        kind,
+        name: fileName,
+        size: buffer.length,
+        status: 'error',
+        detail: 'Android 端末に接続できていません',
+        timestamp: Date.now()
+      };
+      this.pushHistory(errRec);
+      notifySimple('LinkFlow 送信失敗', errRec.detail ?? '');
+      return errRec;
+    }
+
+    try {
+      const res = await this.client.uploadFile(targetHost, paired.androidPort, {
+        buffer,
+        fileName,
+        mimeType,
+        kind
+      });
+      const rec: TransferRecord = {
+        id: res.transferId,
+        direction: 'send',
+        kind,
+        name: fileName,
+        size: buffer.length,
+        savedPath: res.savedPath,
+        status: 'success',
+        detail: `スマホへ送信しました (${targetHost})`,
+        timestamp: Date.now()
+      };
+      this.pushHistory(rec);
+      notifySimple('LinkFlow 送信完了', fileName);
+      return rec;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const errRec: TransferRecord = {
+        id: crypto.randomUUID(),
+        direction: 'send',
+        kind,
+        name: fileName,
+        size: buffer.length,
+        status: 'error',
+        detail: message,
+        timestamp: Date.now()
+      };
+      this.pushHistory(errRec);
+      notifySimple('LinkFlow 送信エラー', message);
+      return errRec;
+    }
+  }
+
+  private async performSendFiles(filePaths: string[]): Promise<TransferRecord[]> {
+    const results: TransferRecord[] = [];
+    const settings = this.security.getSettings();
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+
+    for (const filePath of filePaths) {
+      if (!filePath || !fs.existsSync(filePath)) continue;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) continue;
+
+      const fileName = path.basename(filePath);
+      const kind = guessTransferKind(fileName);
+
+      if (kind === 'apk') {
+        try {
+          const apkRes = await sendApk({
+            apkPath: filePath,
+            adbSilentInstall: settings.adbSilentInstall,
+            targetHost,
+            targetPort: paired?.androidPort ?? 51821,
+            client: this.client
+          });
+          const rec: TransferRecord = {
+            id: apkRes.uploadResponse?.transferId ?? crypto.randomUUID(),
+            direction: 'send',
+            kind: 'apk',
+            name: fileName,
+            size: stat.size,
+            savedPath: apkRes.uploadResponse?.savedPath,
+            status: 'success',
+            detail: apkRes.detail,
+            timestamp: Date.now()
+          };
+          this.pushHistory(rec);
+          results.push(rec);
+          notifySimple('LinkFlow APK 送信完了', apkRes.detail);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const rec: TransferRecord = {
+            id: crypto.randomUUID(),
+            direction: 'send',
+            kind: 'apk',
+            name: fileName,
+            size: stat.size,
+            status: 'error',
+            detail: message,
+            timestamp: Date.now()
+          };
+          this.pushHistory(rec);
+          results.push(rec);
+        }
+        continue;
+      }
+
+      if (!paired || !this.client || !targetHost) {
+        const rec: TransferRecord = {
+          id: crypto.randomUUID(),
+          direction: 'send',
+          kind,
+          name: fileName,
+          size: stat.size,
+          status: 'error',
+          detail: 'Android 端末への接続先が見つかりません',
+          timestamp: Date.now()
+        };
+        this.pushHistory(rec);
+        results.push(rec);
+        continue;
+      }
+
+      try {
+        const uploadRes = await this.client.uploadFile(targetHost, paired.androidPort, {
+          filePath,
+          fileName,
+          mimeType: guessMimeType(fileName),
+          kind
+        });
+        const rec: TransferRecord = {
+          id: uploadRes.transferId,
+          direction: 'send',
+          kind,
+          name: fileName,
+          size: stat.size,
+          savedPath: uploadRes.savedPath,
+          status: 'success',
+          detail: `スマホへ送信しました (${targetHost})`,
+          timestamp: Date.now()
+        };
+        this.pushHistory(rec);
+        results.push(rec);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const rec: TransferRecord = {
+          id: crypto.randomUUID(),
+          direction: 'send',
+          kind,
+          name: fileName,
+          size: stat.size,
+          status: 'error',
+          detail: message,
+          timestamp: Date.now()
+        };
+        this.pushHistory(rec);
+        results.push(rec);
+      }
+    }
+
+    return results;
+  }
+
+  private async performSendUrl(rawUrl: string): Promise<TransferRecord> {
+    const trimmed = rawUrl.trim();
+    if (!isValidHttpUrl(trimmed)) {
+      const rec: TransferRecord = {
+        id: crypto.randomUUID(),
+        direction: 'send',
+        kind: 'url',
+        name: rawUrl,
+        url: rawUrl,
+        status: 'error',
+        detail: 'http:// または https:// の URL のみ送信できます',
+        timestamp: Date.now()
+      };
+      this.pushHistory(rec);
+      return rec;
+    }
+
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+
+    if (paired && this.client && targetHost) {
+      try {
+        await this.client.openUrl(targetHost, paired.androidPort, trimmed);
+        const rec: TransferRecord = {
+          id: crypto.randomUUID(),
+          direction: 'send',
+          kind: 'url',
+          name: trimmed,
+          url: trimmed,
+          status: 'success',
+          detail: 'HTTPS でスマホへ送信しました',
+          timestamp: Date.now()
+        };
+        this.pushHistory(rec);
+        return rec;
+      } catch {
+        // WS フォールバックを試行
+      }
+    }
+
+    if (this.server.sendWsOpenUrl(trimmed)) {
+      const rec: TransferRecord = {
+        id: crypto.randomUUID(),
+        direction: 'send',
+        kind: 'url',
+        name: trimmed,
+        url: trimmed,
+        status: 'success',
+        detail: 'WebSocket でスマホへ送信しました',
+        timestamp: Date.now()
+      };
+      this.pushHistory(rec);
+      return rec;
+    }
+
+    const rec: TransferRecord = {
+      id: crypto.randomUUID(),
+      direction: 'send',
+      kind: 'url',
+      name: trimmed,
+      url: trimmed,
+      status: 'error',
+      detail: 'スマホに接続できていないため URL を送信できませんでした',
+      timestamp: Date.now()
+    };
+    this.pushHistory(rec);
+    return rec;
+  }
+
+  private async ensureCachedFullPhoto(photo: PhotoItem): Promise<string> {
+    const safeName = sanitizeFileName(photo.name || `${photo.id}.jpg`);
+    const cachedPath = path.join(this.photoCacheDir, `${sanitizeFileName(photo.id)}_${safeName}`);
+    if (fs.existsSync(cachedPath)) {
+      return cachedPath;
+    }
+
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+    if (!paired || !this.client || !targetHost) {
+      throw new Error('スマホに接続できていません');
+    }
+
+    const { buffer } = await this.client.fetchPhotoFull(targetHost, paired.androidPort, photo.id);
+    fs.writeFileSync(cachedPath, buffer);
+    return cachedPath;
+  }
+
+  private registerIpcHandlers(): void {
+    ipcMain.handle('linkflow:get-state', () => this.getSnapshot());
+
+    ipcMain.handle('linkflow:generate-pairing', async (): Promise<PairingDisplayInfo> => {
+      const identity = this.security.getOrCreateIdentity();
+      const { pcHosts } = this.discovery.refreshLocalHosts();
+      const { token, expiresAt } = this.security.issuePairToken();
+
+      const payload: PairingQrPayload = {
+        v: PROTOCOL_VERSION,
+        pcId: identity.pcId,
+        pcName: identity.pcName,
+        hosts: pcHosts.length > 0 ? pcHosts : ['127.0.0.1'],
+        port: this.server.listeningPort,
+        pairToken: token,
+        certFingerprint: identity.certFingerprint
+      };
+
+      const uri = encodePairingUri(payload);
+      const qrDataUrl = await QRCode.toDataURL(uri, {
+        width: 240,
+        margin: 2
+      });
+
+      return {
+        uri,
+        qrDataUrl,
+        expiresAt,
+        pcId: identity.pcId,
+        pcName: identity.pcName,
+        certFingerprint: identity.certFingerprint,
+        hosts: payload.hosts
+      };
+    });
+
+    ipcMain.handle('linkflow:unpair-device', () => {
+      this.security.clearPairedDevice();
+      this.client = null;
+      this.wsConnected = false;
+      this.transport = null;
+      this.broadcastState();
+      return this.getSnapshot();
+    });
+
+    ipcMain.handle('linkflow:update-settings', (_event, partial: Partial<AppSettings>) => {
+      const updated = this.security.updateSettings(partial);
+      if (partial.openAtLogin !== undefined) {
+        this.applyOpenAtLogin(updated.openAtLogin);
+      }
+      if (partial.hotkey !== undefined || partial.hotkeyEnabled !== undefined) {
+        this.registerGlobalHotkey(updated.hotkeyEnabled, updated.hotkey);
+      }
+      if (partial.edgeDropEnabled !== undefined || partial.edgeDropSide !== undefined) {
+        this.edgeDrop.syncSettings(updated.edgeDropEnabled, updated.edgeDropSide);
+      }
+      if (partial.manualTailscaleIp !== undefined) {
+        this.discovery.refreshLocalHosts();
+      }
+      this.broadcastState();
+      return updated;
+    });
+
+    ipcMain.handle('linkflow:pick-folder', async (_event, kind: 'photos' | 'downloads') => {
+      const current = this.security.getSettings();
+      const defaultPath = kind === 'photos' ? current.photosDir : current.downloadsDir;
+      const res = await dialog.showOpenDialog({
+        title: kind === 'photos' ? '写真の保存先フォルダを選択' : 'ファイルの保存先フォルダを選択',
+        defaultPath,
+        properties: ['openDirectory', 'createDirectory']
+      });
+      if (res.canceled || res.filePaths.length === 0) return null;
+      return res.filePaths[0];
+    });
+
+    ipcMain.handle('linkflow:send-files', (_event, filePaths: string[]) =>
+      this.performSendFiles(filePaths)
+    );
+
+    ipcMain.handle('linkflow:send-url', (_event, url: string) => this.performSendUrl(url));
+
+    ipcMain.handle('linkflow:fetch-recent-photos', async (_event, limit = 24) => {
+      const paired = this.security.getPairedDevice();
+      const targetHost = this.discovery.resolveBestTargetHost();
+      if (!paired || !this.client || !targetHost) {
+        throw new Error('Android 端末に接続できていません');
+      }
+
+      const recent = await this.client.fetchRecentPhotos(targetHost, paired.androidPort, limit);
+      this.isMetered = recent.isMetered;
+
+      const items: PhotoTrayItem[] = await Promise.all(
+        recent.items.map(async (item) => {
+          try {
+            const thumb = await this.client!.fetchPhotoThumb(targetHost, paired.androidPort, item.id);
+            const thumbDataUrl = `data:${thumb.contentType};base64,${thumb.buffer.toString('base64')}`;
+            return { ...item, thumbDataUrl };
+          } catch {
+            return { ...item };
+          }
+        })
+      );
+
+      this.broadcastState();
+      return {
+        isMetered: recent.isMetered,
+        items
+      };
+    });
+
+    ipcMain.handle('linkflow:fetch-photo-full-and-copy', async (_event, photo: PhotoItem) => {
+      const paired = this.security.getPairedDevice();
+      const targetHost = this.discovery.resolveBestTargetHost();
+      if (!paired || !this.client || !targetHost) {
+        throw new Error('Android 端末に接続できていません');
+      }
+
+      const { buffer } = await this.client.fetchPhotoFull(targetHost, paired.androidPort, photo.id);
+      const saved = this.transfer.saveReceivedFile({
+        transferId: crypto.randomUUID(),
+        rawFileName: photo.name || `${photo.id}.jpg`,
+        mimeType: photo.mimeType || 'image/jpeg',
+        kind: 'photo',
+        data: buffer
+      });
+
+      let copied = saved.copiedToClipboard;
+      if (!copied) {
+        const img = nativeImage.createFromPath(saved.savedPath);
+        if (!img.isEmpty()) {
+          clipboard.writeImage(img);
+          copied = true;
+        }
+      }
+
+      this.pushHistory({
+        id: saved.transferId,
+        direction: 'receive',
+        kind: 'photo',
+        name: photo.name,
+        size: buffer.length,
+        savedPath: saved.savedPath,
+        status: 'success',
+        detail: copied ? '原本取得・クリップボードへコピー済み' : '原本を保存しました',
+        timestamp: Date.now()
+      });
+
+      return { savedPath: saved.savedPath, copied };
+    });
+
+    ipcMain.handle('linkflow:start-photo-drag', async (event, photo: PhotoItem) => {
+      const cachedPath = await this.ensureCachedFullPhoto(photo);
+      let icon = nativeImage.createFromPath(cachedPath);
+      if (icon.isEmpty()) {
+        icon = nativeImage.createFromDataURL(TRAY_ICON_SVG);
+      } else {
+        icon = icon.resize({ width: 96 });
+      }
+      event.sender.startDrag({
+        file: cachedPath,
+        icon
+      });
+    });
+
+    ipcMain.handle('linkflow:open-saved-path', (_event, targetPath: string) => {
+      if (targetPath && fs.existsSync(targetPath)) {
+        shell.showItemInFolder(targetPath);
+      }
+    });
+
+    ipcMain.handle('linkflow:trigger-knock', async () => {
+      await this.discovery.knockOnce(this.server.listeningPort);
+      return this.getSnapshot().connection;
+    });
+
+    ipcMain.handle('linkflow:edge-drop-set-expanded', (_event, expanded: boolean) => {
+      this.edgeDrop.setExpanded(expanded);
+    });
+  }
+
+  private createMainWindow(): void {
+    const win = new BrowserWindow({
+      width: 980,
+      height: 700,
+      minWidth: 760,
+      minHeight: 540,
+      title: `LinkFlow (${os.hostname()})`,
+      icon: nativeImage.createFromDataURL(TRAY_ICON_SVG),
+      webPreferences: {
+        preload: this.preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+
+    win.setMenuBarVisibility(false);
+
+    if (this.devServerUrl) {
+      void win.loadURL(this.devServerUrl);
+    } else {
+      void win.loadFile(this.distHtmlPath);
+    }
+
+    win.on('close', (e) => {
+      if (!this.isQuitting) {
+        e.preventDefault();
+        win.hide();
+      }
+    });
+
+    this.mainWindow = win;
+  }
+
+  private createTray(): void {
+    const icon = nativeImage.createFromDataURL(TRAY_ICON_SVG);
+    const tray = new Tray(icon);
+    tray.setToolTip('LinkFlow - PC & Android ワイヤレス連携');
+
+    const rebuildMenu = () => {
+      const settings = this.security.getSettings();
+      const menu = Menu.buildFromTemplate([
+        {
+          label: 'LinkFlow を開く',
+          click: () => this.showMainWindow()
+        },
+        {
+          label: settings.edgeDropEnabled ? 'エッジドロップを無効にする' : 'エッジドロップを有効にする',
+          click: () => {
+            const next = this.security.updateSettings({
+              edgeDropEnabled: !settings.edgeDropEnabled
+            });
+            this.edgeDrop.syncSettings(next.edgeDropEnabled, next.edgeDropSide);
+            this.broadcastState();
+            rebuildMenu();
+          }
+        },
+        { type: 'separator' },
+        {
+          label: '終了',
+          click: () => {
+            this.shutdown();
+            app.quit();
+          }
+        }
+      ]);
+      tray.setContextMenu(menu);
+    };
+
+    rebuildMenu();
+    tray.on('click', () => this.showMainWindow());
+    this.tray = tray;
+  }
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  const controller = new LinkFlowAppController();
+
+  app.setAppUserModelId('com.linkflow.pc');
+
+  app.on('second-instance', () => {
+    controller.showMainWindow();
+  });
+
+  app.whenReady().then(() => {
+    void controller.init();
+  });
+
+  app.on('before-quit', () => {
+    controller.shutdown();
+  });
+
+  app.on('window-all-closed', () => {
+    // タスクトレイ常駐のためウィンドウ全閉時も終了しない
+  });
+}
