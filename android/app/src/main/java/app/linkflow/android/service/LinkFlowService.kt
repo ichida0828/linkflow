@@ -174,6 +174,12 @@ class LinkFlowService : Service() {
             onFindPhone = { action ->
                 app.handleFindPhoneAction(action)
             },
+            onPhoneScreenControl = { control ->
+                app.handlePhoneScreenControl(control)
+            },
+            onPhoneControlInput = { command ->
+                app.handlePhoneControlCommand(command)
+            },
         )
         runCatching {
             server.startServer()

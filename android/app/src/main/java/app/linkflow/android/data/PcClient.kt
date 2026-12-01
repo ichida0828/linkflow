@@ -43,6 +43,8 @@ class PcClient(
     private val onClipboardTextFromPc: (text: String, hash: String, origin: String) -> Unit = { _, _, _ -> },
     private val onNotificationReplyFromPc: (key: String, text: String) -> Unit = { _, _ -> },
     private val onFindPhoneFromPc: (action: String) -> Unit = { _ -> },
+    private val onPhoneScreenControlFromPc: (Protocol.PhoneScreenControl) -> Unit = { _ -> },
+    private val onPhoneControlFromPc: (Protocol.PhoneControlCommand) -> Unit = { _ -> },
     private val batteryStatusProvider: () -> BatteryMonitor.BatteryStatus? = { null },
     private val portOverride: Int? = null,
 ) {
@@ -447,6 +449,25 @@ class PcClient(
         return ws.send(Protocol.buildDeviceStatusJson(batteryLevel = batteryLevel, isCharging = isCharging))
     }
 
+    fun sendPhoneScreenState(
+        active: Boolean,
+        width: Int = 0,
+        height: Int = 0,
+        reason: String? = null,
+    ): Boolean {
+        val ws = activeWebSocket ?: return false
+        return ws.send(
+            Protocol.buildPhoneScreenStateJson(
+                active = active,
+                width = width,
+                height = height,
+                reason = reason,
+            ),
+        )
+    }
+
+    fun getCandidateHosts(): List<String> = collectCandidateHosts()
+
     /**
      * リモコン入力を PC へ送信する（WS 優先、未接続時は REST /api/remote-input へフォールバック）。
      */
@@ -783,6 +804,12 @@ class PcClient(
                         }
                         is Protocol.WsInboundEvent.FindPhone -> {
                             onFindPhoneFromPc(event.action)
+                        }
+                        is Protocol.WsInboundEvent.PhoneScreenControlEvent -> {
+                            onPhoneScreenControlFromPc(event.control)
+                        }
+                        is Protocol.WsInboundEvent.PhoneControlEvent -> {
+                            onPhoneControlFromPc(event.command)
                         }
                         is Protocol.WsInboundEvent.Pong,
                         is Protocol.WsInboundEvent.Unknown,

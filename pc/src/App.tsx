@@ -3,11 +3,12 @@ import type { TransportType } from '../electron/protocol';
 import type { LinkFlowStateSnapshot } from '../electron/types';
 import { ClipboardNotifyPanel } from './ClipboardNotifyPanel';
 import { PairingPanel } from './PairingPanel';
+import { PhoneMirrorPanel } from './PhoneMirrorPanel';
 import { PhotoTray } from './PhotoTray';
 import { SettingsPanel } from './SettingsPanel';
 import { TransferPanel } from './TransferPanel';
 
-type TabKey = 'transfer' | 'clipboard' | 'photos' | 'pairing' | 'settings';
+type TabKey = 'transfer' | 'clipboard' | 'phone-mirror' | 'photos' | 'pairing' | 'settings';
 
 function formatTransport(t: TransportType | null): string {
   switch (t) {
@@ -144,6 +145,12 @@ export const App: React.FC = () => {
           {state.notifications.length > 0 ? ` (${state.notifications.length})` : ''}
         </button>
         <button
+          className={`tab-btn ${activeTab === 'phone-mirror' ? 'active' : ''}`}
+          onClick={() => setActiveTab('phone-mirror')}
+        >
+          スマホ操作
+        </button>
+        <button
           className={`tab-btn ${activeTab === 'photos' ? 'active' : ''}`}
           onClick={() => setActiveTab('photos')}
         >
@@ -166,6 +173,7 @@ export const App: React.FC = () => {
       <main className="main-content">
         {activeTab === 'transfer' && <TransferPanel state={state} />}
         {activeTab === 'clipboard' && <ClipboardNotifyPanel state={state} />}
+        {activeTab === 'phone-mirror' && <PhoneMirrorPanel state={state} />}
         {activeTab === 'photos' && <PhotoTray state={state} />}
         {activeTab === 'pairing' && (
           <PairingPanel state={state} onStateChange={(next) => setState(next)} />

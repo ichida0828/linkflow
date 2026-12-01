@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { PhotoItem } from './protocol';
+import type { PhoneControlCommand, PhotoItem, ScreenQuality } from './protocol';
 import type {
   AppSettings,
   ClipboardHistoryItem,
@@ -7,7 +7,9 @@ import type {
   LinkFlowBridgeApi,
   LinkFlowStateSnapshot,
   PairingDisplayInfo,
+  PhoneScreenFramePayload,
   PhotoTrayItem,
+  ScrcpyStatus,
   TransferRecord
 } from './types';
 
@@ -90,6 +92,31 @@ const api: LinkFlowBridgeApi = {
 
   togglePrivacyMode: () =>
     ipcRenderer.invoke('linkflow:toggle-privacy-mode') as Promise<AppSettings>,
+
+  onPhoneScreenFrame: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, frame: PhoneScreenFramePayload) => {
+      cb(frame);
+    };
+    ipcRenderer.on('linkflow:phone-screen-frame', listener);
+    return () => {
+      ipcRenderer.removeListener('linkflow:phone-screen-frame', listener);
+    };
+  },
+
+  startPhoneScreenMirror: (quality: ScreenQuality = 'normal') =>
+    ipcRenderer.invoke('linkflow:start-phone-screen-mirror', quality) as Promise<{ active: boolean }>,
+
+  stopPhoneScreenMirror: () =>
+    ipcRenderer.invoke('linkflow:stop-phone-screen-mirror') as Promise<{ active: boolean }>,
+
+  sendPhoneControl: (command: PhoneControlCommand) =>
+    ipcRenderer.invoke('linkflow:send-phone-control', command) as Promise<boolean>,
+
+  launchScrcpy: () => ipcRenderer.invoke('linkflow:launch-scrcpy') as Promise<ScrcpyStatus>,
+
+  stopScrcpy: () => ipcRenderer.invoke('linkflow:stop-scrcpy') as Promise<ScrcpyStatus>,
+
+  getScrcpyStatus: () => ipcRenderer.invoke('linkflow:get-scrcpy-status') as Promise<ScrcpyStatus>,
 
   getDropFilePaths: (files: File[]) =>
     files

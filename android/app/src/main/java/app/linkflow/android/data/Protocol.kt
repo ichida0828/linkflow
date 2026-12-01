@@ -4,12 +4,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * LinkFlow 共通通信プロトコル（Phase 1 / Phase 2 拡張）の定数・モデル・パーサ定義。
+ * LinkFlow 共通通信プロトコル（Phase 1 / Phase 2 / Phase 3 拡張）の定数・モデル・パーサ定義。
  * 仕様の正は linkflow/docs/protocol.md。
  */
 object Protocol {
@@ -29,6 +31,14 @@ object Protocol {
     const val MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024
     const val FIND_PHONE_START = "start"
     const val FIND_PHONE_STOP = "stop"
+
+    // Phase 3 定数
+    const val SCREEN_QUALITY_NORMAL = "normal"
+    const val SCREEN_QUALITY_LOW = "low"
+    const val SCREEN_CONTROL_START = "start"
+    const val SCREEN_CONTROL_STOP = "stop"
+    const val SCREEN_FRAME_HEADER_BYTES = 8
+    const val MAX_SCREEN_DIMENSION = 16384
 
     private val FINGERPRINT_REGEX = Regex("^[0-9a-f]{64}$")
 
@@ -375,6 +385,187 @@ object Protocol {
                 put("command", command)
             }
         }
+
+        // Phase 3 拡張（正規化絶対座標 0.0..1.0）
+        data class MouseAbsMove(val xRatio: Float, val yRatio: Float) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "mouse_abs_move")
+                put("xRatio", xRatio.coerceIn(0f, 1f).toDouble())
+                put("yRatio", yRatio.coerceIn(0f, 1f).toDouble())
+            }
+        }
+
+        data class MouseAbsClick(
+            val xRatio: Float,
+            val yRatio: Float,
+            val button: String = "left",
+            val doubleClick: Boolean = false,
+        ) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "mouse_abs_click")
+                put("xRatio", xRatio.coerceIn(0f, 1f).toDouble())
+                put("yRatio", yRatio.coerceIn(0f, 1f).toDouble())
+                put("button", if (button == "right") "right" else "left")
+                put("doubleClick", doubleClick)
+            }
+        }
+
+        data class MouseDrag(
+            val startXRatio: Float,
+            val startYRatio: Float,
+            val endXRatio: Float,
+            val endYRatio: Float,
+        ) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "mouse_drag")
+                put("startXRatio", startXRatio.coerceIn(0f, 1f).toDouble())
+                put("startYRatio", startYRatio.coerceIn(0f, 1f).toDouble())
+                put("endXRatio", endXRatio.coerceIn(0f, 1f).toDouble())
+                put("endYRatio", endYRatio.coerceIn(0f, 1f).toDouble())
+            }
+        }
+    }
+
+    // Phase 3 データモデル（双方向リモート画面操作）
+
+    /**
+     * 第 8.1 節 バイナリ映像フレーム（width: uint32BE, height: uint32BE, jpegBytes）。
+     */
+    data class ScreenFrame(
+        val width: Int,
+        val height: Int,
+        val jpegBytes: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ScreenFrame) return false
+            return width == other.width &&
+                height == other.height &&
+                jpegBytes.contentEquals(other.jpegBytes)
+        }
+
+        override fun hashCode(): Int {
+            var result = width
+            result = 31 * result + height
+            result = 31 * result + jpegBytes.contentHashCode()
+            return result
+        }
+    }
+
+    data class PhoneScreenControl(
+        val action: String,
+        val quality: String = SCREEN_QUALITY_NORMAL,
+    ) {
+        companion object {
+            fun fromJson(json: JSONObject): PhoneScreenControl {
+                val action = json.optString("action").trim().lowercase()
+                val rawQuality = json.optString("quality", SCREEN_QUALITY_NORMAL).trim().lowercase()
+                val quality = normalizeScreenQuality(rawQuality)
+                return PhoneScreenControl(action = action, quality = quality)
+            }
+        }
+    }
+
+    data class PhoneScreenState(
+        val active: Boolean,
+        val width: Int = 0,
+        val height: Int = 0,
+        val reason: String? = null,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("type", "phone_screen_state")
+            put("active", active)
+            put("width", width.coerceAtLeast(0))
+            put("height", height.coerceAtLeast(0))
+            put("reason", reason ?: JSONObject.NULL)
+        }
+    }
+
+    sealed interface PhoneControlCommand {
+        data class Tap(val xRatio: Float, val yRatio: Float) : PhoneControlCommand
+
+        data class LongPress(
+            val xRatio: Float,
+            val yRatio: Float,
+            val durationMs: Long = 600L,
+        ) : PhoneControlCommand
+
+        data class Swipe(
+            val startXRatio: Float,
+            val startYRatio: Float,
+            val endXRatio: Float,
+            val endYRatio: Float,
+            val durationMs: Long = 280L,
+        ) : PhoneControlCommand
+
+        data class GlobalAction(val command: String) : PhoneControlCommand
+
+        data class TextInput(val text: String) : PhoneControlCommand
+
+        companion object {
+            private val ALLOWED_GLOBAL_ACTIONS = setOf(
+                "back",
+                "home",
+                "recents",
+                "notifications",
+                "lock_screen",
+            )
+
+            fun fromJson(json: JSONObject): PhoneControlCommand? {
+                val action = json.optString("action").trim().lowercase()
+                return when (action) {
+                    "tap" -> {
+                        val x = json.optValidRatio("xRatio") ?: return null
+                        val y = json.optValidRatio("yRatio") ?: return null
+                        Tap(xRatio = x, yRatio = y)
+                    }
+                    "long_press" -> {
+                        val x = json.optValidRatio("xRatio") ?: return null
+                        val y = json.optValidRatio("yRatio") ?: return null
+                        val duration = json.optLong("durationMs", 600L).coerceIn(100L, 5_000L)
+                        LongPress(xRatio = x, yRatio = y, durationMs = duration)
+                    }
+                    "swipe" -> {
+                        val sx = json.optValidRatio("startXRatio") ?: return null
+                        val sy = json.optValidRatio("startYRatio") ?: return null
+                        val ex = json.optValidRatio("endXRatio") ?: return null
+                        val ey = json.optValidRatio("endYRatio") ?: return null
+                        val duration = json.optLong("durationMs", 280L).coerceIn(50L, 5_000L)
+                        Swipe(
+                            startXRatio = sx,
+                            startYRatio = sy,
+                            endXRatio = ex,
+                            endYRatio = ey,
+                            durationMs = duration,
+                        )
+                    }
+                    "global_action" -> {
+                        val cmd = json.optString("command").trim().lowercase()
+                        if (cmd !in ALLOWED_GLOBAL_ACTIONS) return null
+                        GlobalAction(command = cmd)
+                    }
+                    "text_input" -> {
+                        if (!json.has("text") || json.isNull("text")) return null
+                        val text = json.optString("text")
+                        if (text.isEmpty()) return null
+                        TextInput(text = text)
+                    }
+                    else -> null
+                }
+            }
+        }
+    }
+
+    data class PcScreenQuality(
+        val quality: String,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("type", "pc_screen_quality")
+            put("quality", normalizeScreenQuality(quality))
+        }
     }
 
     data class DeviceStatusPayload(
@@ -423,6 +614,8 @@ object Protocol {
         ) : WsInboundEvent
         data class NotificationReply(val key: String, val text: String) : WsInboundEvent
         data class FindPhone(val action: String) : WsInboundEvent
+        data class PhoneScreenControlEvent(val control: PhoneScreenControl) : WsInboundEvent
+        data class PhoneControlEvent(val command: PhoneControlCommand) : WsInboundEvent
         data class Unknown(val type: String) : WsInboundEvent
     }
 
@@ -624,6 +817,68 @@ object Protocol {
     fun buildRemoteInputJson(command: RemoteInputCommand): String =
         command.toJson(includeType = true).toString()
 
+    // Phase 3 バイナリフレーム・WebSocket ビルダー
+
+    fun normalizeScreenQuality(raw: String?): String =
+        if (raw?.trim().equals(SCREEN_QUALITY_LOW, ignoreCase = true)) {
+            SCREEN_QUALITY_LOW
+        } else {
+            SCREEN_QUALITY_NORMAL
+        }
+
+    /**
+     * 第 8.1 節準拠で 8 バイト BigEndian ヘッダ（width, height）＋ JPEG バイト列をパックする。
+     */
+    fun packScreenFrame(width: Int, height: Int, jpegBytes: ByteArray): ByteArray {
+        require(width in 1..MAX_SCREEN_DIMENSION) { "画面幅が不正です: $width" }
+        require(height in 1..MAX_SCREEN_DIMENSION) { "画面高さが不正です: $height" }
+        require(jpegBytes.isNotEmpty()) { "JPEG ペイロードが空です" }
+        return ByteBuffer.allocate(SCREEN_FRAME_HEADER_BYTES + jpegBytes.size)
+            .order(ByteOrder.BIG_ENDIAN)
+            .putInt(width)
+            .putInt(height)
+            .put(jpegBytes)
+            .array()
+    }
+
+    /**
+     * 第 8.1 節準拠のバイナリフレームをデコードする。破損・不正ヘッダ時は null を返す。
+     */
+    fun unpackScreenFrame(bytes: ByteArray): ScreenFrame? {
+        if (bytes.size <= SCREEN_FRAME_HEADER_BYTES) return null
+        val header = ByteBuffer.wrap(bytes, 0, SCREEN_FRAME_HEADER_BYTES)
+            .order(ByteOrder.BIG_ENDIAN)
+        val rawWidth = header.int.toLong() and 0xFFFFFFFFL
+        val rawHeight = header.int.toLong() and 0xFFFFFFFFL
+        if (rawWidth !in 1L..MAX_SCREEN_DIMENSION.toLong() ||
+            rawHeight !in 1L..MAX_SCREEN_DIMENSION.toLong()
+        ) {
+            return null
+        }
+        val payload = bytes.copyOfRange(SCREEN_FRAME_HEADER_BYTES, bytes.size)
+        if (payload.isEmpty()) return null
+        return ScreenFrame(
+            width = rawWidth.toInt(),
+            height = rawHeight.toInt(),
+            jpegBytes = payload,
+        )
+    }
+
+    fun buildPhoneScreenStateJson(
+        active: Boolean,
+        width: Int = 0,
+        height: Int = 0,
+        reason: String? = null,
+    ): String = PhoneScreenState(
+        active = active,
+        width = width,
+        height = height,
+        reason = reason,
+    ).toJson().toString()
+
+    fun buildPcScreenQualityJson(quality: String): String =
+        PcScreenQuality(quality = normalizeScreenQuality(quality)).toJson().toString()
+
     fun parseWsInboundEvent(rawText: String): WsInboundEvent? {
         val json = runCatching { JSONObject(rawText) }.getOrNull() ?: return null
         return when (val type = json.optString("type")) {
@@ -652,6 +907,13 @@ object Protocol {
             "find_phone" -> WsInboundEvent.FindPhone(
                 action = json.optString("action").trim().lowercase(),
             )
+            "phone_screen_control" -> WsInboundEvent.PhoneScreenControlEvent(
+                control = PhoneScreenControl.fromJson(json),
+            )
+            "phone_control" -> {
+                val cmd = PhoneControlCommand.fromJson(json)
+                if (cmd != null) WsInboundEvent.PhoneControlEvent(cmd) else WsInboundEvent.Unknown(type)
+            }
             else -> WsInboundEvent.Unknown(type)
         }
     }
@@ -676,3 +938,10 @@ private fun JSONObject.optNullableString(key: String): String? =
     } else {
         optString(key).trim().takeIf { it.isNotEmpty() }
     }
+
+private fun JSONObject.optValidRatio(key: String): Float? {
+    if (!has(key) || isNull(key)) return null
+    val raw = optDouble(key, Double.NaN)
+    if (raw.isNaN() || raw.isInfinite()) return null
+    return raw.toFloat().coerceIn(0f, 1f)
+}

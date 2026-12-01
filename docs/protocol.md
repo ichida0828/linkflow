@@ -317,3 +317,60 @@ Phase 1（v1）と完全後方互換を保ったまま、以下の REST エン�
   - REST `POST /api/find-phone`:
     - リクエスト JSON: `{ "action": "start" | "stop" }`
     - レスポンス `200 OK`: `{ "ok": true, "active": true | false }`
+
+---
+
+## 8. Phase 3 拡張仕様（双方向リモート画面操作）
+
+Phase 1・2 と完全後方互換を保ったまま、ADB 不要の双方向画面ミラーリング＆操作（＋ PC 側の `scrcpy` 連携）を追加する。すべての保護エンドポイント・WS エンドポイントは `Authorization: Bearer <authToken>` 必須。
+
+### 8.1 バイナリ映像フレーム共通フォーマット
+
+`/ws/phone-screen` および `/ws/pc-screen` で流すバイナリ WebSocket フレームは以下の固定 8 バイトヘッダ＋JPEG バイト列とする：
+
+- `[0..3]`: `width`（符号なし 32bit 整数・Big Endian）
+- `[4..7]`: `height`（符号なし 32bit 整数・Big Endian）
+- `[8..]`: JPEG エンコード済みフレームデータ
+
+### 8.2 PC → スマホ画面ミラーリング＆操作（ADB 不要モード）
+
+- **制御コマンド WS `phone_screen_control`（PC → Android）** ＋ **REST フォールバック `POST /api/screen/phone/control`（Android `:51821` / Bearer 認証）**:
+  ```json
+  {
+    "type": "phone_screen_control",
+    "action": "start",
+    "quality": "normal"
+  }
+  ```
+  ※ `action` は `"start"` | `"stop"`、`quality` は `"normal"` | `"low"`（省略時は `"normal"`、5G 従量回線時は Android 側で自動的に低解像度・低 FPS へ調整）。REST 時は `type` 省略可、レスポンス `200 OK`: `{ "ok": true, "active": true | false }`。
+- **状態通知 WS `phone_screen_state`（Android → PC）**:
+  ```json
+  {
+    "type": "phone_screen_state",
+    "active": true,
+    "width": 540,
+    "height": 1200,
+    "reason": null
+  }
+  ```
+- **映像配信 WS `wss://<pc>:51820/ws/phone-screen`（Android → PC、Bearer 認証必須）**:
+  - 第 8.1 節のバイナリフレームを送信する。
+- **入力コマンド WS `phone_control`（PC → Android）** ＋ **REST フォールバック `POST /api/screen/phone/control-input`（Android `:51821` / Bearer 認証）**:
+  - タップ: `{ "type": "phone_control", "action": "tap", "xRatio": 0.5, "yRatio": 0.5 }`
+  - 長押し: `{ "type": "phone_control", "action": "long_press", "xRatio": 0.5, "yRatio": 0.5, "durationMs": 600 }`
+  - スワイプ: `{ "type": "phone_control", "action": "swipe", "startXRatio": 0.5, "startYRatio": 0.7, "endXRatio": 0.5, "endYRatio": 0.3, "durationMs": 280 }`
+  - グローバル操作: `{ "type": "phone_control", "action": "global_action", "command": "back" | "home" | "recents" | "notifications" | "lock_screen" }`
+  - 文字入力: `{ "type": "phone_control", "action": "text_input", "text": "こんにちは" }`
+  - ※ 各 Ratio は `0.0`〜`1.0` の正規化座標。REST レスポンス `200 OK`: `{ "ok": true }`（ユーザー補助未有効時は `409` `{ "error": "accessibility_disabled" }`）。
+
+### 8.3 スマホ → PC 画面ミラーリング＆タッチ操作
+
+- **映像配信 WS `wss://<pc>:51820/ws/pc-screen`（PC → Android、Bearer 認証必須）**:
+  - Android が接続している間のみ PC 側が第 8.1 節のバイナリ JPEG フレームを配信する（接続数 0 のときはキャプチャを完全停止）。
+  - 接続直後に Android から `{ "type": "pc_screen_quality", "quality": "normal" | "low" }` の JSON テキストフレームを送って画質切替できる。
+- **REST 単発取得フォールバック `GET /api/screen/pc/frame?quality=normal|low`（PC `:51820` / Bearer 認証必須）**:
+  - レスポンス `200 OK`: `Content-Type: image/jpeg`、ヘッダ `X-Screen-Width`, `X-Screen-Height`。
+- **`remote_input` 拡張（正規化絶対座標 `0.0..1.0`）**:
+  - 絶対位置移動: `{ "type": "remote_input", "action": "mouse_abs_move", "xRatio": 0.5, "yRatio": 0.5 }`
+  - 絶対位置クリック: `{ "type": "remote_input", "action": "mouse_abs_click", "xRatio": 0.5, "yRatio": 0.5, "button": "left" | "right", "doubleClick": false }`
+  - ドラッグ: `{ "type": "remote_input", "action": "mouse_drag", "startXRatio": 0.2, "startYRatio": 0.2, "endXRatio": 0.6, "endYRatio": 0.6 }`

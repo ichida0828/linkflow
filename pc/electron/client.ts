@@ -10,6 +10,7 @@ import {
   hashClipboardText,
   isValidCertFingerprint,
   isValidHttpUrl,
+  isValidPhoneControl,
   type ClipboardResponse,
   type ClipboardTextRequest,
   type FindPhoneAction,
@@ -21,7 +22,13 @@ import {
   type NotificationReplyRequest,
   type NotificationReplyResponse,
   type OpenUrlResponse,
+  type PhoneControlCommand,
+  type PhoneControlResponse,
+  type PhoneScreenControlAction,
+  type PhoneScreenControlRequest,
+  type PhoneScreenControlResponse,
   type RecentPhotosResponse,
+  type ScreenQuality,
   type TransferKind,
   type UploadResponse
 } from './protocol';
@@ -400,5 +407,50 @@ export class AndroidHttpsClient {
   async findPhone(host: string, port: number, action: FindPhoneAction): Promise<FindPhoneResponse> {
     const payload: FindPhoneRequest = { action };
     return this.requestJson<FindPhoneResponse>(host, port, 'POST', '/api/find-phone', payload, true);
+  }
+
+  /** Phase 3: POST /api/screen/phone/control */
+  async controlPhoneScreen(
+    host: string,
+    port: number,
+    action: PhoneScreenControlAction,
+    quality: ScreenQuality = 'normal'
+  ): Promise<PhoneScreenControlResponse> {
+    const payload: PhoneScreenControlRequest = {
+      type: 'phone_screen_control',
+      action,
+      quality
+    };
+    return this.requestJson<PhoneScreenControlResponse>(
+      host,
+      port,
+      'POST',
+      '/api/screen/phone/control',
+      payload,
+      true
+    );
+  }
+
+  /** Phase 3: POST /api/screen/phone/control-input */
+  async sendPhoneControlInput(
+    host: string,
+    port: number,
+    command: PhoneControlCommand
+  ): Promise<PhoneControlResponse> {
+    if (!isValidPhoneControl(command)) {
+      throw new Error('スマホ操作コマンドの形式が不正です。');
+    }
+    const payload: PhoneControlCommand = {
+      ...command,
+      type: 'phone_control'
+    };
+    return this.requestJson<PhoneControlResponse>(
+      host,
+      port,
+      'POST',
+      '/api/screen/phone/control-input',
+      payload,
+      true
+    );
   }
 }

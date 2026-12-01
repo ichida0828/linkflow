@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import https from 'node:https';
 import type { Duplex } from 'node:stream';
-import { WebSocket, WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import {
   CLIPBOARD_IMAGE_MAX_BYTES,
   CLIPBOARD_TEXT_MAX_BYTES,
@@ -10,9 +10,11 @@ import {
   hashClipboardText,
   isValidCertFingerprint,
   isValidHttpUrl,
+  isValidPhoneControl,
   isValidRemoteInput,
   PC_SERVER_PORT,
   PROTOCOL_VERSION,
+  unpackScreenFrame,
   WS_KEEPALIVE_INTERVAL_MS,
   type ClipboardOrigin,
   type ClipboardResponse,
@@ -24,14 +26,21 @@ import {
   type OpenUrlResponse,
   type PairRequest,
   type PairResponse,
+  type PcScreenQualityMessage,
+  type PhoneControlCommand,
+  type PhoneControlWsMessage,
+  type PhoneScreenControlAction,
+  type PhoneScreenStateMessage,
   type PhotoItem,
   type RemoteInputCommand,
+  type ScreenQuality,
   type TransferKind,
   type UploadResponse,
   type WsHelloMessage,
   type WsMessage,
   type WsNetworkStatusMessage
 } from './protocol';
+import type { PcScreenStreamer } from './pcScreenStreamer';
 import { RemotePowerControlDisabledError } from './remoteControl';
 import { verifyBearerHeader, type SecurityManager } from './security';
 import type { ReceiveFileResult, TransferManager } from './transfer';
@@ -60,6 +69,9 @@ export interface LinkFlowServerCallbacks {
   onNotificationRemoved?: (msg: NotificationRemovedMessage) => void;
   onDeviceStatus?: (msg: DeviceStatusMessage) => void;
   onRemoteInput?: (cmd: RemoteInputCommand) => void | Promise<void>;
+  // Phase 3 コールバック
+  onPhoneScreenState?: (msg: PhoneScreenStateMessage) => void;
+  onPhoneScreenFrame?: (frame: { width: number; height: number; jpegBuffer: Buffer }) => void;
 }
 
 export interface LinkFlowServerOptions {
@@ -68,6 +80,7 @@ export interface LinkFlowServerOptions {
   maxUploadBytes?: number;
   security: SecurityManager;
   transfer: TransferManager;
+  pcScreenStreamer?: PcScreenStreamer;
   callbacks?: LinkFlowServerCallbacks;
 }
 
@@ -142,6 +155,16 @@ function normalizeTransferKind(raw: string | string[] | undefined): TransferKind
   return 'file';
 }
 
+function rawDataToBuffer(rawData: RawData): Buffer {
+  if (Buffer.isBuffer(rawData)) {
+    return rawData;
+  }
+  if (Array.isArray(rawData)) {
+    return Buffer.concat(rawData);
+  }
+  return Buffer.from(rawData);
+}
+
 /**
  * PC 側 HTTPS + WSS サーバー（ポート 51820, 0.0.0.0 バインド）。
  */
@@ -151,11 +174,16 @@ export class LinkFlowServer {
   private readonly maxUploadBytes: number;
   private readonly security: SecurityManager;
   private readonly transfer: TransferManager;
+  private readonly pcScreenStreamer?: PcScreenStreamer;
   private readonly callbacks: LinkFlowServerCallbacks;
 
   private httpsServer: https.Server | null = null;
   private wss: WebSocketServer | null = null;
+  private phoneScreenWss: WebSocketServer | null = null;
+  private pcScreenWss: WebSocketServer | null = null;
   private activeSockets = new Set<WebSocket>();
+  private phoneScreenSockets = new Set<WebSocket>();
+  private pcScreenSockets = new Set<WebSocket>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private boundPort: number | null = null;
 
@@ -165,7 +193,14 @@ export class LinkFlowServer {
     this.maxUploadBytes = options.maxUploadBytes ?? 1024 * 1024 * 1024; // 1 GiB
     this.security = options.security;
     this.transfer = options.transfer;
+    this.pcScreenStreamer = options.pcScreenStreamer;
     this.callbacks = options.callbacks ?? {};
+
+    if (this.pcScreenStreamer) {
+      this.pcScreenStreamer.setFrameListener((packedFrame) => {
+        this.broadcastPcScreenFrame(packedFrame);
+      });
+    }
   }
 
   get listeningPort(): number {
@@ -200,6 +235,16 @@ export class LinkFlowServer {
       this.handleWsConnection(ws, req);
     });
 
+    const phoneScreenWss = new WebSocketServer({ noServer: true });
+    phoneScreenWss.on('connection', (ws) => {
+      this.handlePhoneScreenWsConnection(ws);
+    });
+
+    const pcScreenWss = new WebSocketServer({ noServer: true });
+    pcScreenWss.on('connection', (ws) => {
+      this.handlePcScreenWsConnection(ws);
+    });
+
     httpsServer.on('upgrade', (req, socket, head) => {
       this.handleUpgrade(req, socket, head);
     });
@@ -216,6 +261,8 @@ export class LinkFlowServer {
     this.boundPort = typeof address === 'object' && address ? address.port : this.port;
     this.httpsServer = httpsServer;
     this.wss = wss;
+    this.phoneScreenWss = phoneScreenWss;
+    this.pcScreenWss = pcScreenWss;
 
     this.keepaliveTimer = setInterval(() => {
       const pingPayload = JSON.stringify({ type: 'ping', ts: Date.now() } satisfies WsMessage);
@@ -244,11 +291,44 @@ export class LinkFlowServer {
     }
     this.activeSockets.clear();
 
+    for (const ws of this.phoneScreenSockets) {
+      try {
+        ws.terminate();
+      } catch {
+        // 終了時エラーは無視
+      }
+    }
+    this.phoneScreenSockets.clear();
+
+    for (const ws of this.pcScreenSockets) {
+      try {
+        ws.terminate();
+      } catch {
+        // 終了時エラーは無視
+      }
+    }
+    this.pcScreenSockets.clear();
+    this.pcScreenStreamer?.setSubscriberCount(0);
+
     if (this.wss) {
       await new Promise<void>((resolve) => {
         this.wss?.close(() => resolve());
       });
       this.wss = null;
+    }
+
+    if (this.phoneScreenWss) {
+      await new Promise<void>((resolve) => {
+        this.phoneScreenWss?.close(() => resolve());
+      });
+      this.phoneScreenWss = null;
+    }
+
+    if (this.pcScreenWss) {
+      await new Promise<void>((resolve) => {
+        this.pcScreenWss?.close(() => resolve());
+      });
+      this.pcScreenWss = null;
     }
 
     if (this.httpsServer) {
@@ -318,6 +398,51 @@ export class LinkFlowServer {
     });
   }
 
+  /**
+   * Phase 3: 接続中の Android WebSocket クライアントへ phone_screen_control を送信する。
+   */
+  sendWsPhoneScreenControl(
+    action: PhoneScreenControlAction,
+    quality: ScreenQuality = 'normal'
+  ): boolean {
+    return this.broadcastWs({
+      type: 'phone_screen_control',
+      action,
+      quality
+    });
+  }
+
+  /**
+   * Phase 3: 接続中の Android WebSocket クライアントへ phone_control を送信する。
+   */
+  sendWsPhoneControl(command: PhoneControlCommand): boolean {
+    if (!isValidPhoneControl(command)) return false;
+    const payload: PhoneControlWsMessage = {
+      ...command,
+      type: 'phone_control'
+    };
+    return this.broadcastWs(payload);
+  }
+
+  private broadcastPcScreenFrame(packedFrame: Buffer): void {
+    for (const ws of this.pcScreenSockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(packedFrame, { binary: true });
+      }
+    }
+  }
+
+  private updatePcScreenSubscribers(): void {
+    if (!this.pcScreenStreamer) return;
+    let activeCount = 0;
+    for (const ws of this.pcScreenSockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        activeCount += 1;
+      }
+    }
+    this.pcScreenStreamer.setSubscriberCount(activeCount);
+  }
+
   private getRequestPathname(req: IncomingMessage): string {
     try {
       const parsed = new URL(req.url ?? '/', 'https://localhost');
@@ -334,7 +459,16 @@ export class LinkFlowServer {
 
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const pathname = this.getRequestPathname(req);
-    if (pathname !== '/ws') {
+    let targetWss: WebSocketServer | null = null;
+    if (pathname === '/ws') {
+      targetWss = this.wss;
+    } else if (pathname === '/ws/phone-screen') {
+      targetWss = this.phoneScreenWss;
+    } else if (pathname === '/ws/pc-screen') {
+      targetWss = this.pcScreenWss;
+    }
+
+    if (!targetWss) {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -349,8 +483,59 @@ export class LinkFlowServer {
       return;
     }
 
-    this.wss?.handleUpgrade(req, socket, head, (ws) => {
-      this.wss?.emit('connection', ws, req);
+    targetWss.handleUpgrade(req, socket, head, (ws) => {
+      targetWss.emit('connection', ws, req);
+    });
+  }
+
+  private handlePhoneScreenWsConnection(ws: WebSocket): void {
+    this.phoneScreenSockets.add(ws);
+
+    ws.on('message', (rawData) => {
+      const buf = rawDataToBuffer(rawData);
+      const frame = unpackScreenFrame(buf);
+      if (frame) {
+        this.callbacks.onPhoneScreenFrame?.(frame);
+      }
+    });
+
+    ws.on('close', () => {
+      this.phoneScreenSockets.delete(ws);
+    });
+
+    ws.on('error', () => {
+      this.phoneScreenSockets.delete(ws);
+    });
+  }
+
+  private handlePcScreenWsConnection(ws: WebSocket): void {
+    this.pcScreenSockets.add(ws);
+    this.updatePcScreenSubscribers();
+
+    ws.on('message', (rawData) => {
+      try {
+        const text = typeof rawData === 'string' ? rawData : rawDataToBuffer(rawData).toString('utf8');
+        const msg = JSON.parse(text) as Partial<PcScreenQualityMessage>;
+        if (
+          msg &&
+          msg.type === 'pc_screen_quality' &&
+          (msg.quality === 'normal' || msg.quality === 'low')
+        ) {
+          this.pcScreenStreamer?.setQuality(msg.quality);
+        }
+      } catch {
+        // 不正 JSON は無視
+      }
+    });
+
+    ws.on('close', () => {
+      this.pcScreenSockets.delete(ws);
+      this.updatePcScreenSubscribers();
+    });
+
+    ws.on('error', () => {
+      this.pcScreenSockets.delete(ws);
+      this.updatePcScreenSubscribers();
     });
   }
 
@@ -479,6 +664,24 @@ export class LinkFlowServer {
         }
         break;
       }
+      case 'phone_screen_state': {
+        if (
+          typeof msg.active === 'boolean' &&
+          typeof msg.width === 'number' &&
+          Number.isFinite(msg.width) &&
+          typeof msg.height === 'number' &&
+          Number.isFinite(msg.height)
+        ) {
+          this.callbacks.onPhoneScreenState?.({
+            type: 'phone_screen_state',
+            active: msg.active,
+            width: msg.width,
+            height: msg.height,
+            reason: typeof msg.reason === 'string' ? msg.reason : null
+          });
+        }
+        break;
+      }
     }
   }
 
@@ -530,6 +733,11 @@ export class LinkFlowServer {
 
       if (method === 'POST' && pathname === '/api/remote-input') {
         await this.handleRemoteInput(req, res);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/screen/pc/frame') {
+        await this.handleGetPcScreenFrame(req, res);
         return;
       }
 
@@ -781,5 +989,36 @@ export class LinkFlowServer {
     }
 
     sendJson(res, 200, { ok: true });
+  }
+
+  private async handleGetPcScreenFrame(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.pcScreenStreamer) {
+      sendJson(res, 503, { error: 'screen_capture_unavailable' });
+      return;
+    }
+
+    let quality: ScreenQuality = 'normal';
+    try {
+      const parsed = new URL(req.url ?? '/api/screen/pc/frame', 'https://localhost');
+      if (parsed.searchParams.get('quality') === 'low') {
+        quality = 'low';
+      }
+    } catch {
+      quality = 'normal';
+    }
+
+    const frame = await this.pcScreenStreamer.captureSingleFrame(quality);
+    if (!frame) {
+      sendJson(res, 503, { error: 'screen_capture_unavailable' });
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'image/jpeg',
+      'Content-Length': String(frame.jpegBuffer.length),
+      'X-Screen-Width': String(frame.width),
+      'X-Screen-Height': String(frame.height)
+    });
+    res.end(frame.jpegBuffer);
   }
 }

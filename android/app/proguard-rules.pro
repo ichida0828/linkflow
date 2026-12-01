@@ -8,7 +8,10 @@
 # AndroidManifest 登録コンポーネント・プロトコルモデルを R8 から保護
 -keep class app.linkflow.android.service.** { *; }
 -keep class app.linkflow.android.ui.ClipboardSyncActivity { *; }
+-keep class app.linkflow.android.ui.ScreenMirrorConsentActivity { *; }
 -keep class app.linkflow.android.data.FindPhoneStopReceiver { *; }
+-keep class app.linkflow.android.data.PcScreenViewerClient { *; }
+-keep class app.linkflow.android.data.PcScreenViewerClient$** { *; }
 -keep class app.linkflow.android.data.Protocol$** { *; }
 
 # BouncyCastle（証明書生成）
