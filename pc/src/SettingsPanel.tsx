@@ -87,29 +87,77 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
         />
       </div>
 
-      <div className="setting-row">
-        <div>
-          <div style={{ fontWeight: 600 }}>画面端ドロップゾーン</div>
-          <div className="muted">画面端に薄いハンドルを常駐させ、ドラッグ時に展開します（既定 ON・右端）</div>
+      <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>
+        <div className="row" style={{ width: '100%', justifyContent: 'space-between' }}>
+          <div>
+            <div style={{ fontWeight: 600 }}>画面端ドロップゾーン</div>
+            <div className="muted">
+              画面端に薄いハンドルを常駐させ、ドラッグ時に展開します（既定 ON・右端・上下50%・長さ180px）
+            </div>
+          </div>
+          <div className="row">
+            <select
+              className="select"
+              style={{ width: 110 }}
+              value={settings.edgeDropSide}
+              disabled={!settings.edgeDropEnabled}
+              onChange={(e) =>
+                void patch({ edgeDropSide: e.target.value === 'left' ? 'left' : 'right' })
+              }
+            >
+              <option value="right">右端</option>
+              <option value="left">左端</option>
+            </select>
+            <input
+              type="checkbox"
+              checked={settings.edgeDropEnabled}
+              onChange={(e) => void patch({ edgeDropEnabled: e.target.checked })}
+            />
+          </div>
         </div>
-        <div className="row">
-          <select
-            className="select"
-            style={{ width: 110 }}
-            value={settings.edgeDropSide}
-            disabled={!settings.edgeDropEnabled}
-            onChange={(e) =>
-              void patch({ edgeDropSide: e.target.value === 'left' ? 'left' : 'right' })
-            }
-          >
-            <option value="right">右端</option>
-            <option value="left">左端</option>
-          </select>
-          <input
-            type="checkbox"
-            checked={settings.edgeDropEnabled}
-            onChange={(e) => void patch({ edgeDropEnabled: e.target.checked })}
-          />
+        <div
+          style={{
+            width: '100%',
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 12,
+            marginTop: 8
+          }}
+        >
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
+              上下の位置（上端 0% 〜 下端 100%）: <strong>{settings.edgeDropVerticalPos}%</strong>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              disabled={!settings.edgeDropEnabled}
+              value={settings.edgeDropVerticalPos}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                void window.linkflow.updateSettings({ edgeDropVerticalPos: val }).then(onUpdated);
+              }}
+            />
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
+              バーの長さ（縦幅）: <strong>{settings.edgeDropHeight}px</strong>
+            </span>
+            <input
+              type="range"
+              min={80}
+              max={400}
+              step={10}
+              disabled={!settings.edgeDropEnabled}
+              value={settings.edgeDropHeight}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                void window.linkflow.updateSettings({ edgeDropHeight: val }).then(onUpdated);
+              }}
+            />
+          </label>
         </div>
       </div>
 

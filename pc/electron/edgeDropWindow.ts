@@ -3,9 +3,16 @@ import { BrowserWindow, screen } from 'electron';
 export type EdgeDropSide = 'right' | 'left';
 
 const COLLAPSED_WIDTH = 10;
-const COLLAPSED_HEIGHT = 180;
+const DEFAULT_COLLAPSED_HEIGHT = 180;
+const MIN_BAR_HEIGHT = 80;
+const MAX_BAR_HEIGHT = 400;
 const EXPANDED_WIDTH = 260;
 const EXPANDED_HEIGHT = 320;
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
 
 export interface EdgeDropControllerOptions {
   preloadPath: string;
@@ -13,15 +20,19 @@ export interface EdgeDropControllerOptions {
   distHtmlPath: string;
   side: EdgeDropSide;
   enabled: boolean;
+  verticalPos?: number;
+  barHeight?: number;
 }
 
 /**
- * 画面端エッジドロップゾーンウィンドウの生成・展開/格納・左右切り替えを管理するクラス。
+ * 画面端エッジドロップゾーンウィンドウの生成・展開/格納・左右/上下位置・長さ切り替えを管理するクラス。
  */
 export class EdgeDropWindowManager {
   private win: BrowserWindow | null = null;
   private side: EdgeDropSide;
   private enabled: boolean;
+  private verticalPos: number;
+  private barHeight: number;
   private expanded = false;
   private readonly preloadPath: string;
   private readonly devServerUrl?: string;
@@ -33,15 +44,23 @@ export class EdgeDropWindowManager {
     this.distHtmlPath = options.distHtmlPath;
     this.side = options.side;
     this.enabled = options.enabled;
+    this.verticalPos = clamp(options.verticalPos ?? 50, 0, 100);
+    this.barHeight = clamp(options.barHeight ?? DEFAULT_COLLAPSED_HEIGHT, MIN_BAR_HEIGHT, MAX_BAR_HEIGHT);
   }
 
   getWindow(): BrowserWindow | null {
     return this.win;
   }
 
-  syncSettings(enabled: boolean, side: EdgeDropSide): void {
+  syncSettings(enabled: boolean, side: EdgeDropSide, verticalPos?: number, barHeight?: number): void {
     this.enabled = enabled;
     this.side = side;
+    if (verticalPos !== undefined) {
+      this.verticalPos = clamp(verticalPos, 0, 100);
+    }
+    if (barHeight !== undefined) {
+      this.barHeight = clamp(barHeight, MIN_BAR_HEIGHT, MAX_BAR_HEIGHT);
+    }
 
     if (!enabled) {
       this.destroy();
@@ -128,10 +147,12 @@ export class EdgeDropWindowManager {
 
   private computeBounds(expanded: boolean): { x: number; y: number; width: number; height: number } {
     const workArea = screen.getPrimaryDisplay().workArea;
+    const collapsedHeight = clamp(this.barHeight, MIN_BAR_HEIGHT, MAX_BAR_HEIGHT);
     const width = expanded ? EXPANDED_WIDTH : COLLAPSED_WIDTH;
-    const height = expanded ? EXPANDED_HEIGHT : COLLAPSED_HEIGHT;
+    const height = expanded ? Math.max(EXPANDED_HEIGHT, collapsedHeight) : collapsedHeight;
     const x = this.side === 'right' ? workArea.x + workArea.width - width : workArea.x;
-    const y = Math.round(workArea.y + (workArea.height - height) / 2);
+    const ratio = clamp(this.verticalPos, 0, 100) / 100;
+    const y = Math.round(workArea.y + Math.max(0, workArea.height - height) * ratio);
     return { x, y, width, height };
   }
 
