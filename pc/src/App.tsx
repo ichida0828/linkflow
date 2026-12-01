@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import type { TransportType } from '../electron/protocol';
 import type { LinkFlowStateSnapshot } from '../electron/types';
+import { ClipboardNotifyPanel } from './ClipboardNotifyPanel';
 import { PairingPanel } from './PairingPanel';
 import { PhotoTray } from './PhotoTray';
 import { SettingsPanel } from './SettingsPanel';
 import { TransferPanel } from './TransferPanel';
 
-type TabKey = 'transfer' | 'photos' | 'pairing' | 'settings';
+type TabKey = 'transfer' | 'clipboard' | 'photos' | 'pairing' | 'settings';
 
 function formatTransport(t: TransportType | null): string {
   switch (t) {
@@ -90,6 +91,32 @@ export const App: React.FC = () => {
             </span>
           )}
 
+          {state.deviceStatus && (
+            <span
+              className="pill"
+              style={
+                state.deviceStatus.batteryLevel <= 20 && !state.deviceStatus.isCharging
+                  ? { borderColor: 'var(--err)', color: '#fca5a5' }
+                  : undefined
+              }
+            >
+              <span
+                className={`pill-dot ${
+                  state.deviceStatus.batteryLevel <= 20 && !state.deviceStatus.isCharging ? 'err' : 'ok'
+                }`}
+              />
+              電池 {state.deviceStatus.batteryLevel}%
+              {state.deviceStatus.isCharging ? '（充電中）' : ''}
+            </span>
+          )}
+
+          {state.settings.privacyMode && (
+            <span className="pill" style={{ borderColor: 'var(--warn)', color: '#fcd34d' }}>
+              <span className="pill-dot warn" />
+              プライバシーモード
+            </span>
+          )}
+
           {state.pairedDevice && (
             <button
               className="btn"
@@ -108,6 +135,13 @@ export const App: React.FC = () => {
           onClick={() => setActiveTab('transfer')}
         >
           送信・履歴
+        </button>
+        <button
+          className={`tab-btn ${activeTab === 'clipboard' ? 'active' : ''}`}
+          onClick={() => setActiveTab('clipboard')}
+        >
+          クリップボード・通知
+          {state.notifications.length > 0 ? ` (${state.notifications.length})` : ''}
         </button>
         <button
           className={`tab-btn ${activeTab === 'photos' ? 'active' : ''}`}
@@ -131,6 +165,7 @@ export const App: React.FC = () => {
 
       <main className="main-content">
         {activeTab === 'transfer' && <TransferPanel state={state} />}
+        {activeTab === 'clipboard' && <ClipboardNotifyPanel state={state} />}
         {activeTab === 'photos' && <PhotoTray state={state} />}
         {activeTab === 'pairing' && (
           <PairingPanel state={state} onStateChange={(next) => setState(next)} />

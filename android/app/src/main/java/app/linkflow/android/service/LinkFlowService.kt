@@ -18,6 +18,7 @@ import app.linkflow.android.data.LocalHttpServer
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.TlsHelper
+import app.linkflow.android.ui.ClipboardSyncActivity
 import app.linkflow.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +77,10 @@ class LinkFlowService : Service() {
             }
         }
 
+        app.batteryMonitor.start { status ->
+            app.pcClient.sendDeviceStatus(status.level, status.isCharging)
+        }
+
         app.pcClient.start()
 
         serviceScope.launch {
@@ -98,6 +103,7 @@ class LinkFlowService : Service() {
         localServer = null
         app.networkMonitor.stop()
         app.mediaRepository.stopObservingNewPhotos()
+        app.batteryMonitor.stop()
         app.pcClient.stop()
         serviceScope.cancel()
         super.onDestroy()
@@ -137,6 +143,36 @@ class LinkFlowService : Service() {
             onOpenUrl = { url ->
                 app.pcClient.recordIncomingHistory("URL", url, "PC から受信して開きました")
                 app.openUrlOnDevice(url)
+            },
+            onClipboardText = { text, hash, origin ->
+                if (origin != Protocol.ORIGIN_ANDROID && app.authStore.clipboardSyncEnabled) {
+                    app.pcClient.recordIncomingHistory(
+                        "クリップボード",
+                        text.take(60),
+                        "PC から受信してコピーしました",
+                    )
+                    app.clipboardHelper.applyRemoteText(text, hash)
+                } else {
+                    hash
+                }
+            },
+            onClipboardImage = { pngBytes, hash, origin ->
+                if (origin != Protocol.ORIGIN_ANDROID && app.authStore.clipboardSyncEnabled) {
+                    app.pcClient.recordIncomingHistory(
+                        "クリップボード",
+                        "画像 (${pngBytes.size / 1024} KB)",
+                        "PC から受信してコピーしました",
+                    )
+                    app.clipboardHelper.applyRemoteImage(pngBytes, hash)
+                } else {
+                    hash ?: Protocol.sha256Hex(pngBytes)
+                }
+            },
+            onNotificationReply = { key, text ->
+                app.handleNotificationReply(key, text)
+            },
+            onFindPhone = { action ->
+                app.handleFindPhoneAction(action)
             },
         )
         runCatching {
@@ -260,6 +296,15 @@ class LinkFlowService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val sendClipboardIntent = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, ClipboardSyncActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val statusTitle = when (state.status) {
             PcClient.ConnectionStatus.CONNECTED -> {
                 val target = state.pcName ?: "PC"
@@ -281,6 +326,7 @@ class LinkFlowService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
+            .addAction(R.drawable.ic_clipboard_sync, "クリップボード送信", sendClipboardIntent)
             .build()
     }
 }

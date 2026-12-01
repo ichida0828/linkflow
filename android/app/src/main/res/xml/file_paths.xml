@@ -3,6 +3,9 @@
     <cache-path
         name="apks"
         path="apks/" />
+    <cache-path
+        name="clipboard"
+        path="clipboard/" />
     <files-path
         name="files"
         path="." />

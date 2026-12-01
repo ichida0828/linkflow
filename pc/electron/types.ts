@@ -1,4 +1,4 @@
-import type { PhotoItem, TransferKind, TransportType } from './protocol';
+import type { ClipboardOrigin, PhotoItem, TransferKind, TransportType } from './protocol';
 
 /** モバイル回線（5G＋Tailscale）時の同期モード */
 export type MeteredSyncMode = 'thumbnail_only' | 'full_sync' | 'manual_only';
@@ -18,6 +18,13 @@ export interface AppSettings {
   hotkeyEnabled: boolean;
   hotkey: string;
   meteredSyncMode: MeteredSyncMode;
+  // Phase 2 設定項目
+  clipboardSyncEnabled: boolean;
+  notificationMirrorEnabled: boolean;
+  privacyMode: boolean;
+  autoCopyOtp: boolean;
+  lowBatteryNotifyEnabled: boolean;
+  allowRemotePowerControl: boolean;
 }
 
 /** 永続化するペアリング済み Android 端末情報（内部用・authToken 含む） */
@@ -87,6 +94,37 @@ export interface PhotoTrayItem extends PhotoItem {
   thumbDataUrl?: string;
 }
 
+/** Phase 2: スマホ電池・充電状態スナップショット */
+export interface DeviceStatusSnapshot {
+  batteryLevel: number;
+  isCharging: boolean;
+  updatedAt: number;
+}
+
+/** Phase 2: ミラーリング通知アイテム */
+export interface MirroredNotificationItem {
+  key: string;
+  packageName: string;
+  appName: string;
+  title: string;
+  text: string;
+  otpCode: string | null;
+  canReply: boolean;
+  postedAt: number;
+}
+
+/** Phase 2: クリップボード履歴アイテム */
+export interface ClipboardHistoryItem {
+  id: string;
+  kind: 'text' | 'image';
+  origin: ClipboardOrigin;
+  hash: string;
+  text?: string;
+  imageDataUrl?: string;
+  byteLength: number;
+  ts: number;
+}
+
 /** Renderer 側へ配信する統合状態スナップショット */
 export interface LinkFlowStateSnapshot {
   pcId: string;
@@ -96,6 +134,11 @@ export interface LinkFlowStateSnapshot {
   connection: ConnectionState;
   settings: AppSettings;
   history: TransferRecord[];
+  // Phase 2 状態
+  deviceStatus: DeviceStatusSnapshot | null;
+  notifications: MirroredNotificationItem[];
+  clipboardHistory: ClipboardHistoryItem[];
+  findPhoneActive: boolean;
 }
 
 /** Preload 経由で公開するブリッジ API 型 */
@@ -116,4 +159,10 @@ export interface LinkFlowBridgeApi {
   triggerKnock(): Promise<ConnectionState>;
   edgeDropSetExpanded(expanded: boolean): Promise<void>;
   getDropFilePaths(files: File[]): string[];
+  // Phase 2 IPC
+  sendClipboardText(text: string): Promise<ClipboardHistoryItem>;
+  replyNotification(key: string, text: string): Promise<boolean>;
+  dismissNotification(key: string): Promise<void>;
+  toggleFindPhone(action?: 'start' | 'stop'): Promise<boolean>;
+  togglePrivacyMode(): Promise<AppSettings>;
 }

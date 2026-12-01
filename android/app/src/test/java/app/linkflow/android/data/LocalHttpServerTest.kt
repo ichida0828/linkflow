@@ -27,6 +27,11 @@ class LocalHttpServerTest {
     private var openedUrl: String? = null
     private var uploadedFileName: String? = null
     private var uploadedBytes: ByteArray = ByteArray(0)
+    private var receivedClipboardText: String? = null
+    private var receivedClipboardImage: ByteArray = ByteArray(0)
+    private var repliedPair: Pair<String, String>? = null
+    private var replyOutcome = LocalHttpServer.NotificationReplyOutcome.SUCCESS
+    private var findPhoneActive = false
 
     private val fakePhotoItem = Protocol.PhotoItem(
         id = "42",
@@ -68,6 +73,22 @@ class LocalHttpServerTest {
                 Protocol.UploadResponse(ok = true, transferId = transferId, savedPath = "content://saved/1")
             },
             onOpenUrl = { url -> openedUrl = url },
+            onClipboardText = { text, hash, _ ->
+                receivedClipboardText = text
+                hash
+            },
+            onClipboardImage = { bytes, hash, _ ->
+                receivedClipboardImage = bytes
+                hash ?: Protocol.sha256Hex(bytes)
+            },
+            onNotificationReply = { key, text ->
+                repliedPair = key to text
+                replyOutcome
+            },
+            onFindPhone = { action ->
+                findPhoneActive = (action == Protocol.FIND_PHONE_START)
+                findPhoneActive
+            },
         )
         server.startServer()
         client = TlsHelper.createPinnedOkHttpClient(serverIdentity.fingerprint)
@@ -108,6 +129,16 @@ class LocalHttpServerTest {
             Request.Builder().url("${baseUrl()}/api/upload")
                 .header("Authorization", "Bearer wrong-token")
                 .post("abc".toRequestBody("application/octet-stream".toMediaType()))
+                .build(),
+            Request.Builder().url("${baseUrl()}/api/clipboard")
+                .post("""{"kind":"text","text":"abc","origin":"pc"}""".toRequestBody(jsonMedia))
+                .build(),
+            Request.Builder().url("${baseUrl()}/api/notifications/reply")
+                .header("Authorization", "Bearer wrong-token")
+                .post("""{"key":"k1","text":"hi"}""".toRequestBody(jsonMedia))
+                .build(),
+            Request.Builder().url("${baseUrl()}/api/find-phone")
+                .post("""{"action":"start"}""".toRequestBody(jsonMedia))
                 .build(),
         )
 
@@ -228,6 +259,105 @@ class LocalHttpServerTest {
             .build()
         client.newCall(missingReq).execute().use { resp ->
             assertEquals(404, resp.code)
+        }
+    }
+
+    @Test
+    fun phase2ClipboardNotificationReplyAndFindPhone_workWithValidToken() {
+        val jsonMedia = "application/json".toMediaType()
+        val pngMedia = "image/png".toMediaType()
+
+        // POST /api/clipboard (テキスト)
+        val textContent = "PC から同期したテキスト"
+        val expectedTextHash = Protocol.sha256Hex(textContent)
+        val clipTextReq = Request.Builder()
+            .url("${baseUrl()}/api/clipboard")
+            .header("Authorization", "Bearer $expectedToken")
+            .post(
+                JSONObject()
+                    .put("kind", "text")
+                    .put("text", textContent)
+                    .put("hash", expectedTextHash)
+                    .put("origin", "pc")
+                    .toString()
+                    .toRequestBody(jsonMedia),
+            )
+            .build()
+        client.newCall(clipTextReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals(expectedTextHash, json.getString("hash"))
+            assertEquals(textContent, receivedClipboardText)
+        }
+
+        // POST /api/clipboard (PNG 画像)
+        val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val expectedPngHash = Protocol.sha256Hex(fakePng)
+        val clipImgReq = Request.Builder()
+            .url("${baseUrl()}/api/clipboard")
+            .header("Authorization", "Bearer $expectedToken")
+            .header("X-Clipboard-Origin", "pc")
+            .post(fakePng.toRequestBody(pngMedia))
+            .build()
+        client.newCall(clipImgReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals(expectedPngHash, json.getString("hash"))
+            assertArrayEquals(fakePng, receivedClipboardImage)
+        }
+
+        // POST /api/notifications/reply (200 / 404)
+        replyOutcome = LocalHttpServer.NotificationReplyOutcome.SUCCESS
+        val replyReq = Request.Builder()
+            .url("${baseUrl()}/api/notifications/reply")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"key":"notif-key-1","text":"了解！"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(replyReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(JSONObject(resp.body!!.string()).getBoolean("ok"))
+            assertEquals("notif-key-1" to "了解！", repliedPair)
+        }
+
+        replyOutcome = LocalHttpServer.NotificationReplyOutcome.NOT_FOUND
+        client.newCall(replyReq).execute().use { resp ->
+            assertEquals(404, resp.code)
+        }
+
+        // POST /api/find-phone (start / stop / invalid)
+        val findStartReq = Request.Builder()
+            .url("${baseUrl()}/api/find-phone")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"start"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(findStartReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertTrue(json.getBoolean("active"))
+        }
+
+        val findStopReq = Request.Builder()
+            .url("${baseUrl()}/api/find-phone")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"stop"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(findStopReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals(false, json.getBoolean("active"))
+        }
+
+        val findBadReq = Request.Builder()
+            .url("${baseUrl()}/api/find-phone")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"action":"invalid"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(findBadReq).execute().use { resp ->
+            assertEquals(400, resp.code)
         }
     }
 }

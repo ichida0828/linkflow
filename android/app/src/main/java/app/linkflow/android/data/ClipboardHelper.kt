@@ -1,0 +1,286 @@
+package app.linkflow.android.data
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.StandardCharsets
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * クリップボード双方向同期の無限ループ防止ガード。
+ * 相手側から適用した内容と一致するローカル変化を 3 秒間無視する。
+ */
+class ClipboardLoopGuard(
+    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+    private val timeProvider: () -> Long = { System.currentTimeMillis() },
+) {
+    companion object {
+        const val DEFAULT_COOLDOWN_MS = 3_000L
+    }
+
+    @Volatile
+    private var lastAppliedHash: String? = null
+
+    @Volatile
+    private var lastAppliedAtMs: Long = 0L
+
+    @Volatile
+    private var lastSentHash: String? = null
+
+    @Synchronized
+    fun recordAppliedFromRemote(hash: String) {
+        val normalized = hash.trim().lowercase()
+        if (normalized.isEmpty()) return
+        lastAppliedHash = normalized
+        lastAppliedAtMs = timeProvider()
+        // 受信した内容をそのまま自動再送しないよう lastSentHash にも保持
+        lastSentHash = normalized
+    }
+
+    @Synchronized
+    fun shouldIgnoreLocalChange(hash: String): Boolean {
+        val normalized = hash.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        val applied = lastAppliedHash ?: return false
+        if (applied != normalized) return false
+        val elapsed = timeProvider() - lastAppliedAtMs
+        return elapsed in 0 until cooldownMs
+    }
+
+    @Synchronized
+    fun shouldSuppressAutoSend(hash: String): Boolean {
+        val normalized = hash.trim().lowercase()
+        if (normalized.isEmpty()) return true
+        if (shouldIgnoreLocalChange(normalized)) return true
+        return lastSentHash == normalized
+    }
+
+    @Synchronized
+    fun recordSent(hash: String) {
+        val normalized = hash.trim().lowercase()
+        if (normalized.isNotEmpty()) {
+            lastSentHash = normalized
+        }
+    }
+}
+
+/**
+ * Android クリップボードの読み取り・書き込み・PC との同期を担うヘルパー。
+ */
+class ClipboardHelper(
+    private val context: Context,
+    val loopGuard: ClipboardLoopGuard = ClipboardLoopGuard(),
+) {
+    sealed interface ClipboardContent {
+        val hash: String
+
+        data class Text(
+            val text: String,
+            override val hash: String,
+        ) : ClipboardContent
+
+        data class ImagePng(
+            val pngBytes: ByteArray,
+            override val hash: String,
+        ) : ClipboardContent
+    }
+
+    sealed interface SyncResult {
+        data class SentText(val hash: String) : SyncResult
+        data class SentImage(val hash: String) : SyncResult
+        data object Empty : SyncResult
+        data object IgnoredByLoopGuard : SyncResult
+        data class Failed(val reason: String) : SyncResult
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun clipboardManager(): ClipboardManager =
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+    /**
+     * 現在の Android クリップボードからテキストまたは画像（PNG 変換）を読み取る。
+     */
+    fun readCurrentClipboard(): ClipboardContent? {
+        val cm = clipboardManager()
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount <= 0) return null
+        val item = clip.getItemAt(0)
+
+        val uri = item.uri
+        if (uri != null && isImageClip(clip, uri)) {
+            val pngBytes = decodeUriToPngBytes(uri)
+            if (pngBytes != null && pngBytes.isNotEmpty()) {
+                return ClipboardContent.ImagePng(
+                    pngBytes = pngBytes,
+                    hash = Protocol.sha256Hex(pngBytes),
+                )
+            }
+        }
+
+        val text = item.text?.toString()
+            ?: runCatching { item.coerceToText(context)?.toString() }.getOrNull()
+        val nonEmpty = text?.takeIf { it.isNotEmpty() } ?: return null
+        val utf8Bytes = nonEmpty.toByteArray(StandardCharsets.UTF_8)
+        if (utf8Bytes.size > Protocol.MAX_CLIPBOARD_TEXT_BYTES) {
+            return null
+        }
+        return ClipboardContent.Text(
+            text = nonEmpty,
+            hash = Protocol.sha256Hex(utf8Bytes),
+        )
+    }
+
+    /**
+     * クリップボードを読み取り、必要に応じて PC へ送信する。
+     * @param force true の場合は重複送信・クールダウン抑止を無視して即時送信する（手動送信ボタン/タイル用）
+     */
+    suspend fun syncCurrentClipboardToPc(
+        pcClient: PcClient,
+        force: Boolean = false,
+    ): SyncResult {
+        val content = withContext(Dispatchers.Main) {
+            readCurrentClipboard()
+        } ?: return SyncResult.Empty
+
+        if (!force && loopGuard.shouldSuppressAutoSend(content.hash)) {
+            return SyncResult.IgnoredByLoopGuard
+        }
+
+        return when (content) {
+            is ClipboardContent.Text -> {
+                val res = pcClient.sendClipboardText(content.text, content.hash)
+                if (res.isSuccess) {
+                    loopGuard.recordSent(content.hash)
+                    SyncResult.SentText(content.hash)
+                } else {
+                    SyncResult.Failed(res.exceptionOrNull()?.message ?: "テキスト送信に失敗しました")
+                }
+            }
+            is ClipboardContent.ImagePng -> {
+                val res = pcClient.sendClipboardImage(content.pngBytes, content.hash)
+                if (res.isSuccess) {
+                    loopGuard.recordSent(content.hash)
+                    SyncResult.SentImage(content.hash)
+                } else {
+                    SyncResult.Failed(res.exceptionOrNull()?.message ?: "画像送信に失敗しました")
+                }
+            }
+        }
+    }
+
+    /**
+     * PC から受信したテキストを Android クリップボードへ書き込む。
+     */
+    fun applyRemoteText(text: String, hash: String? = null): String {
+        val utf8 = text.toByteArray(StandardCharsets.UTF_8)
+        require(utf8.size <= Protocol.MAX_CLIPBOARD_TEXT_BYTES) { "クリップボードテキストが上限を超えています" }
+        val effectiveHash = hash?.trim()?.lowercase()?.takeIf { Protocol.isValidFingerprint(it) }
+            ?: Protocol.sha256Hex(utf8)
+
+        loopGuard.recordAppliedFromRemote(effectiveHash)
+        runOnMainThread {
+            clipboardManager().setPrimaryClip(ClipData.newPlainText("LinkFlow", text))
+        }
+        return effectiveHash
+    }
+
+    /**
+     * PC から受信した PNG 画像を cacheDir/clipboard/ に保存し、FileProvider URI としてクリップボードへ書き込む。
+     */
+    fun applyRemoteImage(pngBytes: ByteArray, hash: String? = null): String {
+        require(pngBytes.isNotEmpty()) { "画像データが空です" }
+        require(pngBytes.size <= Protocol.MAX_CLIPBOARD_IMAGE_BYTES) { "画像サイズが上限 (8MB) を超えています" }
+
+        val effectiveHash = hash?.trim()?.lowercase()?.takeIf { Protocol.isValidFingerprint(it) }
+            ?: Protocol.sha256Hex(pngBytes)
+
+        val dir = File(context.cacheDir, "clipboard").apply { mkdirs() }
+        // 古いキャッシュを削除し最新 5 件のみ残す
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
+
+        val outFile = File(dir, "clip_${System.currentTimeMillis()}.png")
+        outFile.outputStream().use { it.write(pngBytes) }
+
+        val contentUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            outFile,
+        )
+
+        loopGuard.recordAppliedFromRemote(effectiveHash)
+        runOnMainThread {
+            clipboardManager().setPrimaryClip(
+                ClipData.newUri(context.contentResolver, "LinkFlow Image", contentUri),
+            )
+        }
+        return effectiveHash
+    }
+
+    private fun isImageClip(clip: ClipData, uri: Uri): Boolean {
+        val resolvedMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        if (resolvedMime?.startsWith("image/", ignoreCase = true) == true) return true
+        val desc = clip.description
+        for (i in 0 until desc.mimeTypeCount) {
+            if (desc.getMimeType(i).startsWith("image/", ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun decodeUriToPngBytes(uri: Uri): ByteArray? = runCatching {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val maxEdge = max(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        while (maxEdge > 0 && maxEdge / (sampleSize * 2) >= 2048) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        var bitmap = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, decodeOpts)
+        } ?: return null
+
+        try {
+            var bytes = compressPng(bitmap)
+            // 8MB 上限を超える場合は段階的に縮小して再エンコード
+            while (bytes.size > Protocol.MAX_CLIPBOARD_IMAGE_BYTES && max(bitmap.width, bitmap.height) > 256) {
+                val nextW = (bitmap.width * 0.75f).roundToInt().coerceAtLeast(1)
+                val nextH = (bitmap.height * 0.75f).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(bitmap, nextW, nextH, true)
+                if (scaled !== bitmap) bitmap.recycle()
+                bitmap = scaled
+                bytes = compressPng(bitmap)
+            }
+            bytes.takeIf { it.size <= Protocol.MAX_CLIPBOARD_IMAGE_BYTES }
+        } finally {
+            bitmap.recycle()
+        }
+    }.getOrNull()
+
+    private fun compressPng(bitmap: Bitmap): ByteArray =
+        ByteArrayOutputStream().use { baos ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+            baos.toByteArray()
+        }
+
+    private fun runOnMainThread(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+}

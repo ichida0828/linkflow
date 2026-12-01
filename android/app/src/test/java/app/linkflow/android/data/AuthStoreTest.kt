@@ -90,4 +90,28 @@ class AuthStoreTest {
         assertTrue(authStore.shouldSuppressAutoPhotoPush(true))
         assertFalse(authStore.shouldSuppressAutoPhotoPush(false))
     }
+
+    @Test
+    fun phase2Settings_defaultsPersistAndFilterPackagesCorrectly() {
+        assertTrue(authStore.clipboardSyncEnabled)
+        assertTrue(authStore.notificationMirrorEnabled)
+        assertEquals(AuthStore.FILTER_MODE_ALL, authStore.notificationFilterMode)
+        assertTrue(authStore.allowedNotificationPackages.isEmpty())
+        assertTrue(authStore.isNotificationPackageAllowed("jp.naver.line.android"))
+
+        authStore.clipboardSyncEnabled = false
+        authStore.notificationMirrorEnabled = false
+        authStore.notificationFilterMode = AuthStore.FILTER_MODE_ALLOWLIST
+        authStore.allowedNotificationPackages = setOf("jp.naver.line.android", "com.Slack")
+
+        assertFalse(authStore.clipboardSyncEnabled)
+        assertFalse(authStore.notificationMirrorEnabled)
+        assertEquals(AuthStore.FILTER_MODE_ALLOWLIST, authStore.notificationFilterMode)
+        assertEquals(setOf("jp.naver.line.android", "com.Slack"), authStore.allowedNotificationPackages)
+        assertTrue(authStore.isNotificationPackageAllowed("jp.naver.line.android"))
+        assertFalse(authStore.isNotificationPackageAllowed("com.example.other"))
+
+        authStore.notificationFilterMode = "invalid_mode"
+        assertEquals(AuthStore.FILTER_MODE_ALL, authStore.notificationFilterMode)
+    }
 }

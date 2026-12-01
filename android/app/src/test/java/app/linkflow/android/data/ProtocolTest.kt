@@ -123,4 +123,98 @@ class ProtocolTest {
         assertFalse(NetworkMonitor.isTailscaleIp("100.128.0.1"))
         assertFalse(NetworkMonitor.isTailscaleIp("192.168.1.10"))
     }
+
+    @Test
+    fun phase2WsBuildersAndParsers_matchProtocolSpec() {
+        val clipText = "こんにちは LinkFlow"
+        val clipHash = Protocol.sha256Hex(clipText)
+        val clipJson = JSONObject(Protocol.buildClipboardSyncJson(clipText, clipHash, Protocol.ORIGIN_ANDROID, 1733000000000L))
+        assertEquals("clipboard_sync", clipJson.getString("type"))
+        assertEquals("text", clipJson.getString("kind"))
+        assertEquals(clipText, clipJson.getString("text"))
+        assertEquals(clipHash, clipJson.getString("hash"))
+        assertEquals("android", clipJson.getString("origin"))
+
+        val clipInbound = Protocol.parseWsInboundEvent(
+            """{"type":"clipboard_sync","kind":"text","text":"from pc","hash":"$clipHash","origin":"pc","ts":1733000000001}""",
+        )
+        assertTrue(clipInbound is Protocol.WsInboundEvent.ClipboardSync)
+        clipInbound as Protocol.WsInboundEvent.ClipboardSync
+        assertEquals("from pc", clipInbound.text)
+        assertEquals("pc", clipInbound.origin)
+
+        val posted = JSONObject(
+            Protocol.buildNotificationPostedJson(
+                key = "0|jp.naver.line.android|1|null|100",
+                packageName = "jp.naver.line.android",
+                appName = "LINE",
+                title = "田中",
+                text = "認証コード 123456",
+                otpCode = "123456",
+                canReply = true,
+                postedAt = 1733000000000L,
+            ),
+        )
+        assertEquals("notification_posted", posted.getString("type"))
+        assertEquals("123456", posted.getString("otpCode"))
+        assertTrue(posted.getBoolean("canReply"))
+
+        val postedNoOtp = JSONObject(
+            Protocol.buildNotificationPostedJson(
+                key = "k2",
+                packageName = "com.example",
+                appName = "App",
+                title = "t",
+                text = "hello",
+                otpCode = null,
+                canReply = false,
+                postedAt = 1L,
+            ),
+        )
+        assertTrue(postedNoOtp.isNull("otpCode"))
+
+        val removed = JSONObject(Protocol.buildNotificationRemovedJson("k2"))
+        assertEquals("notification_removed", removed.getString("type"))
+        assertEquals("k2", removed.getString("key"))
+
+        val replyInbound = Protocol.parseWsInboundEvent("""{"type":"notification_reply","key":"k1","text":"了解！"}""")
+        assertTrue(replyInbound is Protocol.WsInboundEvent.NotificationReply)
+        assertEquals("了解！", (replyInbound as Protocol.WsInboundEvent.NotificationReply).text)
+
+        val move = JSONObject(Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseMove(12, -8)))
+        assertEquals("remote_input", move.getString("type"))
+        assertEquals("mouse_move", move.getString("action"))
+        assertEquals(12, move.getInt("dx"))
+        assertEquals(-8, move.getInt("dy"))
+
+        val click = JSONObject(Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseClick("right", true)))
+        assertEquals("mouse_click", click.getString("action"))
+        assertEquals("right", click.getString("button"))
+        assertTrue(click.getBoolean("doubleClick"))
+
+        val textCmd = JSONObject(Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.TextInput("日本語テスト")))
+        assertEquals("text_input", textCmd.getString("action"))
+        assertEquals("日本語テスト", textCmd.getString("text"))
+
+        val keyCmd = JSONObject(Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.KeyPress("alt_tab")))
+        assertEquals("key_press", keyCmd.getString("action"))
+        assertEquals("alt_tab", keyCmd.getString("key"))
+
+        val mediaCmd = JSONObject(Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.Media("vol_up")))
+        assertEquals("media", mediaCmd.getString("action"))
+        assertEquals("vol_up", mediaCmd.getString("command"))
+
+        val powerCmd = JSONObject(Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.Power("lock")))
+        assertEquals("power", powerCmd.getString("action"))
+        assertEquals("lock", powerCmd.getString("command"))
+
+        val deviceStatus = JSONObject(Protocol.buildDeviceStatusJson(batteryLevel = 78, isCharging = true, ts = 1733000000000L))
+        assertEquals("device_status", deviceStatus.getString("type"))
+        assertEquals(78, deviceStatus.getInt("batteryLevel"))
+        assertTrue(deviceStatus.getBoolean("isCharging"))
+
+        val findPhoneInbound = Protocol.parseWsInboundEvent("""{"type":"find_phone","action":"start"}""")
+        assertTrue(findPhoneInbound is Protocol.WsInboundEvent.FindPhone)
+        assertEquals("start", (findPhoneInbound as Protocol.WsInboundEvent.FindPhone).action)
+    }
 }

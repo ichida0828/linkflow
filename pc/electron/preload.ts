@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { PhotoItem } from './protocol';
 import type {
   AppSettings,
+  ClipboardHistoryItem,
   ConnectionState,
   LinkFlowBridgeApi,
   LinkFlowStateSnapshot,
@@ -74,6 +75,21 @@ const api: LinkFlowBridgeApi = {
 
   edgeDropSetExpanded: (expanded: boolean) =>
     ipcRenderer.invoke('linkflow:edge-drop-set-expanded', expanded) as Promise<void>,
+
+  sendClipboardText: (text: string) =>
+    ipcRenderer.invoke('linkflow:send-clipboard-text', text) as Promise<ClipboardHistoryItem>,
+
+  replyNotification: (key: string, text: string) =>
+    ipcRenderer.invoke('linkflow:reply-notification', key, text) as Promise<boolean>,
+
+  dismissNotification: (key: string) =>
+    ipcRenderer.invoke('linkflow:dismiss-notification', key) as Promise<void>,
+
+  toggleFindPhone: (action?: 'start' | 'stop') =>
+    ipcRenderer.invoke('linkflow:toggle-find-phone', action) as Promise<boolean>,
+
+  togglePrivacyMode: () =>
+    ipcRenderer.invoke('linkflow:toggle-privacy-mode') as Promise<AppSettings>,
 
   getDropFilePaths: (files: File[]) =>
     files

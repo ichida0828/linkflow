@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -42,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.data.Protocol
 import kotlinx.coroutines.launch
@@ -81,6 +83,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) return
+        if (!app.authStore.isPaired() || !app.authStore.clipboardSyncEnabled) return
+        window.decorView.post {
+            lifecycleScope.launch {
+                app.clipboardHelper.syncCurrentClipboardToPc(app.pcClient, force = false)
+            }
+        }
     }
 
     private fun handleShareIntent(intent: Intent?) {
@@ -302,12 +315,18 @@ private fun LinkFlowMainScreen(
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.SwapVert, contentDescription = null) },
-                    label = { Text("接続・URL") },
+                    icon = { Icon(Icons.Default.TouchApp, contentDescription = null) },
+                    label = { Text("リモコン") },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.SwapVert, contentDescription = null) },
+                    label = { Text("接続・URL") },
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     label = { Text("設定") },
                 )
@@ -329,7 +348,14 @@ private fun LinkFlowMainScreen(
                     onRequestMediaPermission = { mediaPermLauncher.launch(mediaPermission) },
                     onOpenPairing = { showPairingScreen = true },
                 )
-                1 -> SendReceiveScreen(
+                1 -> RemoteControlScreen(
+                    isPaired = isPaired,
+                    connectionState = connectionState,
+                    clipboardHelper = app.clipboardHelper,
+                    pcClient = app.pcClient,
+                    onOpenPairing = { showPairingScreen = true },
+                )
+                2 -> SendReceiveScreen(
                     isPaired = isPaired,
                     connectionState = connectionState,
                     networkSnapshot = networkSnapshot,

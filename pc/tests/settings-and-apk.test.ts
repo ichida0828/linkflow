@@ -35,6 +35,12 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(defaults.meteredSyncMode).toBe('thumbnail_only');
     expect(defaults.openAtLogin).toBe(true);
     expect(defaults.adbSilentInstall).toBe(false);
+    expect(defaults.clipboardSyncEnabled).toBe(true);
+    expect(defaults.notificationMirrorEnabled).toBe(true);
+    expect(defaults.privacyMode).toBe(false);
+    expect(defaults.autoCopyOtp).toBe(true);
+    expect(defaults.lowBatteryNotifyEnabled).toBe(true);
+    expect(defaults.allowRemotePowerControl).toBe(true);
 
     manager1.updateSettings({
       autoCopyReceivedImages: false,
@@ -47,7 +53,13 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
       meteredSyncMode: 'manual_only',
       openAtLogin: false,
       adbSilentInstall: true,
-      manualTailscaleIp: '100.64.0.55'
+      manualTailscaleIp: '100.64.0.55',
+      clipboardSyncEnabled: false,
+      notificationMirrorEnabled: false,
+      privacyMode: true,
+      autoCopyOtp: false,
+      lowBatteryNotifyEnabled: false,
+      allowRemotePowerControl: false
     });
 
     const manager2 = new SecurityManager({
@@ -74,6 +86,12 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(reloaded.openAtLogin).toBe(false);
     expect(reloaded.adbSilentInstall).toBe(true);
     expect(reloaded.manualTailscaleIp).toBe('100.64.0.55');
+    expect(reloaded.clipboardSyncEnabled).toBe(false);
+    expect(reloaded.notificationMirrorEnabled).toBe(false);
+    expect(reloaded.privacyMode).toBe(true);
+    expect(reloaded.autoCopyOtp).toBe(false);
+    expect(reloaded.lowBatteryNotifyEnabled).toBe(false);
+    expect(reloaded.allowRemotePowerControl).toBe(false);
   });
 
   it('adb devices 出力からオンライン端末のみを抽出する', () => {
