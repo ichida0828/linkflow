@@ -1,0 +1,207 @@
+package app.linkflow.android.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import org.json.JSONArray
+import java.util.UUID
+
+/**
+ * ペアリング済み PC 情報・端末識別子・各種設定を SharedPreferences で永続化するストア。
+ */
+class AuthStore(private val prefs: SharedPreferences) {
+
+    constructor(context: Context) : this(
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+    )
+
+    enum class MeteredSyncMode(
+        val wireValue: String,
+        val label: String,
+        val description: String,
+    ) {
+        THUMBNAIL_ONLY(
+            wireValue = "thumbnail_only",
+            label = "サムネイルのみ自動同期",
+            description = "PC でクリック/ドラッグ時に原本を取得します（既定）",
+        ),
+        FULL_SYNC(
+            wireValue = "full_sync",
+            label = "通常通り自動同期",
+            description = "モバイル回線でも Wi-Fi と同様に自動同期します",
+        ),
+        MANUAL_ONLY(
+            wireValue = "manual_only",
+            label = "自動同期オフ（手動送信のみ）",
+            description = "写真追加の自動通知を止め、手動スワイプ送信・URL 送信のみ許可します",
+        );
+
+        companion object {
+            fun fromWire(value: String?): MeteredSyncMode =
+                entries.firstOrNull { it.wireValue == value } ?: THUMBNAIL_ONLY
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "linkflow_auth_prefs"
+        private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_DEVICE_NAME = "device_name"
+        private const val KEY_PC_ID = "pc_id"
+        private const val KEY_PC_NAME = "pc_name"
+        private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_PC_CERT_FINGERPRINT = "pc_cert_fingerprint"
+        private const val KEY_LAST_HOSTS = "last_hosts"
+        private const val KEY_PC_TAILSCALE_IP = "pc_tailscale_ip"
+        private const val KEY_MANUAL_PC_IP = "manual_pc_ip"
+        private const val KEY_PC_PORT = "pc_port"
+        private const val KEY_METERED_SYNC_MODE = "metered_sync_mode"
+        private const val KEY_DATA_SAVER_ON_METERED = "data_saver_on_metered"
+        private const val KEY_SERVICE_ENABLED = "service_enabled"
+        private const val MAX_SAVED_HOSTS = 10
+    }
+
+    @Synchronized
+    fun getOrCreateDeviceId(): String {
+        val existing = prefs.getString(KEY_DEVICE_ID, null)?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+        return created
+    }
+
+    fun getDeviceName(): String {
+        val saved = prefs.getString(KEY_DEVICE_NAME, null)?.takeIf { it.isNotBlank() }
+        if (saved != null) return saved
+        val model = Build.MODEL?.takeIf { it.isNotBlank() }
+        return model ?: "Android 端末"
+    }
+
+    fun setDeviceName(name: String) {
+        val trimmed = name.trim()
+        prefs.edit().putString(KEY_DEVICE_NAME, trimmed).apply()
+    }
+
+    var pcId: String?
+        get() = prefs.getString(KEY_PC_ID, null)?.takeIf { it.isNotBlank() }
+        private set(value) = prefs.edit().putString(KEY_PC_ID, value).apply()
+
+    var pcName: String?
+        get() = prefs.getString(KEY_PC_NAME, null)?.takeIf { it.isNotBlank() }
+        private set(value) = prefs.edit().putString(KEY_PC_NAME, value).apply()
+
+    var authToken: String?
+        get() = prefs.getString(KEY_AUTH_TOKEN, null)?.takeIf { it.isNotBlank() }
+        private set(value) = prefs.edit().putString(KEY_AUTH_TOKEN, value).apply()
+
+    var pcCertFingerprint: String?
+        get() = prefs.getString(KEY_PC_CERT_FINGERPRINT, null)?.takeIf { it.isNotBlank() }
+        private set(value) = prefs.edit().putString(KEY_PC_CERT_FINGERPRINT, value).apply()
+
+    var pcTailscaleIp: String?
+        get() = prefs.getString(KEY_PC_TAILSCALE_IP, null)?.takeIf { it.isNotBlank() }
+        set(value) = prefs.edit().putString(KEY_PC_TAILSCALE_IP, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+
+    var manualPcIp: String?
+        get() = prefs.getString(KEY_MANUAL_PC_IP, null)?.takeIf { it.isNotBlank() }
+        set(value) = prefs.edit().putString(KEY_MANUAL_PC_IP, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+
+    var pcPort: Int
+        get() = prefs.getInt(KEY_PC_PORT, Protocol.PC_PORT).takeIf { it in 1..65535 } ?: Protocol.PC_PORT
+        set(value) {
+            val valid = value.takeIf { it in 1..65535 } ?: Protocol.PC_PORT
+            prefs.edit().putInt(KEY_PC_PORT, valid).apply()
+        }
+
+    var meteredSyncMode: MeteredSyncMode
+        get() {
+            val saved = prefs.getString(KEY_METERED_SYNC_MODE, null)
+            if (saved != null) return MeteredSyncMode.fromWire(saved)
+            if (prefs.contains(KEY_DATA_SAVER_ON_METERED)) {
+                return if (prefs.getBoolean(KEY_DATA_SAVER_ON_METERED, true)) {
+                    MeteredSyncMode.THUMBNAIL_ONLY
+                } else {
+                    MeteredSyncMode.FULL_SYNC
+                }
+            }
+            return MeteredSyncMode.THUMBNAIL_ONLY
+        }
+        set(value) {
+            prefs.edit().putString(KEY_METERED_SYNC_MODE, value.wireValue).apply()
+        }
+
+    fun effectiveMeteredForPc(networkIsMetered: Boolean): Boolean =
+        networkIsMetered && meteredSyncMode != MeteredSyncMode.FULL_SYNC
+
+    fun shouldSuppressAutoPhotoPush(networkIsMetered: Boolean): Boolean =
+        networkIsMetered && meteredSyncMode == MeteredSyncMode.MANUAL_ONLY
+
+    var serviceEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SERVICE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_SERVICE_ENABLED, value).apply()
+
+    fun getLastHosts(): List<String> {
+        val raw = prefs.getString(KEY_LAST_HOSTS, null) ?: return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val h = arr.optString(i).trim()
+                if (h.isNotEmpty() && h !in this) add(h)
+            }
+        }
+    }
+
+    @Synchronized
+    fun setLastHosts(hosts: List<String>) {
+        val distinct = hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_SAVED_HOSTS)
+        val arr = JSONArray().apply { distinct.forEach { put(it) } }
+        prefs.edit().putString(KEY_LAST_HOSTS, arr.toString()).apply()
+    }
+
+    @Synchronized
+    fun addOrPromoteHost(host: String) {
+        val trimmed = host.trim()
+        if (trimmed.isEmpty()) return
+        val updated = listOf(trimmed) + getLastHosts().filterNot { it == trimmed }
+        setLastHosts(updated)
+    }
+
+    fun isPaired(): Boolean =
+        pcId != null && authToken != null && pcCertFingerprint != null
+
+    @Synchronized
+    fun savePairing(
+        pcId: String,
+        pcName: String,
+        authToken: String,
+        pcCertFingerprint: String,
+        hosts: List<String>,
+        pcPort: Int = Protocol.PC_PORT,
+        pcTailscaleIp: String? = null,
+    ) {
+        val distinctHosts = hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_SAVED_HOSTS)
+        val arr = JSONArray().apply { distinctHosts.forEach { put(it) } }
+        prefs.edit()
+            .putString(KEY_PC_ID, pcId.trim())
+            .putString(KEY_PC_NAME, pcName.trim())
+            .putString(KEY_AUTH_TOKEN, authToken.trim())
+            .putString(KEY_PC_CERT_FINGERPRINT, Protocol.normalizeFingerprint(pcCertFingerprint))
+            .putString(KEY_LAST_HOSTS, arr.toString())
+            .putInt(KEY_PC_PORT, pcPort.takeIf { it in 1..65535 } ?: Protocol.PC_PORT)
+            .putString(KEY_PC_TAILSCALE_IP, pcTailscaleIp?.trim()?.takeIf { it.isNotEmpty() })
+            .apply()
+    }
+
+    @Synchronized
+    fun clearPairing() {
+        prefs.edit()
+            .remove(KEY_PC_ID)
+            .remove(KEY_PC_NAME)
+            .remove(KEY_AUTH_TOKEN)
+            .remove(KEY_PC_CERT_FINGERPRINT)
+            .remove(KEY_LAST_HOSTS)
+            .remove(KEY_PC_TAILSCALE_IP)
+            .remove(KEY_MANUAL_PC_IP)
+            .remove(KEY_PC_PORT)
+            .apply()
+    }
+}

@@ -1,0 +1,93 @@
+package app.linkflow.android.data
+
+import android.content.Context
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AuthStoreTest {
+
+    private lateinit var authStore: AuthStore
+
+    @Before
+    fun setUp() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("test_auth_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        authStore = AuthStore(prefs)
+    }
+
+    @Test
+    fun deviceId_isGeneratedOnceAndPersisted() {
+        val first = authStore.getOrCreateDeviceId()
+        val second = authStore.getOrCreateDeviceId()
+        assertTrue(first.isNotBlank())
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun saveAndClearPairing_persistsAndRemovesPcInfo() {
+        assertFalse(authStore.isPaired())
+
+        authStore.savePairing(
+            pcId = "pc-001",
+            pcName = "MY-WIN-PC",
+            authToken = "token-secret-123",
+            pcCertFingerprint = "AB".repeat(32),
+            hosts = listOf("192.168.1.50", "100.64.0.8"),
+            pcPort = 51820,
+            pcTailscaleIp = "100.64.0.8",
+        )
+
+        assertTrue(authStore.isPaired())
+        assertEquals("pc-001", authStore.pcId)
+        assertEquals("MY-WIN-PC", authStore.pcName)
+        assertEquals("token-secret-123", authStore.authToken)
+        assertEquals("ab".repeat(32), authStore.pcCertFingerprint)
+        assertEquals(listOf("192.168.1.50", "100.64.0.8"), authStore.getLastHosts())
+        assertEquals("100.64.0.8", authStore.pcTailscaleIp)
+
+        authStore.addOrPromoteHost("100.64.0.8")
+        assertEquals(listOf("100.64.0.8", "192.168.1.50"), authStore.getLastHosts())
+
+        authStore.clearPairing()
+        assertFalse(authStore.isPaired())
+        assertNull(authStore.pcId)
+        assertNull(authStore.authToken)
+        assertTrue(authStore.getLastHosts().isEmpty())
+    }
+
+    @Test
+    fun settings_saveAndRestoreCorrectly() {
+        assertEquals(AuthStore.MeteredSyncMode.THUMBNAIL_ONLY, authStore.meteredSyncMode)
+        assertTrue(authStore.effectiveMeteredForPc(true))
+        assertFalse(authStore.shouldSuppressAutoPhotoPush(true))
+
+        authStore.setDeviceName("Xperia 1 VI")
+        authStore.manualPcIp = "192.168.10.5"
+        authStore.meteredSyncMode = AuthStore.MeteredSyncMode.FULL_SYNC
+        authStore.serviceEnabled = false
+
+        assertEquals("Xperia 1 VI", authStore.getDeviceName())
+        assertEquals("192.168.10.5", authStore.manualPcIp)
+        assertEquals(AuthStore.MeteredSyncMode.FULL_SYNC, authStore.meteredSyncMode)
+        assertFalse(authStore.effectiveMeteredForPc(true))
+        assertFalse(authStore.shouldSuppressAutoPhotoPush(true))
+        assertFalse(authStore.serviceEnabled)
+
+        authStore.meteredSyncMode = AuthStore.MeteredSyncMode.MANUAL_ONLY
+        assertEquals(AuthStore.MeteredSyncMode.MANUAL_ONLY, authStore.meteredSyncMode)
+        assertTrue(authStore.effectiveMeteredForPc(true))
+        assertTrue(authStore.shouldSuppressAutoPhotoPush(true))
+        assertFalse(authStore.shouldSuppressAutoPhotoPush(false))
+    }
+}

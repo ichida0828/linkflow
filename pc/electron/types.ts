@@ -1,0 +1,117 @@
+import type { PhotoItem, TransferKind, TransportType } from './protocol';
+
+/** モバイル回線（5G＋Tailscale）時の同期モード */
+export type MeteredSyncMode = 'thumbnail_only' | 'full_sync' | 'manual_only';
+
+/** PC アプリの設定 */
+export interface AppSettings {
+  photosDir: string;
+  downloadsDir: string;
+  autoCopyReceivedImages: boolean;
+  openAtLogin: boolean;
+  edgeDropEnabled: boolean;
+  edgeDropSide: 'right' | 'left';
+  manualTailscaleIp: string;
+  adbSilentInstall: boolean;
+  hotkeyEnabled: boolean;
+  hotkey: string;
+  meteredSyncMode: MeteredSyncMode;
+}
+
+/** 永続化するペアリング済み Android 端末情報（内部用・authToken 含む） */
+export interface PairedDeviceInfo {
+  deviceId: string;
+  deviceName: string;
+  androidPort: number;
+  androidCertFingerprint: string;
+  tailscaleIp: string | null;
+  lastLanIp: string | null;
+  authToken: string;
+  pairedAt: number;
+}
+
+/** UI（Renderer）へ安全に公開するペアリング済み端末情報（秘密情報を除外） */
+export interface PublicPairedDevice {
+  deviceId: string;
+  deviceName: string;
+  androidPort: number;
+  androidCertFingerprint: string;
+  tailscaleIp: string | null;
+  lastLanIp: string | null;
+  pairedAt: number;
+}
+
+/** 接続状態スナップショット */
+export interface ConnectionState {
+  wsConnected: boolean;
+  transport: TransportType | null;
+  isMetered: boolean;
+  androidReachable: boolean;
+  activeHost: string | null;
+  lastKnockAt: number | null;
+  lastSeenAt: number | null;
+  pcHosts: string[];
+  pcTailscaleIp: string | null;
+  tetheringGatewayIp: string | null;
+}
+
+/** 送受信履歴レコード */
+export interface TransferRecord {
+  id: string;
+  direction: 'send' | 'receive';
+  kind: TransferKind | 'url';
+  name: string;
+  size?: number;
+  savedPath?: string;
+  url?: string;
+  status: 'success' | 'error';
+  detail?: string;
+  timestamp: number;
+}
+
+/** QR ペアリング表示用情報 */
+export interface PairingDisplayInfo {
+  uri: string;
+  qrDataUrl: string;
+  expiresAt: number;
+  pcId: string;
+  pcName: string;
+  certFingerprint: string;
+  hosts: string[];
+}
+
+/** 写真トレイ表示項目 */
+export interface PhotoTrayItem extends PhotoItem {
+  thumbDataUrl?: string;
+}
+
+/** Renderer 側へ配信する統合状態スナップショット */
+export interface LinkFlowStateSnapshot {
+  pcId: string;
+  pcName: string;
+  certFingerprint: string;
+  pairedDevice: PublicPairedDevice | null;
+  connection: ConnectionState;
+  settings: AppSettings;
+  history: TransferRecord[];
+}
+
+/** Preload 経由で公開するブリッジ API 型 */
+export interface LinkFlowBridgeApi {
+  getState(): Promise<LinkFlowStateSnapshot>;
+  onStateUpdated(cb: (snapshot: LinkFlowStateSnapshot) => void): () => void;
+  onPhotoAdded(cb: (item: PhotoItem) => void): () => void;
+  generatePairing(): Promise<PairingDisplayInfo>;
+  unpairDevice(): Promise<LinkFlowStateSnapshot>;
+  updateSettings(partial: Partial<AppSettings>): Promise<AppSettings>;
+  pickFolder(kind: 'photos' | 'downloads'): Promise<string | null>;
+  sendFiles(filePaths: string[]): Promise<TransferRecord[]>;
+  sendUrl(url: string): Promise<TransferRecord>;
+  fetchRecentPhotos(limit?: number): Promise<{ isMetered: boolean; items: PhotoTrayItem[] }>;
+  fetchPhotoFullAndCopy(photo: PhotoItem): Promise<{ savedPath: string; copied: boolean }>;
+  startPhotoDrag(photo: PhotoItem): Promise<void>;
+  openSavedPath(targetPath: string): Promise<void>;
+  triggerKnock(): Promise<ConnectionState>;
+  edgeDropSetExpanded(expanded: boolean): Promise<void>;
+  getDropFilePaths(files: File[]): string[];
+}

@@ -1,0 +1,160 @@
+package app.linkflow.android.data
+
+import android.content.Context
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PcClientTest {
+
+    private lateinit var mockServer: MockWebServer
+    private lateinit var pcIdentity: TlsHelper.DeviceTlsIdentity
+    private lateinit var androidIdentity: TlsHelper.DeviceTlsIdentity
+    private lateinit var authStore: AuthStore
+    private lateinit var pcClient: PcClient
+
+    @Before
+    fun setUp() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("pc_client_test_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        pcIdentity = TlsHelper.generateSelfSignedIdentity()
+        androidIdentity = TlsHelper.generateSelfSignedIdentity()
+
+        mockServer = MockWebServer()
+        mockServer.useHttps(TlsHelper.createIdentitySslSocketFactory(pcIdentity), false)
+        mockServer.start()
+
+        authStore = AuthStore(prefs)
+        val networkMonitor = NetworkMonitor(context)
+        pcClient = PcClient(
+            authStore = authStore,
+            networkMonitor = networkMonitor,
+            tlsIdentityProvider = { androidIdentity },
+            portOverride = mockServer.port,
+        )
+    }
+
+    @After
+    fun tearDown() {
+        pcClient.stop()
+        mockServer.shutdown()
+    }
+
+    @Test
+    fun pair_sendsPinnedHttpsRequestAndPersistsAuth() = runBlocking {
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"authToken":"tok-64hex","pcId":"pc-uuid","pcName":"WORK-PC","pcTailscaleIp":"100.64.0.2"}""",
+                ),
+        )
+
+        val payload = Protocol.PairingPayload(
+            version = 1,
+            pcId = "pc-uuid",
+            pcName = "WORK-PC",
+            hosts = listOf("127.0.0.1"),
+            port = mockServer.port,
+            pairToken = "pair-token-abc",
+            certFingerprint = pcIdentity.fingerprint,
+        )
+
+        val result = pcClient.pair(payload)
+        assertTrue(result.isSuccess)
+        assertTrue(authStore.isPaired())
+        assertEquals("tok-64hex", authStore.authToken)
+        assertEquals("WORK-PC", authStore.pcName)
+        assertEquals("100.64.0.2", authStore.pcTailscaleIp)
+
+        val recorded = mockServer.takeRequest()
+        assertEquals("POST", recorded.method)
+        assertEquals("/api/pair", recorded.path)
+        val reqJson = JSONObject(recorded.body.readUtf8())
+        assertEquals("pair-token-abc", reqJson.getString("pairToken"))
+        assertEquals(androidIdentity.fingerprint, reqJson.getString("androidCertFingerprint"))
+        assertEquals(51821, reqJson.getInt("androidPort"))
+    }
+
+    @Test
+    fun sendUrlToPc_sendsBearerTokenAndJson() = runBlocking {
+        authStore.savePairing(
+            pcId = "pc-uuid",
+            pcName = "WORK-PC",
+            authToken = "bearer-secret",
+            pcCertFingerprint = pcIdentity.fingerprint,
+            hosts = listOf("127.0.0.1"),
+            pcPort = mockServer.port,
+        )
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"url":"https://example.com/news"}"""),
+        )
+
+        val res = pcClient.sendUrlToPc("https://example.com/news")
+        assertTrue(res.isSuccess)
+        assertEquals("https://example.com/news", res.getOrThrow().url)
+
+        val recorded = mockServer.takeRequest()
+        assertEquals("/api/open-url", recorded.path)
+        assertEquals("Bearer bearer-secret", recorded.getHeader("Authorization"))
+        val body = JSONObject(recorded.body.readUtf8())
+        assertEquals("https://example.com/news", body.getString("url"))
+    }
+
+    @Test
+    fun uploadToPc_sendsRequiredHeadersAndBinaryBody() = runBlocking {
+        authStore.savePairing(
+            pcId = "pc-uuid",
+            pcName = "WORK-PC",
+            authToken = "bearer-secret",
+            pcCertFingerprint = pcIdentity.fingerprint,
+            hosts = listOf("127.0.0.1"),
+            pcPort = mockServer.port,
+        )
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"transferId":"tx-1","savedPath":"C:\\Users\\test\\photo.jpg"}"""),
+        )
+
+        val content = "binary-image-bytes".toByteArray(StandardCharsets.UTF_8)
+        val res = pcClient.uploadToPc(
+            transferId = "tx-1",
+            fileName = "夏休み 写真.jpg",
+            mimeType = "image/jpeg",
+            kind = Protocol.TransferKind.PHOTO,
+            size = content.size.toLong(),
+            streamProvider = { ByteArrayInputStream(content) },
+        )
+
+        assertTrue(res.isSuccess)
+        assertEquals("tx-1", res.getOrThrow().transferId)
+
+        val recorded = mockServer.takeRequest()
+        assertEquals("/api/upload", recorded.path)
+        assertEquals("Bearer bearer-secret", recorded.getHeader("Authorization"))
+        assertEquals("tx-1", recorded.getHeader("X-Transfer-Id"))
+        assertEquals("photo", recorded.getHeader("X-Transfer-Kind"))
+        assertEquals("image/jpeg", recorded.getHeader("X-Mime-Type"))
+        assertEquals(content.size.toString(), recorded.getHeader("X-File-Size"))
+        assertEquals("binary-image-bytes", recorded.body.readUtf8())
+    }
+}

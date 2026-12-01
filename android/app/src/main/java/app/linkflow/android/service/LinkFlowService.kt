@@ -1,0 +1,286 @@
+package app.linkflow.android.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import app.linkflow.android.LinkFlowApp
+import app.linkflow.android.R
+import app.linkflow.android.data.LocalHttpServer
+import app.linkflow.android.data.PcClient
+import app.linkflow.android.data.Protocol
+import app.linkflow.android.data.TlsHelper
+import app.linkflow.android.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * LinkFlow のバックグラウンド常駐 Foreground Service（dataSync）。
+ * - HTTPS サーバー（:51821）の維持
+ * - mDNS (_linkflow._tcp) による PC 発見
+ * - WebSocket 接続維持（LAN / テザリング / Tailscale）
+ * - MediaStore の新規撮影・スクショ検知
+ */
+class LinkFlowService : Service() {
+
+    companion object {
+        const val SERVICE_CHANNEL_ID = "linkflow_service"
+        private const val NOTIFICATION_ID = 1001
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var app: LinkFlowApp
+    private var localServer: LocalHttpServer? = null
+    private var nsdManager: NsdManager? = null
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
+    private val isResolving = AtomicBoolean(false)
+
+    override fun onCreate() {
+        super.onCreate()
+        app = application as LinkFlowApp
+
+        ensureNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildStatusNotification(app.pcClient.connectionState.value))
+
+        startLocalHttpServer()
+        startNsdDiscovery()
+
+        app.networkMonitor.start {
+            app.pcClient.notifyNetworkStatus()
+            if (app.pcClient.connectionState.value.status != PcClient.ConnectionStatus.CONNECTED) {
+                app.pcClient.reconnectNow()
+            }
+        }
+
+        app.mediaRepository.startObservingNewPhotos(serviceScope) { photo ->
+            val isMetered = app.networkMonitor.refresh().isMetered
+            if (!app.authStore.shouldSuppressAutoPhotoPush(isMetered)) {
+                app.pcClient.notifyPhotoAdded(photo)
+            }
+        }
+
+        app.pcClient.start()
+
+        serviceScope.launch {
+            app.pcClient.connectionState.collect { state ->
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(NOTIFICATION_ID, buildStatusNotification(state))
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        stopNsdDiscovery()
+        runCatching { localServer?.stop() }
+        localServer = null
+        app.networkMonitor.stop()
+        app.mediaRepository.stopObservingNewPhotos()
+        app.pcClient.stop()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun startLocalHttpServer() {
+        val server = LocalHttpServer(
+            port = Protocol.ANDROID_PORT,
+            sslServerSocketFactory = TlsHelper.createServerSslSocketFactory(app.tlsIdentity),
+            authTokenProvider = { app.authStore.authToken },
+            deviceIdProvider = { app.authStore.getOrCreateDeviceId() },
+            deviceNameProvider = { app.authStore.getDeviceName() },
+            tailscaleIpProvider = { app.networkMonitor.refresh().tailscaleIp },
+            isMeteredProvider = {
+                app.authStore.effectiveMeteredForPc(app.networkMonitor.refresh().isMetered)
+            },
+            photoProvider = app.mediaRepository,
+            onKnock = { hosts, port, remoteIp ->
+                app.pcClient.onKnockReceived(hosts, port, remoteIp)
+            },
+            onUpload = { transferId, fileName, mimeType, kind, _, stream ->
+                val response = app.fileReceiver.receiveTransfer(
+                    transferId = transferId,
+                    rawFileName = fileName,
+                    mimeType = mimeType,
+                    kind = kind,
+                    inputStream = stream,
+                )
+                app.pcClient.recordIncomingHistory(
+                    kindLabel = kind.displayLabel,
+                    title = fileName,
+                    detail = "PC から受信しました",
+                    success = true,
+                )
+                response
+            },
+            onOpenUrl = { url ->
+                app.pcClient.recordIncomingHistory("URL", url, "PC から受信して開きました")
+                app.openUrlOnDevice(url)
+            },
+        )
+        runCatching {
+            server.startServer()
+            localServer = server
+        }
+    }
+
+    private fun startNsdDiscovery() {
+        runCatching {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wifiManager?.createMulticastLock("linkflow_mdns")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+
+        val manager = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        nsdManager = manager
+
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) = Unit
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                val type = serviceInfo.serviceType.orEmpty()
+                if (!type.contains("_linkflow._tcp")) return
+                resolveQueue.offer(serviceInfo)
+                drainResolveQueue()
+            }
+
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+
+            override fun onDiscoveryStopped(serviceType: String) = Unit
+
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                runCatching { manager.stopServiceDiscovery(this) }
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                runCatching { manager.stopServiceDiscovery(this) }
+            }
+        }
+        discoveryListener = listener
+        runCatching {
+            manager.discoverServices(Protocol.MDNS_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drainResolveQueue() {
+        if (!isResolving.compareAndSet(false, true)) return
+        val next = resolveQueue.poll()
+        if (next == null) {
+            isResolving.set(false)
+            return
+        }
+        val manager = nsdManager ?: run {
+            isResolving.set(false)
+            return
+        }
+
+        runCatching {
+            manager.resolveService(
+                next,
+                object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        isResolving.set(false)
+                        drainResolveQueue()
+                    }
+
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        val hostAddress = serviceInfo.host?.hostAddress
+                        val port = serviceInfo.port.takeIf { it > 0 } ?: Protocol.PC_PORT
+                        val pcIdBytes = serviceInfo.attributes?.get("pcId")
+                        val pcId = pcIdBytes?.let { String(it, StandardCharsets.UTF_8) }
+                        if (!hostAddress.isNullOrBlank()) {
+                            app.pcClient.onMdnsHostFound(hostAddress, port, pcId)
+                        }
+                        isResolving.set(false)
+                        drainResolveQueue()
+                    }
+                },
+            )
+        }.onFailure {
+            isResolving.set(false)
+        }
+    }
+
+    private fun stopNsdDiscovery() {
+        discoveryListener?.let { listener ->
+            runCatching { nsdManager?.stopServiceDiscovery(listener) }
+        }
+        discoveryListener = null
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        }
+        multicastLock = null
+    }
+
+    private fun ensureNotificationChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.getNotificationChannel(SERVICE_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                SERVICE_CHANNEL_ID,
+                getString(R.string.notification_channel_service_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = getString(R.string.notification_channel_service_desc)
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildStatusNotification(state: PcClient.ConnectionState): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val statusTitle = when (state.status) {
+            PcClient.ConnectionStatus.CONNECTED -> {
+                val target = state.pcName ?: "PC"
+                "接続中: ${state.transport.displayLabel}（$target）"
+            }
+            PcClient.ConnectionStatus.CONNECTING -> "PC へ接続中..."
+            PcClient.ConnectionStatus.DISCONNECTED -> {
+                if (app.authStore.isPaired()) "未接続・PC を探索中" else "未ペアリング（待機中）"
+            }
+        }
+
+        val detail = state.connectedHost?.let { "接続先: $it / HTTPS :${Protocol.ANDROID_PORT}" }
+            ?: "HTTPS :${Protocol.ANDROID_PORT} で待機中"
+
+        return NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(statusTitle)
+            .setContentText(detail)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openAppIntent)
+            .build()
+    }
+}
