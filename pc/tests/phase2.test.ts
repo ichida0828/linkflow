@@ -19,12 +19,16 @@ import {
   isValidRemoteInput,
   type RemoteInputCommand
 } from '../electron/protocol';
+import { PassThrough } from 'node:stream';
 import {
   buildPowerShellWorkerScript,
+  encodeWorkerCommand,
   InvalidRemoteInputError,
+  PowerShellRemoteInputRunner,
   RemoteControlManager,
   RemotePowerControlDisabledError,
-  type RemoteInputRunner
+  type RemoteInputRunner,
+  type RemoteWorkerProcessLike
 } from '../electron/remoteControl';
 import {
   computeCertFingerprintFromDer,
@@ -162,6 +166,8 @@ describe('Phase 2: プロトコル・クリップボード同期・通知・リ�
     // 有効なコマンド（WS 形式・REST 形式）
     expect(isValidRemoteInput({ type: 'remote_input', action: 'mouse_move', dx: 12, dy: -8 })).toBe(true);
     expect(isValidRemoteInput({ action: 'mouse_click', button: 'left', doubleClick: false })).toBe(true);
+    expect(isValidRemoteInput({ action: 'mouse_button', button: 'left', down: true })).toBe(true);
+    expect(isValidRemoteInput({ action: 'mouse_button', button: 'right', down: false })).toBe(true);
     expect(isValidRemoteInput({ action: 'mouse_scroll', dx: 0, dy: -120 })).toBe(true);
     expect(isValidRemoteInput({ action: 'text_input', text: '日本語入力テスト🌸' })).toBe(true);
     expect(isValidRemoteInput({ action: 'key_press', key: 'win_d' })).toBe(true);
@@ -173,6 +179,8 @@ describe('Phase 2: プロトコル・クリップボード同期・通知・リ�
     expect(isValidRemoteInput({ type: 'other', action: 'mouse_move', dx: 1, dy: 1 })).toBe(false);
     expect(isValidRemoteInput({ action: 'mouse_move', dx: Number.NaN, dy: 0 })).toBe(false);
     expect(isValidRemoteInput({ action: 'mouse_click', button: 'invalid' })).toBe(false);
+    expect(isValidRemoteInput({ action: 'mouse_button', button: 'left', down: 'true' })).toBe(false);
+    expect(isValidRemoteInput({ action: 'mouse_button', button: 'invalid', down: true })).toBe(false);
     expect(isValidRemoteInput({ action: 'key_press', key: 'format_c' })).toBe(false);
     expect(isValidRemoteInput({ action: 'media', command: 'eject' })).toBe(false);
     expect(isValidRemoteInput({ action: 'power', command: 'shutdown' })).toBe(false);
@@ -431,6 +439,104 @@ describe('Phase 2: プロトコル・クリップボード同期・通知・リ�
     expect(psScript).toContain('LockWorkStation');
     expect(psScript).toContain('SetSuspendState');
     expect(psScript).toContain('KEYEVENTF_UNICODE');
+
+    expect(encodeWorkerCommand(1, { action: 'mouse_move', dx: 10, dy: -5 })).toBe('1\tmouse_move\t10\t-5');
+    expect(encodeWorkerCommand(2, { action: 'mouse_button', button: 'left', down: true })).toBe(
+      '2\tmouse_button\tleft\t1'
+    );
+    const expectedB64 = Buffer.from('こんにちは', 'utf8').toString('base64');
+    expect(encodeWorkerCommand(3, { action: 'text_input', text: 'こんにちは' })).toBe(
+      `3\ttext_input\t${expectedB64}`
+    );
+  });
+
+  it('PowerShellRemoteInputRunner: READY待ち・mouse_moveコアレッシング・seq照合・shutdown が動作する', async () => {
+    const receivedLines: string[] = [];
+    const runner = new PowerShellRemoteInputRunner({
+      platform: 'win32',
+      startupTimeoutMs: 2000,
+      commandTimeoutMs: 2000,
+      spawnRunner: () => {
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const exitListeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+        let buffer = '';
+
+        const proc: RemoteWorkerProcessLike = {
+          killed: false,
+          stdout,
+          stderr,
+          stdin: {
+            writable: true,
+            write(chunk: string) {
+              buffer += chunk;
+              let idx = buffer.indexOf('\n');
+              while (idx >= 0) {
+                const line = buffer.slice(0, idx).trim();
+                buffer = buffer.slice(idx + 1);
+                if (line) {
+                  receivedLines.push(line);
+                  const seq = line.split('\t')[0];
+                  const action = line.split('\t')[1];
+                  setTimeout(() => {
+                    stdout.write(`OK\t${seq}\n`);
+                    if (action === '__exit__') {
+                      proc.killed = true;
+                      stdout.end();
+                      for (const fn of exitListeners) fn(0, null);
+                    }
+                  }, 10);
+                }
+                idx = buffer.indexOf('\n');
+              }
+              return true;
+            },
+            end() {
+              // ignore
+            }
+          },
+          kill() {
+            proc.killed = true;
+            for (const fn of exitListeners) fn(0, null);
+            return true;
+          },
+          on(event, listener) {
+            if (event === 'exit') {
+              exitListeners.push(listener as (code: number | null, signal: NodeJS.Signals | null) => void);
+            }
+            return proc;
+          },
+          once(event, listener) {
+            if (event === 'exit') {
+              exitListeners.push(listener as (code: number | null, signal: NodeJS.Signals | null) => void);
+            }
+            return proc;
+          }
+        };
+
+        setTimeout(() => {
+          stdout.write('READY\n');
+        }, 15);
+
+        return proc;
+      }
+    });
+
+    await runner.warmup();
+
+    // 1つ目を即送出し、処理待ちの間に2・3・4番目を積んでコアレッシングされるか確認
+    const p1 = runner.execute({ action: 'key_press', key: 'enter' });
+    const p2 = runner.execute({ action: 'mouse_move', dx: 5, dy: 10 });
+    const p3 = runner.execute({ action: 'mouse_move', dx: -2, dy: 4 });
+    const p4 = runner.execute({ action: 'mouse_button', button: 'left', down: true });
+
+    await Promise.all([p1, p2, p3, p4]);
+    await runner.shutdown();
+
+    expect(receivedLines[0]).toBe('1\tkey_press\tenter');
+    expect(receivedLines[1]).toBe('2\tmouse_move\t3\t14');
+    expect(receivedLines[2]).toBe('3\tmouse_button\tleft\t1');
+    expect(receivedLines[3]).toBe('4\t__exit__');
   });
 
   it('server & client: POST /api/clipboard, POST /api/remote-input, WS Phase 2 双方向疎通', async () => {

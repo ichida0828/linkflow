@@ -90,6 +90,13 @@ class PcClient(
     private val _history = MutableStateFlow<List<TransferHistoryItem>>(emptyList())
     val history: StateFlow<List<TransferHistoryItem>> = _history.asStateFlow()
 
+    private val _lastRemoteInputError = MutableStateFlow<Pair<Long, String>?>(null)
+    val lastRemoteInputError: StateFlow<Pair<Long, String>?> = _lastRemoteInputError.asStateFlow()
+
+    private val asyncFallbackLock = Any()
+    private var asyncFallbackInFlight = false
+    private var pendingAsyncCommand: Protocol.RemoteInputCommand? = null
+
     private val mdnsHosts = LinkedHashSet<String>()
     private val knockHosts = LinkedHashSet<String>()
     private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
@@ -488,14 +495,52 @@ class PcClient(
 
     /**
      * 高頻度リモコン入力（マウス移動・スクロール等）を UI をブロックせず非同期送信する。
+     * WS 未接続時の REST フォールバックは同時 1 リクエストに制限し、待機中の移動・スクロールを合算する。
      */
     fun sendRemoteInputAsync(command: Protocol.RemoteInputCommand) {
         val ws = activeWebSocket
         if (ws != null && ws.send(Protocol.buildRemoteInputJson(command))) {
             return
         }
+        val shouldStartWorker: Boolean
+        synchronized(asyncFallbackLock) {
+            val prev = pendingAsyncCommand
+            pendingAsyncCommand = when {
+                prev is Protocol.RemoteInputCommand.MouseMove &&
+                    command is Protocol.RemoteInputCommand.MouseMove ->
+                    Protocol.RemoteInputCommand.MouseMove(
+                        dx = prev.dx + command.dx,
+                        dy = prev.dy + command.dy,
+                    )
+                prev is Protocol.RemoteInputCommand.MouseScroll &&
+                    command is Protocol.RemoteInputCommand.MouseScroll ->
+                    Protocol.RemoteInputCommand.MouseScroll(
+                        dx = prev.dx + command.dx,
+                        dy = prev.dy + command.dy,
+                    )
+                else -> command
+            }
+            if (asyncFallbackInFlight) {
+                shouldStartWorker = false
+            } else {
+                asyncFallbackInFlight = true
+                shouldStartWorker = true
+            }
+        }
+        if (!shouldStartWorker) return
+
         scope.launch {
-            sendRemoteInput(command)
+            while (true) {
+                val next = synchronized(asyncFallbackLock) {
+                    val item = pendingAsyncCommand
+                    pendingAsyncCommand = null
+                    if (item == null) {
+                        asyncFallbackInFlight = false
+                    }
+                    item
+                } ?: break
+                sendRemoteInput(next)
+            }
         }
     }
 
@@ -850,6 +895,9 @@ class PcClient(
                         }
                         is Protocol.WsInboundEvent.CameraScanRequestEvent -> {
                             onCameraScanRequestFromPc(event.request)
+                        }
+                        is Protocol.WsInboundEvent.RemoteInputError -> {
+                            _lastRemoteInputError.value = System.currentTimeMillis() to event.message
                         }
                         is Protocol.WsInboundEvent.Pong,
                         is Protocol.WsInboundEvent.Unknown,

@@ -388,5 +388,30 @@ class ProtocolTest {
             """{"type":"camera_scan_request","requestId":"","mode":"photo"}""",
         )
         assertTrue(badScanEv is Protocol.WsInboundEvent.Unknown)
+
+        // RemoteInputCommand.MouseButton & WsInboundEvent.RemoteInputError
+        val mouseBtnDown = JSONObject(
+            Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseButton(button = "left", down = true)),
+        )
+        assertEquals("remote_input", mouseBtnDown.getString("type"))
+        assertEquals("mouse_button", mouseBtnDown.getString("action"))
+        assertEquals("left", mouseBtnDown.getString("button"))
+        assertTrue(mouseBtnDown.getBoolean("down"))
+
+        val mouseBtnUp = JSONObject(
+            Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseButton(button = "right", down = false)),
+        )
+        assertEquals("right", mouseBtnUp.getString("button"))
+        assertFalse(mouseBtnUp.getBoolean("down"))
+
+        val remoteErr = Protocol.parseWsInboundEvent(
+            """{"type":"remote_input_error","message":"worker failed"}""",
+        )
+        assertTrue(remoteErr is Protocol.WsInboundEvent.RemoteInputError)
+        assertEquals("worker failed", (remoteErr as Protocol.WsInboundEvent.RemoteInputError).message)
+
+        val remoteErrBlank = Protocol.parseWsInboundEvent("""{"type":"remote_input_error"}""")
+        assertTrue(remoteErrBlank is Protocol.WsInboundEvent.RemoteInputError)
+        assertTrue((remoteErrBlank as Protocol.WsInboundEvent.RemoteInputError).message.isNotEmpty())
     }
 }

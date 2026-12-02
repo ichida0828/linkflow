@@ -470,8 +470,9 @@ export class LinkFlowServer {
   }
 
   private broadcastPcScreenFrame(packedFrame: Buffer): void {
+    const MAX_BUFFERED_BYTES = 512 * 1024;
     for (const ws of this.pcScreenSockets) {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_BUFFERED_BYTES) {
         ws.send(packedFrame, { binary: true });
       }
     }
@@ -703,8 +704,14 @@ export class LinkFlowServer {
           if (msg.action === 'power' && !this.security.getSettings().allowRemotePowerControl) {
             break;
           }
-          void Promise.resolve(this.callbacks.onRemoteInput?.(msg)).catch(() => {
-            // WS 経由の単発エラーは無視
+          void Promise.resolve(this.callbacks.onRemoteInput?.(msg)).catch((err: unknown) => {
+            console.error('[LinkFlow] remote_input error:', err);
+            if (ws.readyState === WebSocket.OPEN) {
+              const rawMsg = err instanceof Error ? err.message : 'リモコン入力の実行に失敗しました';
+              const message = rawMsg.slice(0, 200);
+              const errorPayload: WsMessage = { type: 'remote_input_error', message };
+              ws.send(JSON.stringify(errorPayload));
+            }
           });
         }
         break;

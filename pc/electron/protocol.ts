@@ -232,6 +232,7 @@ export type RemotePowerCommand = 'lock' | 'sleep';
 export type RemoteInputCommand =
   | { type?: 'remote_input'; action: 'mouse_move'; dx: number; dy: number }
   | { type?: 'remote_input'; action: 'mouse_click'; button: RemoteMouseButton; doubleClick?: boolean }
+  | { type?: 'remote_input'; action: 'mouse_button'; button: RemoteMouseButton; down: boolean }
   | { type?: 'remote_input'; action: 'mouse_scroll'; dx: number; dy: number }
   | { type?: 'remote_input'; action: 'text_input'; text: string }
   | { type?: 'remote_input'; action: 'key_press'; key: RemoteKeyName }
@@ -256,6 +257,11 @@ export type RemoteInputCommand =
     };
 
 export type RemoteInputWsMessage = RemoteInputCommand & { type: 'remote_input' };
+
+export interface RemoteInputErrorMessage {
+  type: 'remote_input_error';
+  message: string;
+}
 
 /** Phase 3: 双方向リモート画面操作 */
 export type ScreenQuality = 'normal' | 'low';
@@ -417,6 +423,7 @@ export type WsMessage =
   | NotificationRemovedMessage
   | NotificationReplyMessage
   | RemoteInputWsMessage
+  | RemoteInputErrorMessage
   | DeviceStatusMessage
   | FindPhoneMessage
   | PhoneScreenControlMessage
@@ -556,6 +563,12 @@ export function isValidRemoteInput(payload: unknown): payload is RemoteInputComm
         typeof obj.button === 'string' &&
         VALID_MOUSE_BUTTONS.has(obj.button) &&
         (obj.doubleClick === undefined || typeof obj.doubleClick === 'boolean')
+      );
+    case 'mouse_button':
+      return (
+        typeof obj.button === 'string' &&
+        VALID_MOUSE_BUTTONS.has(obj.button) &&
+        typeof obj.down === 'boolean'
       );
     case 'mouse_abs_move':
       return isNormalizedRatio(obj.xRatio) && isNormalizedRatio(obj.yRatio);
