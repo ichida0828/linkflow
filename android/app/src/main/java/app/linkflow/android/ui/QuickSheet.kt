@@ -128,7 +128,7 @@ internal fun rememberRouteUi(
     )
 }
 
-private val PeekHeight = 56.dp
+private val PeekHeight = 38.dp
 private val GlowLineHeight = 3.dp
 
 /**
@@ -240,12 +240,12 @@ internal fun QuickSheet(
                     }
                     .padding(horizontal = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
             ) {
                 Box(
                     modifier = Modifier
-                        .width(36.dp)
-                        .height(4.dp)
+                        .width(32.dp)
+                        .height(3.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(extra.line),
                 )
@@ -274,12 +274,14 @@ internal fun QuickSheet(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        text = if (expanded) "下へ引くと閉じる" else "上へ引くと操作",
-                        fontSize = 13.sp,
-                        color = extra.mute,
-                        maxLines = 1,
-                    )
+                    if (expanded) {
+                        Text(
+                            text = "下へ引くと閉じる",
+                            fontSize = 13.sp,
+                            color = extra.mute,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 

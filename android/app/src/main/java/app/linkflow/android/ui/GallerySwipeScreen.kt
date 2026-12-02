@@ -149,6 +149,8 @@ fun GallerySwipeScreen(
     val modalSwipeThresholdPx = with(density) { 115.dp.toPx() }
     val bandHeightDp = 64.dp
     val fallbackZoneHeightPx = with(density) { 150.dp.toPx() }
+    // 1mm ≒ 6.3dp（160dpi 基準）
+    val zoneLiftPx = with(density) { 6.dp.toPx() }
     val zoneGapPx = with(density) { 6.dp.toPx() }
 
     var photos by remember { mutableStateOf<List<LocalPhoto>>(emptyList()) }
@@ -543,8 +545,9 @@ fun GallerySwipeScreen(
                                         val title = titleBounds
                                         val recent = recentBounds
                                         if (title != null && recent != null) {
-                                            zoneTopPx = (title.top - rootTop).coerceAtLeast(0f)
-                                            zoneBottomPx = recent.bottom - rootTop + zoneGapPx
+                                            // 実機確認で約 1mm 上げてほしいとのことなので、ゾーン全体を zoneLiftPx だけ上へずらす
+                                            zoneTopPx = (title.top - rootTop - zoneLiftPx).coerceAtLeast(0f)
+                                            zoneBottomPx = recent.bottom - rootTop + zoneGapPx - zoneLiftPx
                                         } else {
                                             // 見出しがスクロールで画面外のとき: 画面上端から一定の高さ
                                             zoneTopPx = 0f
