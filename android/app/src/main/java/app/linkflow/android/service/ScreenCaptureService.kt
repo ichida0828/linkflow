@@ -269,15 +269,6 @@ class ScreenCaptureService : Service() {
         projection.registerCallback(projectionCallback, handler)
 
         _isCapturing.value = true
-        val setupOk = runCatching {
-            reconfigureVirtualDisplay(notifyActive = false)
-        }.getOrDefault(false)
-
-        if (!setupOk) {
-            stopAndNotify("virtual_display_failed")
-            return
-        }
-
         connectStreamWebSocket()
     }
 
@@ -387,13 +378,15 @@ class ScreenCaptureService : Service() {
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     streamWebSocket = webSocket
-                    app.pcClient.sendPhoneScreenState(
-                        active = true,
-                        width = currentWidth,
-                        height = currentHeight,
-                        reason = null,
-                    )
                     openedDeferred.complete(true)
+                    captureHandler?.post {
+                        if (!stopping.get()) {
+                            val ok = runCatching { reconfigureVirtualDisplay(notifyActive = true) }.getOrDefault(false)
+                            if (!ok) {
+                                stopAndNotify("virtual_display_failed")
+                            }
+                        }
+                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

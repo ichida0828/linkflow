@@ -123,6 +123,8 @@ fun RemoteControlScreen(
     var feedbackMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var pendingPowerAction by remember { mutableStateOf<PendingPowerAction?>(null) }
 
+    var isPointerBusy by remember { mutableStateOf(false) }
+
     val currentSensitivity by rememberUpdatedState(sensitivity)
 
     fun sendCommand(command: Protocol.RemoteInputCommand, feedbackOnError: Boolean = true) {
@@ -142,7 +144,7 @@ fun RemoteControlScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
-            .verticalScroll(scrollState),
+            .verticalScroll(scrollState, enabled = !isPointerBusy),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -235,6 +237,7 @@ fun RemoteControlScreen(
                     }
                 },
                 onSendCommand = { cmd -> sendCommand(cmd) },
+                onPointerInteractionChanged = { busy -> isPointerBusy = busy },
                 onOpenPairing = onOpenPairing,
             )
             return@Column
@@ -295,93 +298,98 @@ fun RemoteControlScreen(
                         .pointerInput(isPaired) {
                             awaitEachGesture {
                                 val firstDown = awaitFirstDown(requireUnconsumed = false)
-                                val downTime = System.currentTimeMillis()
-                                var maxPointers = 1
-                                var totalDistance = 0f
-                                var accumMoveX = 0f
-                                var accumMoveY = 0f
-                                var accumScrollX = 0f
-                                var accumScrollY = 0f
-                                var prevPositions = mapOf(firstDown.id to firstDown.position)
-                                var prevCentroid = firstDown.position
+                                isPointerBusy = true
+                                try {
+                                    val downTime = System.currentTimeMillis()
+                                    var maxPointers = 1
+                                    var totalDistance = 0f
+                                    var accumMoveX = 0f
+                                    var accumMoveY = 0f
+                                    var accumScrollX = 0f
+                                    var accumScrollY = 0f
+                                    var prevPositions = mapOf(firstDown.id to firstDown.position)
+                                    var prevCentroid = firstDown.position
 
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val pressed = event.changes.filter { it.pressed }
-                                    if (pressed.isEmpty()) break
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.isEmpty()) break
 
-                                    if (pressed.size > maxPointers) {
-                                        maxPointers = pressed.size
-                                    }
-
-                                    if (pressed.size == 1 && maxPointers == 1) {
-                                        val p = pressed[0]
-                                        val prev = prevPositions[p.id] ?: p.position
-                                        val delta = p.position - prev
-                                        totalDistance += delta.getDistance()
-                                        p.consume()
-
-                                        if (isPaired) {
-                                            accumMoveX += delta.x * currentSensitivity
-                                            accumMoveY += delta.y * currentSensitivity
-                                            val dx = accumMoveX.roundToInt()
-                                            val dy = accumMoveY.roundToInt()
-                                            if (dx != 0 || dy != 0) {
-                                                accumMoveX -= dx
-                                                accumMoveY -= dy
-                                                pcClient.sendRemoteInputAsync(
-                                                    Protocol.RemoteInputCommand.MouseMove(dx = dx, dy = dy),
-                                                )
-                                            }
+                                        if (pressed.size > maxPointers) {
+                                            maxPointers = pressed.size
                                         }
-                                        prevCentroid = p.position
-                                    } else if (pressed.size >= 2) {
-                                        val centroid = pressed.fold(Offset.Zero) { acc, c -> acc + c.position } /
-                                            pressed.size.toFloat()
-                                        if (prevPositions.size >= 2) {
-                                            val delta = centroid - prevCentroid
+
+                                        if (pressed.size == 1 && maxPointers == 1) {
+                                            val p = pressed[0]
+                                            val prev = prevPositions[p.id] ?: p.position
+                                            val delta = p.position - prev
                                             totalDistance += delta.getDistance()
-                                            pressed.forEach { it.consume() }
+                                            p.consume()
 
                                             if (isPaired) {
-                                                accumScrollX += delta.x * 1.6f
-                                                accumScrollY += delta.y * 1.6f
-                                                val sx = accumScrollX.roundToInt()
-                                                val sy = accumScrollY.roundToInt()
-                                                if (abs(sx) >= 2 || abs(sy) >= 2) {
-                                                    accumScrollX -= sx
-                                                    accumScrollY -= sy
+                                                accumMoveX += delta.x * currentSensitivity
+                                                accumMoveY += delta.y * currentSensitivity
+                                                val dx = accumMoveX.roundToInt()
+                                                val dy = accumMoveY.roundToInt()
+                                                if (dx != 0 || dy != 0) {
+                                                    accumMoveX -= dx
+                                                    accumMoveY -= dy
                                                     pcClient.sendRemoteInputAsync(
-                                                        Protocol.RemoteInputCommand.MouseScroll(dx = sx, dy = sy),
+                                                        Protocol.RemoteInputCommand.MouseMove(dx = dx, dy = dy),
                                                     )
                                                 }
                                             }
+                                            prevCentroid = p.position
+                                        } else if (pressed.size >= 2) {
+                                            val centroid = pressed.fold(Offset.Zero) { acc, c -> acc + c.position } /
+                                                pressed.size.toFloat()
+                                            if (prevPositions.size >= 2) {
+                                                val delta = centroid - prevCentroid
+                                                totalDistance += delta.getDistance()
+                                                pressed.forEach { it.consume() }
+
+                                                if (isPaired) {
+                                                    accumScrollX += delta.x * 1.6f
+                                                    accumScrollY += delta.y * 1.6f
+                                                    val sx = accumScrollX.roundToInt()
+                                                    val sy = accumScrollY.roundToInt()
+                                                    if (abs(sx) >= 2 || abs(sy) >= 2) {
+                                                        accumScrollX -= sx
+                                                        accumScrollY -= sy
+                                                        pcClient.sendRemoteInputAsync(
+                                                            Protocol.RemoteInputCommand.MouseScroll(dx = sx, dy = sy),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            prevCentroid = centroid
                                         }
-                                        prevCentroid = centroid
+
+                                        prevPositions = pressed.associate { it.id to it.position }
                                     }
 
-                                    prevPositions = pressed.associate { it.id to it.position }
-                                }
-
-                                val elapsed = System.currentTimeMillis() - downTime
-                                if (totalDistance < 18f && elapsed < 350L) {
-                                    if (maxPointers >= 2) {
-                                        sendCommand(
-                                            Protocol.RemoteInputCommand.MouseClick(
-                                                button = "right",
-                                                doubleClick = false,
-                                            ),
-                                            feedbackOnError = true,
-                                        )
-                                    } else {
-                                        sendCommand(
-                                            Protocol.RemoteInputCommand.MouseClick(
-                                                button = "left",
-                                                doubleClick = false,
-                                            ),
-                                            feedbackOnError = true,
-                                        )
+                                    val elapsed = System.currentTimeMillis() - downTime
+                                    if (totalDistance < 18f && elapsed < 350L) {
+                                        if (maxPointers >= 2) {
+                                            sendCommand(
+                                                Protocol.RemoteInputCommand.MouseClick(
+                                                    button = "right",
+                                                    doubleClick = false,
+                                                ),
+                                                feedbackOnError = true,
+                                            )
+                                        } else {
+                                            sendCommand(
+                                                Protocol.RemoteInputCommand.MouseClick(
+                                                    button = "left",
+                                                    doubleClick = false,
+                                                ),
+                                                feedbackOnError = true,
+                                            )
+                                        }
                                     }
+                                } finally {
+                                    isPointerBusy = false
                                 }
                             }
                         },
@@ -707,6 +715,7 @@ private fun PcScreenMirrorSection(
     isSendingText: Boolean,
     onSendText: () -> Unit,
     onSendCommand: (Protocol.RemoteInputCommand) -> Unit,
+    onPointerInteractionChanged: (Boolean) -> Unit,
     onOpenPairing: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -833,6 +842,7 @@ private fun PcScreenMirrorSection(
             .pointerInput(isPaired) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    onPointerInteractionChanged(true)
                     val startPos = firstDown.position
                     var lastPos = startPos
                     var maxPointers = 1
@@ -914,35 +924,38 @@ private fun PcScreenMirrorSection(
 
                             prevPositions = pressed.associate { it.id to it.position }
                         }
-                    } finally {
-                        longPressJob.cancel()
-                    }
 
-                    if (!longPressTriggered && maxPointers == 1 && isPaired) {
-                        val f = latestFrame ?: return@awaitEachGesture
-                        val startRatio = mapOffsetToScreenRatio(startPos, canvasSize, f.width, f.height)
-                        val endRatio = mapOffsetToScreenRatio(lastPos, canvasSize, f.width, f.height)
-                        if (startRatio != null && endRatio != null) {
-                            if (!movedBeyondSlop) {
-                                onSendCommand(
-                                    Protocol.RemoteInputCommand.MouseAbsClick(
-                                        xRatio = startRatio.first,
-                                        yRatio = startRatio.second,
-                                        button = "left",
-                                        doubleClick = false,
-                                    ),
-                                )
-                            } else {
-                                onSendCommand(
-                                    Protocol.RemoteInputCommand.MouseDrag(
-                                        startXRatio = startRatio.first,
-                                        startYRatio = startRatio.second,
-                                        endXRatio = endRatio.first,
-                                        endYRatio = endRatio.second,
-                                    ),
-                                )
+                        if (!longPressTriggered && maxPointers == 1 && isPaired) {
+                            val f = latestFrame
+                            if (f != null) {
+                                val startRatio = mapOffsetToScreenRatio(startPos, canvasSize, f.width, f.height)
+                                val endRatio = mapOffsetToScreenRatio(lastPos, canvasSize, f.width, f.height)
+                                if (startRatio != null && endRatio != null) {
+                                    if (!movedBeyondSlop) {
+                                        onSendCommand(
+                                            Protocol.RemoteInputCommand.MouseAbsClick(
+                                                xRatio = startRatio.first,
+                                                yRatio = startRatio.second,
+                                                button = "left",
+                                                doubleClick = false,
+                                            ),
+                                        )
+                                    } else {
+                                        onSendCommand(
+                                            Protocol.RemoteInputCommand.MouseDrag(
+                                                startXRatio = startRatio.first,
+                                                startYRatio = startRatio.second,
+                                                endXRatio = endRatio.first,
+                                                endYRatio = endRatio.second,
+                                            ),
+                                        )
+                                    }
+                                }
                             }
                         }
+                    } finally {
+                        longPressJob.cancel()
+                        onPointerInteractionChanged(false)
                     }
                 }
             },

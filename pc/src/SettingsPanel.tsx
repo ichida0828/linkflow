@@ -47,12 +47,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   ]);
 
   const handleToggleSeamlessCursorTest = async () => {
-    const nextStatus = await window.linkflow.toggleSeamlessCursor();
-    setCursorStatusText(
-      nextStatus.active
-        ? 'シームレスカーソル: 操作中（Esc で解除）'
-        : 'シームレスカーソル: 待機中'
-    );
+    try {
+      const nextStatus = await window.linkflow.toggleSeamlessCursor();
+      setCursorStatusText(
+        nextStatus.active
+          ? 'シームレスカーソル: 操作中（Esc で解除）'
+          : 'シームレスカーソル: 待機中'
+      );
+    } catch (err) {
+      setCursorStatusText(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleRunDiagnostics = async () => {

@@ -8,11 +8,22 @@ interface SeamlessCursorOverlayProps {
 export const SeamlessCursorOverlay: React.FC<SeamlessCursorOverlayProps> = ({ side }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const lockFailedRef = useRef(false);
   const [pointerLocked, setPointerLocked] = useState(false);
 
   useEffect(() => {
+    rootRef.current?.focus();
+
     const onPointerLockChange = () => {
-      setPointerLocked(document.pointerLockElement === rootRef.current);
+      const locked = document.pointerLockElement === rootRef.current;
+      setPointerLocked(locked);
+      if (locked) {
+        lockFailedRef.current = false;
+      }
+    };
+
+    const onPointerLockError = () => {
+      lockFailedRef.current = true;
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -50,9 +61,11 @@ export const SeamlessCursorOverlay: React.FC<SeamlessCursorOverlayProps> = ({ si
     };
 
     document.addEventListener('pointerlockchange', onPointerLockChange);
+    document.addEventListener('pointerlockerror', onPointerLockError);
     window.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('pointerlockchange', onPointerLockChange);
+      document.removeEventListener('pointerlockerror', onPointerLockError);
       window.removeEventListener('keydown', onKeyDown);
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
@@ -85,11 +98,15 @@ export const SeamlessCursorOverlay: React.FC<SeamlessCursorOverlayProps> = ({ si
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
-    if (document.pointerLockElement !== rootRef.current) {
+    const isLocked = document.pointerLockElement === rootRef.current;
+    if (!isLocked && !lockFailedRef.current) {
       try {
         rootRef.current?.requestPointerLock?.();
+        if (e.button === 0) {
+          return;
+        }
       } catch {
-        // Pointer Lock 非対応環境は無視
+        lockFailedRef.current = true;
       }
     }
     const button = e.button === 2 ? 'right' : 'left';

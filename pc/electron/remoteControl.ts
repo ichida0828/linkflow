@@ -106,6 +106,7 @@ public static class LinkFlowWin32Input {
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
 
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
     private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
@@ -114,6 +115,7 @@ public static class LinkFlowWin32Input {
     private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
     private const uint MOUSEEVENTF_HWHEEL = 0x01000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
 
     public static void MoveMouseRelative(int dx, int dy) {
         POINT pt;
@@ -129,19 +131,25 @@ public static class LinkFlowWin32Input {
         return ratio;
     }
 
-    private static POINT RatioToScreenPoint(double xRatio, double yRatio) {
-        int width = GetSystemMetrics(0);
-        int height = GetSystemMetrics(1);
-        if (width <= 1) width = 1;
-        if (height <= 1) height = 1;
-        int x = (int)Math.Round(ClampRatio(xRatio) * (width - 1));
-        int y = (int)Math.Round(ClampRatio(yRatio) * (height - 1));
-        return new POINT { X = x, Y = y };
+    private static int RatioToNormalizedCoord(double ratio) {
+        int coord = (int)Math.Round(ClampRatio(ratio) * 65535.0);
+        if (coord < 0) return 0;
+        if (coord > 65535) return 65535;
+        return coord;
     }
 
     public static void MoveMouseAbsolute(double xRatio, double yRatio) {
-        POINT pt = RatioToScreenPoint(xRatio, yRatio);
-        SetCursorPos(pt.X, pt.Y);
+        int nx = RatioToNormalizedCoord(xRatio);
+        int ny = RatioToNormalizedCoord(yRatio);
+        INPUT[] inputs = new INPUT[] {
+            new INPUT {
+                type = INPUT_MOUSE,
+                u = new INPUTUNION {
+                    mi = new MOUSEINPUT { dx = nx, dy = ny, dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE }
+                }
+            }
+        };
+        SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
     }
 
     public static void ClickMouseAbsolute(double xRatio, double yRatio, string button, bool doubleClick) {
@@ -150,20 +158,20 @@ public static class LinkFlowWin32Input {
     }
 
     public static void DragMouseAbsolute(double sx, double sy, double ex, double ey) {
-        POINT start = RatioToScreenPoint(sx, sy);
-        POINT end = RatioToScreenPoint(ex, ey);
-        SetCursorPos(start.X, start.Y);
+        MoveMouseAbsolute(sx, sy);
         INPUT[] downInput = new INPUT[] {
             new INPUT { type = INPUT_MOUSE, u = new INPUTUNION { mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN } } }
         };
         SendInput(1, downInput, Marshal.SizeOf(typeof(INPUT)));
 
         const int steps = 8;
+        double csx = ClampRatio(sx);
+        double csy = ClampRatio(sy);
+        double cex = ClampRatio(ex);
+        double cey = ClampRatio(ey);
         for (int i = 1; i <= steps; i++) {
             double t = (double)i / steps;
-            int ix = (int)Math.Round(start.X + (end.X - start.X) * t);
-            int iy = (int)Math.Round(start.Y + (end.Y - start.Y) * t);
-            SetCursorPos(ix, iy);
+            MoveMouseAbsolute(csx + (cex - csx) * t, csy + (cey - csy) * t);
             System.Threading.Thread.Sleep(8);
         }
 
