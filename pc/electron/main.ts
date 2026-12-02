@@ -11,6 +11,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   Notification,
   shell,
   Tray
@@ -1482,6 +1483,8 @@ class LinkFlowAppController {
       minWidth: 760,
       minHeight: 540,
       center: true,
+      // 起動時の白/黒のちらつきを防ぐため、OS のテーマに合わせた背景色を先に塗る
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#F5F5F7',
       title: `LinkFlow (${os.hostname()})`,
       icon: nativeImage.createFromDataURL(TRAY_ICON_PNG),
       webPreferences: {

@@ -1,21 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import type { LinkFlowStateSnapshot, PairingDisplayInfo } from '../electron/types';
+import { formatClock } from './ui/format';
+import { Card } from './ui/parts';
+import { useToast } from './ui/Toast';
 
 interface PairingPanelProps {
   state: LinkFlowStateSnapshot;
   onStateChange: (snapshot: LinkFlowStateSnapshot) => void;
 }
 
+/** 設定 > ペアリング の中身。未ペアリングのときは QR を自動で出す。 */
 export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange }) => {
+  const { say } = useToast();
   const [pairing, setPairing] = useState<PairingDisplayInfo | null>(null);
   const [loading, setLoading] = useState(false);
-  const [copiedUri, setCopiedUri] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleGenerate = async () => {
     setLoading(true);
     setError(null);
-    setCopiedUri(false);
     try {
       const info = await window.linkflow.generatePairing();
       setPairing(info);
@@ -34,9 +37,12 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
 
   const handleCopyUri = async () => {
     if (!pairing) return;
-    await navigator.clipboard.writeText(pairing.uri);
-    setCopiedUri(true);
-    setTimeout(() => setCopiedUri(false), 2000);
+    try {
+      await navigator.clipboard.writeText(pairing.uri);
+      say('ペアリング用の URI をコピーしました');
+    } catch {
+      say('URI のコピーに失敗しました');
+    }
   };
 
   const handleUnpair = async () => {
@@ -45,103 +51,101 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
     setPairing(null);
   };
 
+  const paired = state.pairedDevice;
+
   return (
-    <div>
-      {state.pairedDevice ? (
-        <div className="card">
-          <h2 className="card-title">ペアリング済み端末</h2>
-          <div className="grid-2" style={{ marginBottom: 14 }}>
-            <div>
-              <div className="muted">端末名</div>
-              <div style={{ fontWeight: 700, marginTop: 4 }}>{state.pairedDevice.deviceName}</div>
-            </div>
-            <div>
-              <div className="muted">端末 ID</div>
-              <div className="mono" style={{ marginTop: 4 }}>{state.pairedDevice.deviceId}</div>
-            </div>
-            <div>
-              <div className="muted">直近の LAN IP / ポート</div>
-              <div className="mono" style={{ marginTop: 4 }}>
-                {state.pairedDevice.lastLanIp ?? '未検出'} : {state.pairedDevice.androidPort}
-              </div>
-            </div>
-            <div>
-              <div className="muted">Android Tailscale IP</div>
-              <div className="mono" style={{ marginTop: 4 }}>
-                {state.pairedDevice.tailscaleIp ?? '未設定'}
-              </div>
-            </div>
+    <div className="stack-14">
+      {paired ? (
+        <Card>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span
+              className="status-dot"
+              style={{ background: 'var(--ok)', boxShadow: '0 0 0 5px var(--ok-soft)' }}
+            />
+            <span style={{ fontWeight: 700, fontSize: 16 }}>{paired.deviceName} とペアリング済み</span>
           </div>
-          <div style={{ marginBottom: 14 }}>
-            <div className="muted">Android 証明書フィンガープリント (SHA-256)</div>
-            <div className="mono" style={{ marginTop: 4 }}>
-              {state.pairedDevice.androidCertFingerprint}
-            </div>
+          <div className="kv">
+            <span>端末 ID</span>
+            <span className="mono">{paired.deviceId}</span>
+            <span>LAN</span>
+            <span>
+              {paired.lastLanIp ?? '未検出'}:{paired.androidPort}
+            </span>
+            <span>Tailscale</span>
+            <span>{paired.tailscaleIp ?? '未設定'}</span>
+            <span>証明書</span>
+            <span className="mono" title={paired.androidCertFingerprint}>
+              SHA-256 {paired.androidCertFingerprint}
+            </span>
           </div>
-          <div className="row">
-            <button className="btn" onClick={() => void handleGenerate()} disabled={loading}>
-              別端末用に QR を再発行
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn" disabled={loading} onClick={() => void handleGenerate()}>
+              別の端末用に QR を発行
             </button>
-            <button className="btn btn-danger" onClick={() => void handleUnpair()}>
+            <button type="button" className="btn danger" onClick={() => void handleUnpair()}>
               ペアリングを解除
             </button>
           </div>
-        </div>
+        </Card>
       ) : (
-        <div className="card">
-          <h2 className="card-title">未ペアリング</h2>
-          <p className="muted" style={{ marginTop: 0 }}>
-            Android 側の LinkFlow アプリで下の QR コードを読み取るか、ペアリング文字列を貼り付けてください。
-          </p>
-        </div>
+        <Card>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="status-dot" style={{ background: 'var(--r-none)' }} />
+            <span style={{ fontWeight: 700, fontSize: 16 }}>未ペアリング</span>
+          </div>
+          <div className="text-13 muted">
+            Android 側の LinkFlow アプリで下の QR コードを読み取るか、ペアリング用の文字列（URI）を貼り付けてください。
+          </div>
+        </Card>
       )}
 
       {error && (
-        <div className="card" style={{ borderColor: 'var(--err)' }}>
-          <div style={{ color: '#fca5a5' }}>{error}</div>
+        <div className="banner err" role="alert">
+          {error}
         </div>
       )}
 
       {pairing && (
-        <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-            <h2 className="card-title" style={{ margin: 0 }}>QR ペアリングコード（5分間・1回限り有効）</h2>
-            <button className="btn btn-primary" onClick={() => void handleGenerate()} disabled={loading}>
-              {loading ? '生成中...' : '再発行'}
-            </button>
-          </div>
-
-          <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'wrap', gap: 20 }}>
-            <div style={{ background: '#ffffff', padding: 10, borderRadius: 10 }}>
-              <img src={pairing.qrDataUrl} alt="LinkFlow ペアリング QR コード" width={200} height={200} />
+        <Card>
+          <div style={{ display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="qr-box">
+              <img src={pairing.qrDataUrl} alt="LinkFlow ペアリング QR コード" />
             </div>
-
-            <div style={{ flex: 1, minWidth: 260 }}>
-              <div className="muted">有効期限</div>
-              <div style={{ marginBottom: 10 }}>
-                {new Date(pairing.expiresAt).toLocaleTimeString('ja-JP')} まで
+            <div style={{ flex: 1, minWidth: 240, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontWeight: 600 }}>スマホの LinkFlow でこの QR を読み取ってください</div>
+              <div className="text-13 muted">
+                5 分間・1 回限り有効（{formatClock(pairing.expiresAt)} まで）
               </div>
-
-              <div className="muted">接続候補アドレス</div>
-              <div className="mono" style={{ marginBottom: 10 }}>
-                {pairing.hosts.join(', ')}
+              <div className="kv">
+                <span>接続候補</span>
+                <span className="mono">{pairing.hosts.join(', ')}</span>
+                <span>PC 証明書</span>
+                <span className="mono" title={pairing.certFingerprint}>
+                  SHA-256 {pairing.certFingerprint}
+                </span>
               </div>
-
-              <div className="muted">PC 証明書フィンガープリント (SHA-256)</div>
-              <div className="mono" style={{ marginBottom: 12 }}>
-                {pairing.certFingerprint}
+              <div className="input-row">
+                <label>
+                  <span className="sr-only">手動貼り付け用 URI</span>
+                  <input className="input sm mono" value={pairing.uri} readOnly />
+                </label>
+                <button type="button" className="btn sm" onClick={() => void handleCopyUri()}>
+                  URI をコピー
+                </button>
               </div>
-
-              <div className="muted">手動貼り付け用 URI</div>
-              <div className="row" style={{ marginTop: 6 }}>
-                <input className="input mono" value={pairing.uri} readOnly />
-                <button className="btn" onClick={() => void handleCopyUri()}>
-                  {copiedUri ? 'コピー済み' : 'コピー'}
+              <div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={loading}
+                  onClick={() => void handleGenerate()}
+                >
+                  {loading ? '生成中...' : '再発行'}
                 </button>
               </div>
             </div>
           </div>
-        </div>
+        </Card>
       )}
     </div>
   );

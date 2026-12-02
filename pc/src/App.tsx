@@ -1,40 +1,49 @@
-import React, { useEffect, useState } from 'react';
-import type { TransportType } from '../electron/protocol';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { LinkFlowStateSnapshot } from '../electron/types';
 import { ClipboardNotifyPanel } from './ClipboardNotifyPanel';
-import { PairingPanel } from './PairingPanel';
+import { ConnectionChip } from './ConnectionChip';
 import { PhoneMirrorPanel } from './PhoneMirrorPanel';
 import { PhotoTray } from './PhotoTray';
-import { SettingsPanel } from './SettingsPanel';
+import { SettingsPanel, SETTINGS_TITLES, type SettingsKey } from './SettingsPanel';
 import { TransferPanel } from './TransferPanel';
+import { Icon, type IconName } from './ui/Icon';
+import { ToastProvider, useToast } from './ui/Toast';
 
-type TabKey = 'transfer' | 'clipboard' | 'phone-mirror' | 'photos' | 'pairing' | 'settings';
+type PageKey = 'transfer' | 'photos' | 'clipboard' | 'phone' | 'settings';
 
-function formatTransport(t: TransportType | null): string {
-  switch (t) {
-    case 'lan':
-      return '同一 Wi-Fi (LAN)';
-    case 'tethering':
-      return 'テザリング直結';
-    case 'tailscale':
-      return 'Tailscale';
-    default:
-      return '未接続';
-  }
-}
+const NAV_ITEMS: ReadonlyArray<{ key: Exclude<PageKey, 'settings'>; label: string; icon: IconName }> = [
+  { key: 'transfer', label: '送信', icon: 'send' },
+  { key: 'photos', label: '写真', icon: 'photos' },
+  { key: 'clipboard', label: 'クリップボードと通知', icon: 'clip' },
+  { key: 'phone', label: 'スマホ操作', icon: 'phone' }
+];
 
-export const App: React.FC = () => {
+const PAGE_TITLES: Record<PageKey, string> = {
+  transfer: '送信',
+  photos: '写真',
+  clipboard: 'クリップボードと通知',
+  phone: 'スマホ操作',
+  settings: '設定'
+};
+
+const AppShell: React.FC = () => {
+  const { say } = useToast();
   const [state, setState] = useState<LinkFlowStateSnapshot | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>('transfer');
+  const [page, setPage] = useState<PageKey>('transfer');
+  const [settingsSub, setSettingsSub] = useState<SettingsKey | null>(null);
   const [knocking, setKnocking] = useState(false);
+  const [connOpen, setConnOpen] = useState(false);
+  const [photoReloadTick, setPhotoReloadTick] = useState(0);
 
   useEffect(() => {
     let mounted = true;
     void window.linkflow.getState().then((initial) => {
       if (!mounted) return;
       setState(initial);
+      // 未ペアリングなら最初にペアリング画面を開く
       if (!initial.pairedDevice) {
-        setActiveTab('pairing');
+        setPage('settings');
+        setSettingsSub('pair');
       }
     });
     const unsubscribe = window.linkflow.onStateUpdated((snapshot) => {
@@ -46,146 +55,152 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const goPage = (next: PageKey) => {
+    setPage(next);
+    setSettingsSub(null);
+    setConnOpen(false);
+  };
+
+  const toggleConn = useCallback(() => setConnOpen((v) => !v), []);
+
   const handleReconnect = async () => {
     setKnocking(true);
     try {
       await window.linkflow.triggerKnock();
+      say('スマホに再接続を呼びかけました');
+    } catch (e) {
+      say(e instanceof Error ? e.message : '再接続に失敗しました');
     } finally {
       setKnocking(false);
+      setConnOpen(false);
+    }
+  };
+
+  const handleTogglePrivacy = async () => {
+    try {
+      const next = await window.linkflow.togglePrivacyMode();
+      setState((prev) => (prev ? { ...prev, settings: next } : prev));
+      say(next.privacyMode ? 'プライバシーモードを有効にしました' : 'プライバシーモードを解除しました');
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'プライバシーモードの切り替えに失敗しました');
     }
   };
 
   if (!state) {
-    return (
-      <div className="app-shell" style={{ justifyContent: 'center', alignItems: 'center' }}>
-        <div className="muted">LinkFlow を起動しています...</div>
-      </div>
-    );
+    return <div className="boot">LinkFlow を起動しています...</div>;
   }
 
-  const isConnected = state.connection.wsConnected || state.connection.androidReachable;
+  const title = page === 'settings' && settingsSub ? SETTINGS_TITLES[settingsSub] : PAGE_TITLES[page];
+  const inSub = page === 'settings' && settingsSub !== null;
+  const privacy = state.settings.privacyMode;
+  const notifCount = state.notifications.length;
 
   return (
     <div className="app-shell">
-      <header className="app-header">
-        <div className="brand">
-          <div className="brand-badge">LF</div>
-          <div>
-            <div className="brand-title">LinkFlow</div>
-            <div className="brand-sub">
-              {state.pcName}
-              {state.pairedDevice ? ` ⇄ ${state.pairedDevice.deviceName}` : '（未ペアリング）'}
-            </div>
-          </div>
-        </div>
-
-        <div className="status-bar">
-          <span className="pill">
-            <span className={`pill-dot ${isConnected ? 'ok' : 'err'}`} />
-            {isConnected ? formatTransport(state.connection.transport) : '未接続'}
-          </span>
-
-          {state.connection.isMetered && (
-            <span className="pill" style={{ borderColor: 'var(--warn)', color: '#fcd34d' }}>
-              <span className="pill-dot warn" />
-              5G / 従量回線
-            </span>
-          )}
-
-          {state.deviceStatus && (
-            <span
-              className="pill"
-              style={
-                state.deviceStatus.batteryLevel <= 20 && !state.deviceStatus.isCharging
-                  ? { borderColor: 'var(--err)', color: '#fca5a5' }
-                  : undefined
-              }
-            >
-              <span
-                className={`pill-dot ${
-                  state.deviceStatus.batteryLevel <= 20 && !state.deviceStatus.isCharging ? 'err' : 'ok'
-                }`}
-              />
-              電池 {state.deviceStatus.batteryLevel}%
-              {state.deviceStatus.isCharging ? '（充電中）' : ''}
-            </span>
-          )}
-
-          {state.settings.privacyMode && (
-            <span className="pill" style={{ borderColor: 'var(--warn)', color: '#fcd34d' }}>
-              <span className="pill-dot warn" />
-              プライバシーモード
-            </span>
-          )}
-
-          {state.pairedDevice && (
+      <nav className="nav" aria-label="画面の切り替え">
+        {NAV_ITEMS.map((item) => {
+          const active = page === item.key;
+          const badge = item.key === 'clipboard' && notifCount > 0 && !active;
+          return (
             <button
-              className="btn"
-              onClick={() => void handleReconnect()}
-              disabled={knocking}
+              key={item.key}
+              type="button"
+              className={`nav-btn${active ? ' active' : ''}`}
+              aria-label={item.label}
+              title={item.label}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => goPage(item.key)}
             >
-              {knocking ? '探索中...' : '再接続'}
+              <Icon name={item.icon} size={22} strokeWidth={1.9} />
+              {badge && <span className="nav-badge">{notifCount > 99 ? '99+' : notifCount}</span>}
             </button>
-          )}
-        </div>
-      </header>
-
-      <nav className="nav-tabs">
+          );
+        })}
+        <div className="nav-spacer" />
         <button
-          className={`tab-btn ${activeTab === 'transfer' ? 'active' : ''}`}
-          onClick={() => setActiveTab('transfer')}
+          type="button"
+          className={`nav-btn${page === 'settings' ? ' active' : ''}`}
+          aria-label="設定"
+          title="設定"
+          aria-current={page === 'settings' ? 'page' : undefined}
+          onClick={() => goPage('settings')}
         >
-          送信・履歴
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'clipboard' ? 'active' : ''}`}
-          onClick={() => setActiveTab('clipboard')}
-        >
-          クリップボード・通知
-          {state.notifications.length > 0 ? ` (${state.notifications.length})` : ''}
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'phone-mirror' ? 'active' : ''}`}
-          onClick={() => setActiveTab('phone-mirror')}
-        >
-          スマホ操作
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'photos' ? 'active' : ''}`}
-          onClick={() => setActiveTab('photos')}
-        >
-          写真トレイ
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'pairing' ? 'active' : ''}`}
-          onClick={() => setActiveTab('pairing')}
-        >
-          ペアリング
-        </button>
-        <button
-          className={`tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
-          onClick={() => setActiveTab('settings')}
-        >
-          設定
+          <Icon name="gear" size={22} strokeWidth={1.9} />
         </button>
       </nav>
 
-      <main className="main-content">
-        {activeTab === 'transfer' && <TransferPanel state={state} />}
-        {activeTab === 'clipboard' && <ClipboardNotifyPanel state={state} />}
-        {activeTab === 'phone-mirror' && <PhoneMirrorPanel state={state} />}
-        {activeTab === 'photos' && <PhotoTray state={state} />}
-        {activeTab === 'pairing' && (
-          <PairingPanel state={state} onStateChange={(next) => setState(next)} />
-        )}
-        {activeTab === 'settings' && (
-          <SettingsPanel
-            settings={state.settings}
-            seamlessCursor={state.seamlessCursor}
-            onUpdated={(next) => setState((prev) => (prev ? { ...prev, settings: next } : prev))}
+      <main className="main-col">
+        <header className="page-head">
+          {inSub && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="設定の一覧へ戻る"
+              onClick={() => setSettingsSub(null)}
+            >
+              <Icon name="back" />
+            </button>
+          )}
+          <h1 className="page-title">{title}</h1>
+          {page === 'photos' && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="写真を再読み込み"
+              title="再読み込み"
+              onClick={() => setPhotoReloadTick((n) => n + 1)}
+            >
+              <Icon name="reload" />
+            </button>
+          )}
+          {page === 'clipboard' && (
+            <button
+              type="button"
+              className={`pill-btn${privacy ? ' on' : ''}`}
+              aria-pressed={privacy}
+              title="通知の本文と認証コードを隠します"
+              onClick={() => void handleTogglePrivacy()}
+            >
+              <Icon name="privacy" size={16} />
+              プライバシーモード
+            </button>
+          )}
+          <ConnectionChip
+            state={state}
+            open={connOpen}
+            knocking={knocking}
+            onToggle={toggleConn}
+            onReconnect={() => void handleReconnect()}
+            onOpenConnSettings={() => {
+              setConnOpen(false);
+              setPage('settings');
+              setSettingsSub('conn');
+            }}
           />
-        )}
+        </header>
+
+        <div className="page-body">
+          {page === 'transfer' && <TransferPanel state={state} />}
+          {page === 'photos' && <PhotoTray state={state} reloadSignal={photoReloadTick} />}
+          {page === 'clipboard' && <ClipboardNotifyPanel state={state} />}
+          {page === 'phone' && <PhoneMirrorPanel state={state} />}
+          {page === 'settings' && (
+            <SettingsPanel
+              state={state}
+              sub={settingsSub}
+              onSubChange={setSettingsSub}
+              onStateChange={(next) => setState(next)}
+              onSettingsUpdated={(next) => setState((prev) => (prev ? { ...prev, settings: next } : prev))}
+            />
+          )}
+        </div>
       </main>
     </div>
   );
 };
+
+export const App: React.FC = () => (
+  <ToastProvider>
+    <AppShell />
+  </ToastProvider>
+);

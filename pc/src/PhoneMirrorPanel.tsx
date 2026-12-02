@@ -1,54 +1,37 @@
-import React, { useEffect, useState } from 'react';
-import type { SeamlessCursorSide, SeamlessCursorTriggerMode } from '../electron/protocol';
-import type { LinkFlowStateSnapshot, ScrcpyStatus } from '../electron/types';
+import React, { useState } from 'react';
+import type { LinkFlowStateSnapshot } from '../electron/types';
+import { Icon } from './ui/Icon';
+import { hotkeyParts } from './ui/format';
+import { Card, Pill, type PillTone } from './ui/parts';
+import { useToast } from './ui/Toast';
+import { useScrcpyStatus } from './ui/useScrcpyStatus';
 
 interface PhoneMirrorPanelProps {
   state: LinkFlowStateSnapshot;
 }
 
 export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => {
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus>(state.scrcpyStatus);
-  const [scrcpyBusy, setScrcpyBusy] = useState(false);
-  const [adbAddressInput, setAdbAddressInput] = useState(state.settings.wirelessAdbAddress || '');
-  const [showAdbPairForm, setShowAdbPairForm] = useState(false);
-  const [adbPairAddrInput, setAdbPairAddrInput] = useState('');
-  const [adbPairCodeInput, setAdbPairCodeInput] = useState('');
+  const { say } = useToast();
+  const { status: scrcpyStatus, setStatus: setScrcpyStatus, busy: scrcpyBusy, setBusy: setScrcpyBusy } =
+    useScrcpyStatus(state);
+  const [togglingFind, setTogglingFind] = useState(false);
 
-  useEffect(() => {
-    setScrcpyStatus(state.scrcpyStatus);
-  }, [state.scrcpyStatus]);
+  const cursor = state.seamlessCursor;
+  const sideLabel = cursor.side === 'left' ? '左端' : '右端';
 
-  useEffect(() => {
-    if (state.settings.wirelessAdbAddress) {
-      setAdbAddressInput(state.settings.wirelessAdbAddress);
-    }
-  }, [state.settings.wirelessAdbAddress]);
-
-  useEffect(() => {
-    void window.linkflow
-      .getScrcpyStatus()
-      .then((status) => setScrcpyStatus(status))
-      .catch(() => undefined);
-  }, []);
-
-  const showToast = (msg: string) => {
-    setFeedback(msg);
-    setTimeout(() => {
-      setFeedback((prev) => (prev === msg ? null : prev));
-    }, 3500);
+  const refreshAfterError = async () => {
+    const refreshed = await window.linkflow.getScrcpyStatus().catch(() => null);
+    if (refreshed) setScrcpyStatus(refreshed);
   };
 
   const handleLaunchScrcpy = async () => {
     setScrcpyBusy(true);
     try {
-      const next = await window.linkflow.launchScrcpy();
-      setScrcpyStatus(next);
-      showToast('scrcpy 画面ミラーリングを起動しました');
+      setScrcpyStatus(await window.linkflow.launchScrcpy());
+      say('scrcpy 画面ミラーリングを起動しました');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-      const refreshed = await window.linkflow.getScrcpyStatus().catch(() => null);
-      if (refreshed) setScrcpyStatus(refreshed);
+      say(err instanceof Error ? err.message : String(err));
+      await refreshAfterError();
     } finally {
       setScrcpyBusy(false);
     }
@@ -57,11 +40,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const handleStopScrcpy = async () => {
     setScrcpyBusy(true);
     try {
-      const next = await window.linkflow.stopScrcpy();
-      setScrcpyStatus(next);
-      showToast('scrcpy 画面ミラーリングを終了しました');
+      setScrcpyStatus(await window.linkflow.stopScrcpy());
+      say('scrcpy 画面ミラーリングを終了しました');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err));
     } finally {
       setScrcpyBusy(false);
     }
@@ -70,8 +52,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const handleRefreshScrcpy = async () => {
     setScrcpyBusy(true);
     try {
-      const next = await window.linkflow.getScrcpyStatus();
-      setScrcpyStatus(next);
+      setScrcpyStatus(await window.linkflow.getScrcpyStatus());
+      say('スマホ操作の状態を確認しました');
+    } catch (err) {
+      say(err instanceof Error ? err.message : String(err));
     } finally {
       setScrcpyBusy(false);
     }
@@ -80,16 +64,11 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const handleStartSeamlessStandby = async () => {
     setScrcpyBusy(true);
     try {
-      const next = await window.linkflow.launchScrcpyCursor();
-      setScrcpyStatus(next);
-      const sideLabel = state.settings.seamlessCursorSide === 'left' ? '左端' : '右端';
-      showToast(
-        `画面端シームレスカーソル待機を開始しました（PC 画面の${sideLabel}を越えると Xperia へ移動します）`
-      );
+      setScrcpyStatus(await window.linkflow.launchScrcpyCursor());
+      say(`シームレスカーソルの待機を始めました（PC の${sideLabel}を越えると Xperia へ移動します）`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-      const refreshed = await window.linkflow.getScrcpyStatus().catch(() => null);
-      if (refreshed) setScrcpyStatus(refreshed);
+      say(err instanceof Error ? err.message : String(err));
+      await refreshAfterError();
     } finally {
       setScrcpyBusy(false);
     }
@@ -98,11 +77,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const handleStopSeamlessStandby = async () => {
     setScrcpyBusy(true);
     try {
-      const next = await window.linkflow.stopScrcpyCursor();
-      setScrcpyStatus(next);
-      showToast('シームレスカーソル待機を停止しました');
+      setScrcpyStatus(await window.linkflow.stopScrcpyCursor());
+      say('シームレスカーソルの待機を止めました');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err));
     } finally {
       setScrcpyBusy(false);
     }
@@ -112,434 +90,207 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     try {
       await window.linkflow.toggleSeamlessCursor();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleAdbConnect = async () => {
-    const addr = adbAddressInput.trim();
-    if (!addr) {
-      showToast('接続先の IP:ポート（例: 192.168.11.20:5555）を入力してください');
-      return;
-    }
-    setScrcpyBusy(true);
+  const handleToggleFindPhone = async () => {
+    setTogglingFind(true);
     try {
-      const next = await window.linkflow.adbConnect(addr);
-      setScrcpyStatus(next);
-      showToast(`ADB 接続しました: ${addr}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      const active = await window.linkflow.toggleFindPhone();
+      say(active ? 'スマホを鳴らしています' : 'スマホの鳴動を止めました');
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'スマホの鳴動操作に失敗しました');
     } finally {
-      setScrcpyBusy(false);
+      setTogglingFind(false);
     }
   };
 
-  const handleAdbDisconnect = async () => {
-    setScrcpyBusy(true);
-    try {
-      const next = await window.linkflow.adbDisconnect();
-      setScrcpyStatus(next);
-      showToast('ワイヤレス ADB 接続を切断しました');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setScrcpyBusy(false);
-    }
-  };
+  // シームレスカーソルカードの表示内容
+  let curState: string;
+  let curTone: PillTone;
+  let curIconClass: string;
+  let curDesc: string;
+  let mainLabel: string;
+  let mainAction: () => void;
+  let mainDisabled = false;
+  let subLabel: string | null = null;
+  const edgeText =
+    cursor.triggerMode === 'edge_dwell'
+      ? `PC の${sideLabel}で 400ms 止まると`
+      : `PC の${sideLabel}を越えると`;
 
-  const handleAdbEnableTcpip = async () => {
-    setScrcpyBusy(true);
-    try {
-      const targetIp = state.connection.activeHost ?? state.pairedDevice?.lastLanIp ?? undefined;
-      const res = await window.linkflow.adbEnableTcpip(targetIp);
-      setScrcpyStatus(res.status);
-      if (res.address) setAdbAddressInput(res.address);
-      showToast(res.detail);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setScrcpyBusy(false);
-    }
-  };
-
-  const handleAdbPair = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adbPairAddrInput.trim() || !adbPairCodeInput.trim()) return;
-    setScrcpyBusy(true);
-    try {
-      const res = await window.linkflow.adbPair(adbPairAddrInput.trim(), adbPairCodeInput.trim());
-      setAdbPairCodeInput('');
-      setShowAdbPairForm(false);
-      showToast(`ペアリング成功: ${res.output}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setScrcpyBusy(false);
-    }
-  };
-
-  const cursor = state.seamlessCursor;
-  const sideLabel = cursor.side === 'left' ? '左端' : '右端';
-  const returnEdgeLabel = cursor.side === 'left' ? '右端' : '左端';
-
-  const statusPillText = cursor.active
-    ? 'Xperia 操作中（反対端または Esc で復帰）'
-    : cursor.standby
-      ? cursor.triggerMode === 'hotkey_only'
-        ? `待機中（ホットキーのみ設定のため画面端無効・${cursor.hotkey}）`
+  if (cursor.active) {
+    curState = 'Xperia を操作中';
+    curTone = 'ok';
+    curIconClass = ' ok';
+    curDesc = 'マウスとキーボードの入力は Xperia へ送られています。反対の端か Esc で PC に戻ります。';
+    mainLabel = 'PC に戻す';
+    mainAction = () => void handleEnterCursorNow();
+    subLabel = '待機を停止';
+  } else if (cursor.standby) {
+    curState = '待機中';
+    curTone = 'pri';
+    curIconClass = ' pri';
+    curDesc =
+      cursor.triggerMode === 'hotkey_only'
+        ? 'ホットキーのみの設定のため、画面端では移りません。キーで Xperia へ切り替えます。'
+        : `${edgeText} Xperia を操作できます。反対の端か Esc で PC に戻ります。`;
+    mainLabel = '今すぐ Xperia へ';
+    mainAction = () => void handleEnterCursorNow();
+    subLabel = '待機を停止';
+  } else {
+    curState = '停止中';
+    curTone = 'mute';
+    curIconClass = '';
+    curDesc =
+      cursor.triggerMode === 'hotkey_only'
+        ? '待機を始めると、ホットキーで Xperia へ切り替えられます。'
         : cursor.triggerMode === 'edge_dwell'
-          ? `待機中（PC ${sideLabel} 400ms 滞在で自動移動）`
-          : `待機中（PC ${sideLabel}を越えると自動移動）`
-      : scrcpyStatus.running
-        ? 'scrcpy 画面ミラー中'
-        : '待機停止中';
+          ? `待機を始めると、PC の${sideLabel}で 400ms 止めたカーソルが Xperia へ移ります。`
+          : `待機を始めると、PC の${sideLabel}を越えたカーソルが Xperia へ移ります。`;
+    mainLabel = scrcpyBusy ? '準備中...' : '待機を開始';
+    mainAction = () => void handleStartSeamlessStandby();
+    mainDisabled = scrcpyBusy || !scrcpyStatus.installed;
+  }
 
-  const handleUpdateCursorSetting = async (partial: {
-    seamlessCursorTriggerMode?: SeamlessCursorTriggerMode;
-    seamlessCursorSide?: SeamlessCursorSide;
-  }) => {
-    try {
-      await window.linkflow.updateSettings(partial);
-      showToast('シームレスカーソル設定を反映しました');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const adbCount = scrcpyStatus.adbDevices.length;
+  const adbText =
+    adbCount > 0
+      ? `ADB: ${adbCount} 台接続中（${scrcpyStatus.adbDevices.join(', ')}）`
+      : scrcpyStatus.adbAvailable
+        ? 'ADB: 接続中の端末はありません'
+        : 'ADB: adb コマンドが見つかりません';
+  const adbDotClass = adbCount > 0 ? 'ok' : scrcpyStatus.adbAvailable ? 'warn' : 'err';
+  const errorText = cursor.lastError ?? scrcpyStatus.lastError;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="card">
-        <div
-          className="row"
-          style={{ justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 14, gap: 10 }}
-        >
-          <div>
-            <h2 className="card-title" style={{ margin: 0 }}>
-              スマホ操作・シームレスカーソル（PayPay 完全両立）
-            </h2>
-            <div className="muted" style={{ marginTop: 4 }}>
-              ユーザー補助を使わず、ワイヤレス ADB + Headless UHID で画面端シームレス移動と 60fps 画面ミラーを実行します
-            </div>
+    <div className="grid-2">
+      <Card className={`span-all cursor-card`}>
+        <span className={`cursor-card-icon${curIconClass}`}>
+          <Icon name="cursor" size={26} strokeWidth={1.9} />
+        </span>
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>シームレスカーソル</h2>
+            <Pill tone={curTone}>{curState}</Pill>
           </div>
-
-          <span className="pill">
-            <span
-              className={`pill-dot ${
-                cursor.active || cursor.standby || scrcpyStatus.running ? 'ok' : ''
-              }`}
-            />
-            {statusPillText}
-          </span>
+          <div className="text-13 muted">{curDesc}</div>
+          <div className="muted small" style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+            {hotkeyParts(cursor.hotkey).map((k, i) => (
+              <React.Fragment key={`${k}-${i}`}>
+                {i > 0 && '+'}
+                <kbd className="kbd">{k}</kbd>
+              </React.Fragment>
+            ))}
+            <span style={{ marginLeft: 4 }}>でも切り替え</span>
+          </div>
         </div>
-
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
-          {cursor.standby ? (
-            <>
-              <button
-                className="btn btn-danger"
-                type="button"
-                disabled={scrcpyBusy}
-                onClick={() => void handleStopSeamlessStandby()}
-              >
-                {`シームレスカーソル待機を停止（${cursor.hotkey}）`}
-              </button>
-              <button
-                className="btn"
-                type="button"
-                disabled={scrcpyBusy}
-                onClick={() => void handleEnterCursorNow()}
-              >
-                {cursor.active ? 'PC に戻す' : '今すぐ Xperia へカーソル移動'}
-              </button>
-            </>
-          ) : (
-            <button
-              className="btn btn-primary"
-              type="button"
-              disabled={scrcpyBusy || !scrcpyStatus.installed}
-              onClick={() => void handleStartSeamlessStandby()}
-            >
-              {scrcpyBusy ? '準備中...' : `シームレスカーソル待機を開始（${cursor.hotkey}）`}
-            </button>
-          )}
-
-          {scrcpyStatus.running ? (
-            <button
-              className="btn btn-danger"
-              type="button"
-              disabled={scrcpyBusy}
-              onClick={() => void handleStopScrcpy()}
-            >
-              画面ミラーを停止
-            </button>
-          ) : (
-            <button
-              className="btn"
-              type="button"
-              disabled={scrcpyBusy || !scrcpyStatus.installed}
-              onClick={() => void handleLaunchScrcpy()}
-            >
-              スマホ画面ミラーリングを起動（60fps）
-            </button>
-          )}
-
+        <div className="cursor-actions">
           <button
-            className="btn"
             type="button"
+            className="btn pri lg"
+            disabled={mainDisabled}
+            onClick={mainAction}
+          >
+            {mainLabel}
+          </button>
+          {subLabel && (
+            <button
+              type="button"
+              className="btn"
+              disabled={scrcpyBusy}
+              onClick={() => void handleStopSeamlessStandby()}
+            >
+              {subLabel}
+            </button>
+          )}
+        </div>
+      </Card>
+
+      <Card
+        title="画面ミラー"
+        right={<Pill tone={scrcpyStatus.running ? 'ok' : 'mute'}>{scrcpyStatus.running ? 'ミラー中' : '停止中'}</Pill>}
+      >
+        <div className="text-13 muted">
+          スマホの画面を PC の別ウィンドウに映して、マウスとキーボードで操作します。
+        </div>
+        {scrcpyStatus.running ? (
+          <button
+            type="button"
+            className="btn lg"
+            disabled={scrcpyBusy}
+            onClick={() => void handleStopScrcpy()}
+          >
+            <Icon name="device" />
+            ミラーを停止
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn pri lg"
+            disabled={scrcpyBusy || !scrcpyStatus.installed}
+            onClick={() => void handleLaunchScrcpy()}
+          >
+            <Icon name="device" />
+            ミラーを起動（60fps）
+          </button>
+        )}
+        {!scrcpyStatus.installed && (
+          <div className="muted small">
+            scrcpy が見つかりません。設定の「画面ミラー（scrcpy）」で場所を指定できます。
+          </div>
+        )}
+      </Card>
+
+      <Card title="スマホ">
+        <button
+          type="button"
+          className={`btn lg${state.findPhoneActive ? ' danger' : ''}`}
+          disabled={!state.pairedDevice || togglingFind}
+          onClick={() => void handleToggleFindPhone()}
+        >
+          <Icon name="bell" />
+          {togglingFind ? '送信中...' : state.findPhoneActive ? '鳴動を止める' : 'スマホを鳴らして探す'}
+        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} className="text-13 muted">
+          <span
+            className="status-dot"
+            style={{
+              width: 8,
+              height: 8,
+              background:
+                adbDotClass === 'ok' ? 'var(--ok)' : adbDotClass === 'warn' ? 'var(--warn-text)' : 'var(--err-text)'
+            }}
+          />
+          <span style={{ flex: 1, minWidth: 0 }} className="ellipsis" title={adbText}>
+            {adbText}
+          </span>
+          <button
+            type="button"
+            className="btn xs"
             disabled={scrcpyBusy}
             onClick={() => void handleRefreshScrcpy()}
           >
             状態を再確認
           </button>
         </div>
+      </Card>
 
-        <div
-          style={{
-            marginBottom: 14,
-            padding: 12,
-            borderRadius: 8,
-            background: 'var(--bg)',
-            border: '1px solid var(--border)',
-            fontSize: 13,
-            lineHeight: 1.6
-          }}
-        >
-          <div
-            className="row"
-            style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 8 }}
-          >
-            <div style={{ fontWeight: 600 }}>シームレスカーソルの動作設定・使い方</div>
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <select
-                className="select"
-                style={{ width: 220 }}
-                value={state.settings.seamlessCursorTriggerMode}
-                onChange={(e) =>
-                  void handleUpdateCursorSetting({
-                    seamlessCursorTriggerMode: e.target.value as SeamlessCursorTriggerMode
-                  })
-                }
-              >
-                <option value="edge_instant">画面端を越えたら即移動（推奨）</option>
-                <option value="edge_dwell">画面端で 400ms 滞在して移動</option>
-                <option value="hotkey_only">ホットキーのみ（画面端無効）</option>
-              </select>
-              <select
-                className="select"
-                style={{ width: 100 }}
-                value={state.settings.seamlessCursorSide}
-                onChange={(e) =>
-                  void handleUpdateCursorSetting({
-                    seamlessCursorSide: e.target.value === 'left' ? 'left' : 'right'
-                  })
-                }
-              >
-                <option value="right">右端</option>
-                <option value="left">左端</option>
-              </select>
-            </div>
-          </div>
-          <div className="muted">
-            {cursor.triggerMode === 'hotkey_only' ? (
-              <>
-                現在は <strong>「ホットキーのみ（{cursor.hotkey}）」</strong> のため、画面端へ動かしても移動しません。端で自動移動するには上の選択を「画面端を越えたら即移動」にしてください。
-              </>
-            ) : (
-              <>
-                待機中に PC マウスを画面の <strong>{sideLabel}</strong> へそのまま動かすと Xperia 上へカーソルが移り、クリック・右クリック（戻る）・スクロール・文字入力ができます。
-                Xperia の <strong>{returnEdgeLabel}</strong> へ戻すか、<strong>Esc</strong>（または <strong>{cursor.hotkey}</strong>）を押すと PC の同じ高さへ復帰します。
-                PC 操作中に <strong>{cursor.hotkey}</strong> を押すと待機の開始／停止を切り替えられます（ファイルをドラッグ中のエッジドロップとは自動で干渉しません）。
-              </>
-            )}
-          </div>
+      {errorText && (
+        <div className="banner err span-all" role="alert">
+          <Icon name="alert" />
+          {errorText}
         </div>
-
-        <div className="setting-row">
+      )}
+      {scrcpyStatus.guideMessage && (
+        <div className="banner info span-all">
           <div>
-            <div style={{ fontWeight: 600 }}>scrcpy / scrcpy-server</div>
-            <div className="mono muted" style={{ marginTop: 4 }}>
-              {scrcpyStatus.executablePath ?? '未検出'}
-            </div>
+            <div style={{ fontWeight: 600, color: 'var(--ink)' }}>ワイヤレス ADB 接続ガイド</div>
+            <div>{scrcpyStatus.guideMessage}</div>
           </div>
-          <span className="pill">
-            <span className={`pill-dot ${scrcpyStatus.installed ? 'ok' : 'err'}`} />
-            {scrcpyStatus.installed ? '導入済み' : '未導入'}
-          </span>
         </div>
-
-        <div className="setting-row">
-          <div>
-            <div style={{ fontWeight: 600 }}>ADB 接続状況</div>
-            <div className="mono muted" style={{ marginTop: 4 }}>
-              {scrcpyStatus.adbDevices.length > 0
-                ? `接続端末: ${scrcpyStatus.adbDevices.join(', ')}`
-                : scrcpyStatus.adbAvailable
-                  ? 'ADB オンライン端末なし（下からワイヤレス接続してください）'
-                  : 'adb コマンド未検出'}
-            </div>
-          </div>
-          <span className="pill">
-            <span
-              className={`pill-dot ${
-                scrcpyStatus.adbDevices.length > 0
-                  ? 'ok'
-                  : scrcpyStatus.adbAvailable
-                    ? 'warn'
-                    : 'err'
-              }`}
-            />
-            {scrcpyStatus.adbDevices.length > 0
-              ? `${scrcpyStatus.adbDevices.length} 台接続`
-              : '未接続'}
-          </span>
-        </div>
-
-        {(scrcpyStatus.lastError || cursor.lastError) && (
-          <div
-            className="pill"
-            style={{
-              marginTop: 12,
-              borderRadius: 8,
-              borderColor: 'var(--err)',
-              color: '#fca5a5',
-              width: '100%'
-            }}
-          >
-            {cursor.lastError ?? scrcpyStatus.lastError}
-          </div>
-        )}
-
-        {feedback && (
-          <div className="pill" style={{ marginTop: 12, borderRadius: 8 }}>
-            {feedback}
-          </div>
-        )}
-
-        {scrcpyStatus.guideMessage && (
-          <div
-            style={{
-              marginTop: 14,
-              padding: 12,
-              borderRadius: 8,
-              background: 'var(--bg)',
-              border: '1px solid var(--border)',
-              fontSize: 13,
-              lineHeight: 1.6
-            }}
-          >
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>ワイヤレス ADB 接続ガイド</div>
-            <div className="muted">{scrcpyStatus.guideMessage}</div>
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <h3 className="card-title" style={{ marginBottom: 6 }}>
-          ワイヤレス ADB 接続（ケーブル不要）
-        </h3>
-        <div className="muted" style={{ marginBottom: 10 }}>
-          Xperia の「設定 → システム → 開発者向けオプション → ワイヤレスデバッグ」で表示される「IP アドレスとポート」を入力して接続します。
-        </div>
-
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <input
-            className="input mono"
-            style={{ flex: 1, minWidth: 220 }}
-            placeholder="例: 192.168.11.20:38451 または 192.168.11.20:5555"
-            value={adbAddressInput}
-            onChange={(e) => setAdbAddressInput(e.target.value)}
-          />
-          {(state.connection.activeHost || state.pairedDevice?.lastLanIp) && (
-            <button
-              className="btn"
-              type="button"
-              onClick={() => {
-                const ip = state.connection.activeHost ?? state.pairedDevice?.lastLanIp ?? '';
-                if (ip) setAdbAddressInput(`${ip}:5555`);
-              }}
-            >
-              Xperia IP (:5555) を入力
-            </button>
-          )}
-          <button
-            className="btn btn-primary"
-            type="button"
-            disabled={scrcpyBusy || !adbAddressInput.trim()}
-            onClick={() => void handleAdbConnect()}
-          >
-            接続
-          </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={scrcpyBusy}
-            onClick={() => void handleAdbDisconnect()}
-          >
-            切断
-          </button>
-        </div>
-
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-          <button
-            className="btn"
-            type="button"
-            onClick={() => setShowAdbPairForm((v) => !v)}
-          >
-            {showAdbPairForm ? 'ペアリング入力を閉じる' : '初回のみ: 6桁コードでペアリングする'}
-          </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={scrcpyBusy}
-            onClick={() => void handleAdbEnableTcpip()}
-          >
-            USB → Wi-Fi (ポート5555) 固定化
-          </button>
-        </div>
-
-        {showAdbPairForm && (
-          <form
-            onSubmit={(e) => void handleAdbPair(e)}
-            style={{
-              marginTop: 12,
-              padding: 12,
-              borderRadius: 8,
-              background: 'var(--bg)',
-              border: '1px solid var(--border)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8
-            }}
-          >
-            <div className="muted" style={{ fontSize: 12 }}>
-              Xperia のワイヤレスデバッグ画面で「ペアリングコードによるデバイスのペア設定」をタップして表示される IP:ポート と 6桁コードを入力してください。
-            </div>
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <input
-                className="input mono"
-                style={{ flex: 2, minWidth: 180 }}
-                placeholder="ペアリング用 IP:ポート (例: 192.168.11.20:41234)"
-                value={adbPairAddrInput}
-                onChange={(e) => setAdbPairAddrInput(e.target.value)}
-              />
-              <input
-                className="input mono"
-                style={{ flex: 1, minWidth: 120 }}
-                placeholder="6桁コード"
-                value={adbPairCodeInput}
-                onChange={(e) => setAdbPairCodeInput(e.target.value)}
-              />
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={scrcpyBusy || !adbPairAddrInput.trim() || !adbPairCodeInput.trim()}
-              >
-                ペアリング実行
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
+      )}
     </div>
   );
 };

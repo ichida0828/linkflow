@@ -1,29 +1,50 @@
 import React, { useRef, useState } from 'react';
 import type { CameraScanMode } from '../electron/protocol';
-import type { LinkFlowStateSnapshot } from '../electron/types';
+import type { LinkFlowStateSnapshot, TransferRecord } from '../electron/types';
+import { Icon, type IconName } from './ui/Icon';
+import { formatClock } from './ui/format';
+import { Card, Pill } from './ui/parts';
+import { useToast } from './ui/Toast';
 
 interface TransferPanelProps {
   state: LinkFlowStateSnapshot;
 }
 
+const SCAN_BUTTONS: ReadonlyArray<{ mode: CameraScanMode; label: string; icon: IconName }> = [
+  { mode: 'document_pdf', label: '書類 PDF', icon: 'doc' },
+  { mode: 'document_bw', label: '白黒くっきり', icon: 'contrast' },
+  { mode: 'photo', label: 'そのまま撮影', icon: 'camera' }
+];
+
+const KIND_LABELS: Record<string, string> = {
+  photo: '写真',
+  file: 'ファイル',
+  apk: 'APK',
+  url: 'URL'
+};
+
+function historyIcon(item: TransferRecord): IconName {
+  if (item.kind === 'url') return 'link';
+  return item.direction === 'send' ? 'up' : 'down';
+}
+
 export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
+  const { say } = useToast();
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [scanRequesting, setScanRequesting] = useState(false);
-  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
   const [urlInput, setUrlInput] = useState('');
-  const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const paired = !!state.pairedDevice;
 
   const handleRequestScan = async (mode: CameraScanMode) => {
     setScanRequesting(true);
-    setScanFeedback(null);
     try {
       const res = await window.linkflow.requestCameraScan(mode);
       const viaLabel = res.via === 'ws' ? 'WebSocket' : 'HTTPS';
-      setScanFeedback(`撮影リクエストを送信しました（${viaLabel} / 待機中...）`);
+      say(`撮影リクエストを送信しました（${viaLabel} / 待機中...）`);
     } catch (e) {
-      setScanFeedback(e instanceof Error ? e.message : 'スキャン要求の送信に失敗しました');
+      say(e instanceof Error ? e.message : 'スキャン要求の送信に失敗しました');
     } finally {
       setScanRequesting(false);
     }
@@ -34,29 +55,28 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
     if (arr.length === 0) return;
     const paths = window.linkflow.getDropFilePaths(arr);
     if (paths.length === 0) {
-      setFeedback('ファイルパスを取得できませんでした。ローカルファイルをドロップしてください。');
+      say('ファイルパスを取得できませんでした。ローカルファイルをドロップしてください。');
       return;
     }
 
     setSending(true);
-    setFeedback(null);
     try {
       const results = await window.linkflow.sendFiles(paths);
       const okCount = results.filter((r) => r.status === 'success').length;
       const errCount = results.length - okCount;
-      setFeedback(
+      say(
         errCount === 0
-          ? `${okCount} 件のファイルを送信しました`
+          ? `${okCount} 件のファイルをスマホへ送信しました`
           : `${okCount} 件成功 / ${errCount} 件失敗しました`
       );
     } catch (e) {
-      setFeedback(e instanceof Error ? e.message : '送信中にエラーが発生しました');
+      say(e instanceof Error ? e.message : '送信中にエラーが発生しました');
     } finally {
       setSending(false);
     }
   };
 
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDrop = (e: React.DragEvent<HTMLButtonElement>) => {
     e.preventDefault();
     setDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
@@ -64,211 +84,197 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
     }
   };
 
+  const handleDragLeave = (e: React.DragEvent<HTMLButtonElement>) => {
+    // 中の要素へ移っただけのときは「離れた」扱いにしない
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    setDragging(false);
+  };
+
+  const handlePickFiles = () => {
+    if (!paired) {
+      say('先にスマホとペアリングしてください');
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
   const handleSendUrl = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!urlInput.trim()) return;
     setSending(true);
-    setFeedback(null);
     try {
       const rec = await window.linkflow.sendUrl(urlInput);
       if (rec.status === 'success') {
-        setFeedback(`URL をスマホで開きました: ${rec.url}`);
+        say('スマホのブラウザで開きました');
         setUrlInput('');
       } else {
-        setFeedback(rec.detail ?? 'URL 送信に失敗しました');
+        say(rec.detail ?? 'URL 送信に失敗しました');
       }
+    } catch (err) {
+      say(err instanceof Error ? err.message : 'URL 送信に失敗しました');
     } finally {
       setSending(false);
     }
   };
 
+  const scan = state.latestScanResult;
+
   return (
-    <div>
-      <div className="card">
-        <h2 className="card-title">ファイル・写真・APK 送信</h2>
-        <div
-          className={`drop-zone ${dragging ? 'dragging' : ''}`}
+    <div className="stack">
+      <div>
+        <button
+          type="button"
+          className={`dropzone${dragging ? ' over' : ''}`}
+          aria-label="ファイルを選んでスマホへ送信（ここへドロップしても送れます）"
+          onClick={handlePickFiles}
           onDragOver={(e) => {
             e.preventDefault();
-            setDragging(true);
+            if (!dragging) setDragging(true);
           }}
-          onDragLeave={() => setDragging(false)}
+          onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
-          <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
-            ここにファイル・写真・.apk をドロップ
+          <Icon name="send" size={34} strokeWidth={1.8} />
+          <span className="dropzone-text">
+            {sending
+              ? '送信中...'
+              : dragging
+                ? '離すとスマホへ送信'
+                : 'ここへドロップ、またはクリックしてファイルを選ぶ'}
+          </span>
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          aria-hidden="true"
+          tabIndex={-1}
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            if (e.target.files) {
+              void sendFileObjects(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
+        {state.settings.adbSilentInstall && (
+          <div className="muted small" style={{ marginTop: 6, paddingLeft: 4 }}>
+            .apk は ADB 接続中なら自動でサイレント導入し、未接続ならワイヤレスで転送します。
           </div>
-          <div className="muted" style={{ marginBottom: 14 }}>
-            {state.settings.adbSilentInstall
-              ? '.apk は ADB 接続中なら自動サイレント導入、未接続ならワイヤレス転送されます'
-              : '.apk を含むすべてのファイルをワイヤレスでスマホへ送信します'}
-          </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              if (e.target.files) {
-                void sendFileObjects(e.target.files);
-                e.target.value = '';
-              }
-            }}
-          />
-          <button
-            className="btn btn-primary"
-            disabled={sending || !state.pairedDevice}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {sending ? '送信中...' : 'ファイルを選択して送信'}
-          </button>
-        </div>
+        )}
+      </div>
 
-        <form onSubmit={(e) => void handleSendUrl(e)} style={{ marginTop: 16 }}>
-          <div className="muted" style={{ marginBottom: 6 }}>
-            URL ワンタップ引き継ぎ（http:// または https://）
-          </div>
-          <div className="row">
-            <input
-              className="input"
-              type="url"
-              placeholder="https://example.com"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-            />
+      <div className="grid-transfer">
+        <Card title="URL をスマホで開く">
+          <form className="input-row" onSubmit={(e) => void handleSendUrl(e)}>
+            <label>
+              <span className="sr-only">開く URL（http:// または https://）</span>
+              <input
+                className="input"
+                type="url"
+                placeholder="https://"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+              />
+            </label>
             <button
-              className="btn btn-primary"
+              className="btn pri"
               type="submit"
-              disabled={sending || !state.pairedDevice || !urlInput.trim()}
+              disabled={sending || !paired || !urlInput.trim()}
             >
+              <Icon name="device" size={16} />
               スマホで開く
             </button>
+          </form>
+        </Card>
+
+        <Card
+          title="スマホで書類スキャン"
+          right={state.pendingScanRequestId ? <Pill tone="pri">スマホで撮影待ち</Pill> : undefined}
+        >
+          <div className="scan-grid">
+            {SCAN_BUTTONS.map((b) => (
+              <button
+                key={b.mode}
+                type="button"
+                className="scan-btn"
+                disabled={scanRequesting || !paired}
+                onClick={() => void handleRequestScan(b.mode)}
+              >
+                <Icon name={b.icon} size={20} strokeWidth={1.9} />
+                {b.label}
+              </button>
+            ))}
           </div>
-        </form>
-
-        {feedback && (
-          <div className="pill" style={{ marginTop: 12, borderRadius: 8 }}>
-            {feedback}
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-          <h2 className="card-title" style={{ margin: 0 }}>Xperia で書類スキャン</h2>
-          {state.pendingScanRequestId && (
-            <span className="pill" style={{ borderColor: 'var(--warn)', color: '#fcd34d' }}>
-              <span className="pill-dot warn" />
-              スマホで撮影・送信待機中...
-            </span>
-          )}
-        </div>
-        <div className="muted" style={{ marginBottom: 12 }}>
-          Xperia のカメラを起動し、撮影した書類 PDF や画像をそのまま PC へ自動保存します
-        </div>
-        <div className="row" style={{ flexWrap: 'wrap' }}>
-          <button
-            className="btn btn-primary"
-            disabled={scanRequesting || !state.pairedDevice}
-            onClick={() => void handleRequestScan('document_pdf')}
-          >
-            書類PDFスキャン
-          </button>
-          <button
-            className="btn"
-            disabled={scanRequesting || !state.pairedDevice}
-            onClick={() => void handleRequestScan('document_bw')}
-          >
-            白黒くっきり
-          </button>
-          <button
-            className="btn"
-            disabled={scanRequesting || !state.pairedDevice}
-            onClick={() => void handleRequestScan('photo')}
-          >
-            そのまま撮影
-          </button>
-        </div>
-
-        {scanFeedback && (
-          <div className="pill" style={{ marginTop: 12, borderRadius: 8 }}>
-            {scanFeedback}
-          </div>
-        )}
-
-        {state.latestScanResult && (
-          <div className="history-item" style={{ marginTop: 12 }}>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontWeight: 600 }}>
-                最新スキャン受信: {state.latestScanResult.fileName}
-              </div>
-              <div className="mono muted" style={{ marginTop: 4 }}>
-                {state.latestScanResult.savedPath}（
-                {new Date(state.latestScanResult.receivedAt).toLocaleTimeString('ja-JP')}）
-              </div>
-            </div>
-            <button
-              className="btn"
-              onClick={() => void window.linkflow.openSavedPath(state.latestScanResult!.savedPath)}
-            >
-              保存先を開く
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <h2 className="card-title">送受信履歴</h2>
-        {state.history.length === 0 ? (
-          <div className="muted">まだ送受信の履歴はありません。</div>
-        ) : (
-          <div className="history-list">
-            {state.history.map((item) => (
-              <div key={item.id} className="history-item">
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="row" style={{ gap: 8 }}>
-                    <span className="pill" style={{ padding: '2px 8px' }}>
-                      {item.direction === 'send' ? '送信' : '受信'} / {item.kind}
-                    </span>
-                    <strong
-                      style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {item.name}
-                    </strong>
-                  </div>
-                  <div className="muted" style={{ marginTop: 4 }}>
-                    {new Date(item.timestamp).toLocaleTimeString('ja-JP')}
-                    {item.detail ? ` — ${item.detail}` : ''}
-                  </div>
+          {scan && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div className="list-main">
+                <div className="text-13 ellipsis" style={{ fontWeight: 600 }}>
+                  最新スキャン: {scan.fileName}
                 </div>
-                <div className="row">
-                  <span
-                    className="pill"
-                    style={{
-                      borderColor: item.status === 'success' ? 'var(--ok)' : 'var(--err)',
-                      color: item.status === 'success' ? '#86efac' : '#fca5a5'
-                    }}
-                  >
-                    {item.status === 'success' ? '完了' : '失敗'}
+                <div className="muted small ellipsis" title={scan.savedPath}>
+                  {formatClock(scan.receivedAt)}・{scan.savedPath}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn xs"
+                onClick={() => void window.linkflow.openSavedPath(scan.savedPath)}
+              >
+                保存先を開く
+              </button>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <h2 className="section-title">履歴</h2>
+        <div className="list">
+          {state.history.length === 0 ? (
+            <div className="list-empty">まだ送受信の履歴はありません。</div>
+          ) : (
+            state.history.map((item) => {
+              const failed = item.status !== 'success';
+              const meta = [
+                item.direction === 'send' ? 'スマホへ送信' : 'スマホから受信',
+                KIND_LABELS[item.kind] ?? item.kind,
+                formatClock(item.timestamp),
+                item.detail
+              ]
+                .filter(Boolean)
+                .join('・');
+              return (
+                <div key={item.id} className="list-item">
+                  <span className={`list-icon${item.direction === 'receive' ? ' recv' : ''}`}>
+                    <Icon name={historyIcon(item)} size={17} strokeWidth={2.1} />
                   </span>
+                  <div className="list-main">
+                    <div className="ellipsis" style={{ fontWeight: 600 }}>
+                      {item.name}
+                    </div>
+                    <div className="muted small ellipsis" title={meta}>
+                      {meta}
+                    </div>
+                  </div>
+                  {failed && <Pill tone="err">失敗</Pill>}
                   {item.savedPath && item.direction === 'receive' && (
                     <button
-                      className="btn"
+                      type="button"
+                      className="icon-btn sm"
+                      aria-label={`${item.name} の保存先を開く`}
+                      title="保存先を開く"
                       onClick={() => void window.linkflow.openSavedPath(item.savedPath!)}
                     >
-                      フォルダ
+                      <Icon name="folder" size={16} />
                     </button>
                   )}
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+              );
+            })
+          )}
+        </div>
+      </section>
     </div>
   );
 };
