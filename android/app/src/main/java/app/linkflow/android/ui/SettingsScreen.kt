@@ -2,55 +2,98 @@ package app.linkflow.android.ui
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.outlined.AssignmentTurnedIn
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.service.LinkFlowNotificationListener
+import app.linkflow.android.ui.theme.LinkFlowTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class SettingsSub(val title: String) {
+    ADDR("PC アドレス"),
+    METERED("モバイル回線時の同期"),
+    HIST("送受信履歴"),
+    SYNC("クリップボード・常駐"),
+    NOTIF("通知ミラーリング"),
+    REMOTE("リモコン"),
+    PHONE("PC からのスマホ操作"),
+    PAIR("端末・ペアリング情報"),
+}
 
 @Composable
 fun SettingsScreen(
@@ -58,12 +101,18 @@ fun SettingsScreen(
     pcClient: PcClient,
     deviceFingerprint: String,
     isPaired: Boolean,
+    history: List<PcClient.TransferHistoryItem>,
     onServiceToggle: (Boolean) -> Unit,
     onMeteredSyncModeChanged: (AuthStore.MeteredSyncMode) -> Unit = {},
     onOpenPairing: () -> Unit,
     onPairingCleared: () -> Unit,
+    backEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
+    val extra = LinkFlowTheme.extra
+
+    var subName by rememberSaveable { mutableStateOf<String?>(null) }
+    val sub = subName?.let { n -> SettingsSub.entries.firstOrNull { it.name == n } }
 
     var deviceName by remember { mutableStateOf(authStore.getDeviceName()) }
     var manualIp by remember { mutableStateOf(authStore.manualPcIp.orEmpty()) }
@@ -75,11 +124,18 @@ fun SettingsScreen(
     var notificationFilterMode by remember { mutableStateOf(authStore.notificationFilterMode) }
     var allowedPackages by remember { mutableStateOf(authStore.allowedNotificationPackages.toList().sorted()) }
     var packageInput by remember { mutableStateOf("") }
+    var pointerSensitivity by remember { mutableFloatStateOf(authStore.pointerSensitivity) }
     var hasNotificationAccess by remember {
         mutableStateOf(LinkFlowNotificationListener.isNotificationAccessEnabled(context))
     }
     var savedMessage by remember { mutableStateOf<String?>(null) }
     var showUnpairDialog by remember { mutableStateOf(false) }
+
+    val scrollState = rememberScrollState()
+    LaunchedEffect(subName) { scrollState.scrollTo(0) }
+
+    // 詳細画面では戻るボタンで一覧へ戻る（クイックシートが開いている間はシート側を優先）
+    BackHandler(enabled = sub != null && backEnabled) { subName = null }
 
     DisposableEffect(context) {
         val owner = context as? LifecycleOwner
@@ -97,506 +153,527 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState)
+            .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = "設定",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-        )
-
-        // デバイス名・接続先 IP 設定
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+        if (sub == null) {
+            // ===== 一覧 =====
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "端末・PC アドレス設定",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "設定",
+                    fontSize = 30.sp,
+                    lineHeight = 33.sp,
+                    fontWeight = FontWeight.Bold,
                 )
-
-                OutlinedTextField(
-                    value = deviceName,
-                    onValueChange = {
-                        deviceName = it
-                        savedMessage = null
-                    },
-                    label = { Text("このスマホの表示名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = "${deviceName.ifBlank { "この端末" }} ⇄ ${if (isPaired) (authStore.pcName ?: "PC") else "未ペアリング"}",
+                    fontSize = 14.sp,
+                    color = extra.mute,
                 )
-
-                OutlinedTextField(
-                    value = manualIp,
-                    onValueChange = {
-                        manualIp = it
-                        savedMessage = null
-                    },
-                    label = { Text("PC の手動 IP（任意・例 192.168.1.10）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = tailscaleIp,
-                    onValueChange = {
-                        tailscaleIp = it
-                        savedMessage = null
-                    },
-                    label = { Text("PC の Tailscale IP（任意・例 100.64.0.5）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Button(
-                    onClick = {
-                        authStore.setDeviceName(deviceName.ifBlank { "Android 端末" })
-                        authStore.manualPcIp = manualIp
-                        authStore.pcTailscaleIp = tailscaleIp
-                        savedMessage = "設定を保存しました"
-                        pcClient.reconnectNow()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("入力内容を保存して再接続")
-                }
-
-                if (savedMessage != null) {
-                    Text(
-                        text = savedMessage!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
             }
-        }
 
-        // モバイル回線（5G＋Tailscale）時の同期モード（3択）
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
+            val filterSummary = if (notificationMirrorEnabled) {
+                if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
+                    "オン・許可アプリ ${allowedPackages.size} 件"
+                } else {
+                    "オン・すべてのアプリ"
+                }
+            } else {
+                "オフ"
+            }
+
+            SettingsGroup(
+                title = "接続",
+                rows = listOf(
+                    SettingsRow(
+                        Icons.Outlined.DesktopWindows,
+                        SettingsSub.ADDR.title,
+                        "手動 IP ${manualIp.ifBlank { "なし" }}・Tailscale ${tailscaleIp.ifBlank { "なし" }}",
+                    ) { subName = SettingsSub.ADDR.name },
+                    SettingsRow(
+                        Icons.Default.SignalCellularAlt,
+                        SettingsSub.METERED.title,
+                        meteredSyncMode.label,
+                    ) { subName = SettingsSub.METERED.name },
+                    SettingsRow(
+                        Icons.Default.SwapVert,
+                        SettingsSub.HIST.title,
+                        if (history.isEmpty()) "履歴なし" else "直近 ${history.size} 件",
+                    ) { subName = SettingsSub.HIST.name },
+                ),
+            )
+            SettingsGroup(
+                title = "連携",
+                rows = listOf(
+                    SettingsRow(
+                        Icons.Outlined.AssignmentTurnedIn,
+                        SettingsSub.SYNC.title,
+                        (if (clipboardSyncEnabled) "クリップボード同期オン" else "クリップボード同期オフ") +
+                            "・" + (if (serviceEnabled) "常駐オン" else "常駐オフ"),
+                    ) { subName = SettingsSub.SYNC.name },
+                    SettingsRow(
+                        Icons.Default.Notifications,
+                        SettingsSub.NOTIF.title,
+                        filterSummary,
+                    ) { subName = SettingsSub.NOTIF.name },
+                    SettingsRow(
+                        Icons.Default.TouchApp,
+                        SettingsSub.REMOTE.title,
+                        "ポインタ感度 ${String.format(Locale.US, "%.1f", pointerSensitivity)}x",
+                    ) { subName = SettingsSub.REMOTE.name },
+                    SettingsRow(
+                        Icons.Default.PhoneAndroid,
+                        SettingsSub.PHONE.title,
+                        "ワイヤレスデバッグで接続",
+                    ) { subName = SettingsSub.PHONE.name },
+                ),
+            )
+            SettingsGroup(
+                title = "端末",
+                rows = listOf(
+                    SettingsRow(
+                        Icons.Default.Link,
+                        SettingsSub.PAIR.title,
+                        if (isPaired) "${authStore.pcName ?: "PC"} とペアリング済み" else "未ペアリング",
+                    ) { subName = SettingsSub.PAIR.name },
+                ),
+            )
+        } else {
+            // ===== 詳細 =====
+            Row(
                 modifier = Modifier
-                    .padding(16.dp)
-                    .selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .height(44.dp)
+                    .padding(end = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .semantics { role = Role.Button }
+                    .clickable { subName = null }
+                    .padding(start = 0.dp, end = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "モバイル回線（5G＋Tailscale）時の同期モード",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    contentDescription = null,
+                    tint = extra.priText,
+                    modifier = Modifier.size(24.dp),
                 )
-                AuthStore.MeteredSyncMode.entries.forEach { mode ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = meteredSyncMode == mode,
-                                onClick = {
-                                    meteredSyncMode = mode
-                                    authStore.meteredSyncMode = mode
-                                    onMeteredSyncModeChanged(mode)
-                                    pcClient.notifyNetworkStatus()
+                Text(
+                    text = "設定",
+                    color = extra.priText,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
+            }
+            Text(
+                text = sub.title,
+                fontSize = 24.sp,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.Bold,
+            )
+
+            when (sub) {
+                SettingsSub.ADDR -> {
+                    LfCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            LabeledField(
+                                label = "このスマホの表示名",
+                                value = deviceName,
+                                onValueChange = {
+                                    deviceName = it
+                                    savedMessage = null
                                 },
-                                role = Role.RadioButton,
                             )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        RadioButton(
-                            selected = meteredSyncMode == mode,
-                            onClick = null,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
+                            LabeledField(
+                                label = "PC の手動 IP（任意・例 192.168.1.10）",
+                                value = manualIp,
+                                placeholder = "自動検出を使用中",
+                                onValueChange = {
+                                    manualIp = it
+                                    savedMessage = null
+                                },
                             )
-                            Text(
-                                text = mode.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            LabeledField(
+                                label = "PC の Tailscale IP（任意・例 100.64.0.5）",
+                                value = tailscaleIp,
+                                onValueChange = {
+                                    tailscaleIp = it
+                                    savedMessage = null
+                                },
                             )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 常駐サービス設定
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "バックグラウンド常駐サービス",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "PC からのファイル・APK 受信や自動接続を常時待機します",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = serviceEnabled,
-                        onCheckedChange = { checked ->
-                            serviceEnabled = checked
-                            authStore.serviceEnabled = checked
-                            onServiceToggle(checked)
-                        },
-                    )
-                }
-            }
-        }
-
-        // ユニバーサルクリップボード同期設定
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ユニバーサルクリップボード同期",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "PC とスマホ間でテキスト・画像を自動同期し、アプリ復帰時にも変化を送信します",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = clipboardSyncEnabled,
-                        onCheckedChange = { checked ->
-                            clipboardSyncEnabled = checked
-                            authStore.clipboardSyncEnabled = checked
-                        },
-                    )
-                }
-            }
-        }
-
-        // 通知ミラーリング・OTP 連携設定
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "通知ミラーリング・認証コード連携",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "通知アクセス権限",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = if (hasNotificationAccess) "許可済み" else "未許可（通知の転送には許可が必要です）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hasNotificationAccess) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    },
+                            LfButton(
+                                onClick = {
+                                    authStore.setDeviceName(deviceName.ifBlank { "Android 端末" })
+                                    authStore.manualPcIp = manualIp
+                                    authStore.pcTailscaleIp = tailscaleIp
+                                    savedMessage = "設定を保存しました"
+                                    pcClient.reconnectNow()
+                                },
+                                height = 46.dp,
+                                container = MaterialTheme.colorScheme.primary,
+                                content = MaterialTheme.colorScheme.onPrimary,
+                                border = null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { LfButtonLabel("入力内容を保存して再接続") }
+                            if (savedMessage != null) {
+                                Text(
+                                    text = savedMessage!!,
+                                    fontSize = 13.sp,
+                                    color = extra.priText,
                                 )
                             }
-                        },
-                    ) {
-                        Text("権限設定を開く")
-                    }
-                }
-
-                HorizontalDivider()
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "通知ミラーリング",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "受信通知・OTP 認証コードを PC へ転送し、簡易返信に対応します",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = notificationMirrorEnabled,
-                        onCheckedChange = { checked ->
-                            notificationMirrorEnabled = checked
-                            authStore.notificationMirrorEnabled = checked
-                        },
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.selectableGroup(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "転送対象の範囲",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    listOf(
-                        AuthStore.FILTER_MODE_ALL to "すべてのアプリ",
-                        AuthStore.FILTER_MODE_ALLOWLIST to "許可アプリ限定",
-                    ).forEach { (modeValue, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = notificationFilterMode == modeValue,
-                                    onClick = {
-                                        notificationFilterMode = modeValue
-                                        authStore.notificationFilterMode = modeValue
-                                    },
-                                    role = Role.RadioButton,
-                                )
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = notificationFilterMode == modeValue,
-                                onClick = null,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(text = label, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
 
-                if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = packageInput,
-                            onValueChange = { packageInput = it },
-                            label = { Text("パッケージ名（例 jp.naver.line.android）") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = {
-                                val pkg = packageInput.trim()
-                                if (pkg.isNotEmpty()) {
-                                    val updated = (authStore.allowedNotificationPackages + pkg).toSortedSet()
-                                    authStore.allowedNotificationPackages = updated
-                                    allowedPackages = updated.toList()
-                                    packageInput = ""
-                                }
-                            },
-                            enabled = packageInput.isNotBlank(),
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = "追加")
-                        }
-                    }
-
-                    if (allowedPackages.isEmpty()) {
-                        Text(
-                            text = "許可パッケージが未登録のため通知は転送されません",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            allowedPackages.forEach { pkg ->
+                SettingsSub.METERED -> {
+                    LfCard {
+                        Column(modifier = Modifier.selectableGroup()) {
+                            AuthStore.MeteredSyncMode.entries.forEachIndexed { index, mode ->
+                                if (index > 0) RowDivider()
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = pkg,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            val updated = (authStore.allowedNotificationPackages - pkg).toSortedSet()
-                                            authStore.allowedNotificationPackages = updated
-                                            allowedPackages = updated.toList()
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "削除",
-                                            tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .selectable(
+                                            selected = meteredSyncMode == mode,
+                                            onClick = {
+                                                meteredSyncMode = mode
+                                                authStore.meteredSyncMode = mode
+                                                onMeteredSyncModeChanged(mode)
+                                                pcClient.notifyNetworkStatus()
+                                            },
+                                            role = Role.RadioButton,
                                         )
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    RadioButton(
+                                        selected = meteredSyncMode == mode,
+                                        onClick = null,
+                                        colors = RadioButtonDefaults.colors(
+                                            selectedColor = MaterialTheme.colorScheme.primary,
+                                            unselectedColor = extra.off,
+                                        ),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(text = mode.label, fontWeight = FontWeight.Medium)
+                                        Text(text = mode.description, fontSize = 13.sp, color = extra.mute)
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // PC からのスマホ画面操作（PayPay 両立・ワイヤレス ADB 案内）
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "PC からのスマホ画面操作・シームレスカーソル",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "ユーザー補助は使用せず（PayPay 等の金融アプリと完全両立）、ワイヤレスデバッグ（ADB / UHID）だけで PC からの画面操作・シームレスカーソルを行います。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ワイヤレスデバッグ設定",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "開発者向けオプション → ワイヤレスデバッグを ON にして PC と連携できます",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                SettingsSub.HIST -> {
+                    HistoryList(history)
+                }
+
+                SettingsSub.SYNC -> {
+                    LfCard {
+                        Column {
+                            SwitchRow(
+                                label = "バックグラウンド常駐サービス",
+                                description = "PC からのファイル・APK 受信や自動接続を常時待機します",
+                                checked = serviceEnabled,
+                                onCheckedChange = { checked ->
+                                    serviceEnabled = checked
+                                    authStore.serviceEnabled = checked
+                                    onServiceToggle(checked)
+                                },
+                            )
+                            RowDivider()
+                            SwitchRow(
+                                label = "ユニバーサルクリップボード同期",
+                                description = "PC とスマホ間でテキスト・画像を自動同期し、アプリ復帰時にも変化を送信します",
+                                checked = clipboardSyncEnabled,
+                                onCheckedChange = { checked ->
+                                    clipboardSyncEnabled = checked
+                                    authStore.clipboardSyncEnabled = checked
+                                },
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            val openedDev = runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+
+                SettingsSub.NOTIF -> {
+                    LfCard {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("通知アクセス権限")
+                                    Text(
+                                        text = if (hasNotificationAccess) "許可済み" else "未許可（通知の転送には許可が必要です）",
+                                        fontSize = 13.sp,
+                                        color = if (hasNotificationAccess) extra.okText else MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                LfButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
                                     },
+                                    height = 40.dp,
+                                    container = Color.Transparent,
+                                    horizontalPadding = 14.dp,
+                                ) { LfButtonLabel("権限設定を開く", size = 13) }
+                            }
+                            RowDivider()
+                            SwitchRow(
+                                label = "通知ミラーリング",
+                                description = "受信通知・OTP 認証コードを PC へ転送し、簡易返信に対応します",
+                                checked = notificationMirrorEnabled,
+                                onCheckedChange = { checked ->
+                                    notificationMirrorEnabled = checked
+                                    authStore.notificationMirrorEnabled = checked
+                                },
+                            )
+                            RowDivider()
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(text = "転送対象の範囲", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                LfSegmented(
+                                    segments = listOf(LfSegment("すべてのアプリ"), LfSegment("許可アプリ限定")),
+                                    selectedIndex = if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) 1 else 0,
+                                    onSelect = { index ->
+                                        val value = if (index == 1) AuthStore.FILTER_MODE_ALLOWLIST else AuthStore.FILTER_MODE_ALL
+                                        notificationFilterMode = value
+                                        authStore.notificationFilterMode = value
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    segmentHeight = 38.dp,
+                                    outerRadius = 12.dp,
+                                    innerRadius = 9.dp,
                                 )
-                                true
-                            }.getOrDefault(false)
-                            if (!openedDev) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_DEVICE_INFO_SETTINGS).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        },
+
+                                if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        LfTextField(
+                                            value = packageInput,
+                                            onValueChange = { packageInput = it },
+                                            placeholder = "パッケージ名（例 jp.naver.line.android）",
+                                            height = 44.dp,
+                                            containerColor = MaterialTheme.colorScheme.background,
+                                            contentDescription = "パッケージ名",
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        LfButton(
+                                            onClick = {
+                                                val pkg = packageInput.trim()
+                                                if (pkg.isNotEmpty()) {
+                                                    val updated = (authStore.allowedNotificationPackages + pkg).toSortedSet()
+                                                    authStore.allowedNotificationPackages = updated
+                                                    allowedPackages = updated.toList()
+                                                    packageInput = ""
+                                                }
+                                            },
+                                            enabled = packageInput.isNotBlank(),
+                                            height = 44.dp,
+                                            container = MaterialTheme.colorScheme.primary,
+                                            content = MaterialTheme.colorScheme.onPrimary,
+                                            border = null,
+                                            description = "追加",
+                                            horizontalPadding = 0.dp,
+                                            modifier = Modifier.width(48.dp),
+                                        ) { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp)) }
+                                    }
+
+                                    if (allowedPackages.isEmpty()) {
+                                        Text(
+                                            text = "許可パッケージが未登録のため通知は転送されません",
+                                            fontSize = 13.sp,
+                                            color = extra.mute,
+                                        )
+                                    } else {
+                                        allowedPackages.forEach { pkg ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(extra.surface2)
+                                                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = pkg,
+                                                    fontSize = 13.sp,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        val updated = (authStore.allowedNotificationPackages - pkg).toSortedSet()
+                                                        authStore.allowedNotificationPackages = updated
+                                                        allowedPackages = updated.toList()
+                                                    },
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Delete,
+                                                        contentDescription = "$pkg を削除",
+                                                        tint = extra.danger,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsSub.REMOTE -> {
+                    LfCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(text = "ポインタ感度", fontSize = 15.sp)
+                            Slider(
+                                value = pointerSensitivity,
+                                onValueChange = {
+                                    pointerSensitivity = it
+                                    authStore.pointerSensitivity = it
+                                },
+                                valueRange = 0.5f..3.0f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = extra.surface2,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { stateDescription = "${String.format(Locale.US, "%.1f", pointerSensitivity)} 倍" },
+                            )
+                            Text(
+                                text = "${String.format(Locale.US, "%.1f", pointerSensitivity)}x",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                modifier = Modifier.width(40.dp),
+                            )
+                        }
+                    }
+                }
+
+                SettingsSub.PHONE -> {
+                    LfCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("ワイヤレスデバッグ設定")
+                                Text(
+                                    text = "開発者向けオプション → ワイヤレスデバッグを ON",
+                                    fontSize = 13.sp,
+                                    color = extra.mute,
+                                )
+                            }
+                            LfButton(
+                                onClick = {
+                                    val openedDev = runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            },
+                                        )
+                                        true
+                                    }.getOrDefault(false)
+                                    if (!openedDev) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_DEVICE_INFO_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
+                                height = 40.dp,
+                                container = Color.Transparent,
+                                horizontalPadding = 14.dp,
+                            ) { LfButtonLabel("開発者オプション", size = 13) }
+                        }
+                    }
+                }
+
+                SettingsSub.PAIR -> {
+                    val infoRows = buildList {
+                        add("端末 ID" to authStore.getOrCreateDeviceId())
+                        add("自端末 TLS 指紋" to "${deviceFingerprint.take(16)}...")
+                        if (isPaired) {
+                            add("ペアリング先 PC" to (authStore.pcName ?: "-"))
+                            add("PC TLS 指紋" to "${authStore.pcCertFingerprint?.take(16) ?: "-"}...")
+                        } else {
+                            add("状態" to "未ペアリング")
+                        }
+                    }
+                    LfCard {
+                        Column {
+                            infoRows.forEachIndexed { index, (label, value) ->
+                                if (index > 0) RowDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(text = label, fontSize = 14.sp)
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        text = value,
+                                        fontSize = 13.sp,
+                                        color = extra.mute,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(2f, fill = false),
                                     )
                                 }
                             }
-                        },
-                    ) {
-                        Text("開発者オプション")
-                    }
-                }
-            }
-        }
-
-        // ペアリング・セキュリティ情報
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "端末・ペアリング情報",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "端末 ID: ${authStore.getOrCreateDeviceId()}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = "自端末 TLS 指紋: ${deviceFingerprint.take(16)}...",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (isPaired) {
-                    Text(
-                        text = "ペアリング先 PC: ${authStore.pcName ?: "-"}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        text = "PC TLS 指紋: ${authStore.pcCertFingerprint?.take(16) ?: "-"}...",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                } else {
-                    Text(
-                        text = "状態: 未ペアリング",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenPairing,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(if (isPaired) "再ペアリング" else "ペアリングする")
-                    }
-                    if (isPaired) {
-                        Button(
-                            onClick = { showUnpairDialog = true },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("ペアリング解除")
                         }
+                    }
+                    LfButton(
+                        onClick = onOpenPairing,
+                        height = 52.dp,
+                        radius = 16.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { LfButtonLabel(if (isPaired) "再ペアリング" else "ペアリングする", size = 15) }
+                    if (isPaired) {
+                        LfButton(
+                            onClick = { showUnpairDialog = true },
+                            height = 52.dp,
+                            radius = 16.dp,
+                            content = extra.danger,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { LfButtonLabel("ペアリング解除", size = 15) }
                     }
                 }
             }
@@ -628,5 +705,216 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+private class SettingsRow(
+    val icon: ImageVector,
+    val label: String,
+    val summary: String,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun SettingsGroup(title: String, rows: List<SettingsRow>) {
+    val extra = LinkFlowTheme.extra
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = extra.mute,
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+        )
+        LfCard {
+            Column {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) RowDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 60.dp)
+                            .semantics { role = Role.Button }
+                            .clickable(onClick = row.onClick)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(extra.priSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = row.icon,
+                                contentDescription = null,
+                                tint = extra.priText,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = row.label, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = row.summary,
+                                fontSize = 13.sp,
+                                color = extra.mute,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = extra.mute,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(LinkFlowTheme.extra.line),
+    )
+}
+
+@Composable
+private fun LabeledField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "",
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(text = label, fontSize = 13.sp, color = LinkFlowTheme.extra.mute)
+        LfTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = placeholder,
+            containerColor = MaterialTheme.colorScheme.background,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+            contentDescription = label,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    label: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val extra = LinkFlowTheme.extra
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label)
+            Text(text = description, fontSize = 13.sp, color = extra.mute)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = extra.off,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun HistoryList(history: List<PcClient.TransferHistoryItem>) {
+    val extra = LinkFlowTheme.extra
+    val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    LfCard {
+        if (history.isEmpty()) {
+            Text(
+                text = "まだ送受信の履歴はありません",
+                fontSize = 14.sp,
+                color = extra.mute,
+                modifier = Modifier.padding(16.dp),
+            )
+        } else {
+            Column {
+                history.forEachIndexed { index, item ->
+                    if (index > 0) RowDivider()
+                    val outgoing = item.direction == PcClient.Direction.OUTGOING
+                    val chipBg = when {
+                        !item.success -> MaterialTheme.colorScheme.errorContainer
+                        outgoing -> extra.priSoft
+                        else -> extra.okSoft
+                    }
+                    val chipInk = when {
+                        !item.success -> MaterialTheme.colorScheme.error
+                        outgoing -> extra.priText
+                        else -> extra.ok
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(chipBg)
+                                .semantics { stateDescription = item.direction.label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (outgoing) "↑" else "↓",
+                                color = chipInk,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.direction.label} / ${item.kindLabel}・${item.detail}",
+                                fontSize = 13.sp,
+                                color = if (item.success) extra.mute else MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = timeFormat.format(Date(item.timestampMillis)),
+                            fontSize = 13.sp,
+                            color = extra.mute,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

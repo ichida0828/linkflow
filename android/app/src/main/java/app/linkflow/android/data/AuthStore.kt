@@ -57,6 +57,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_METERED_SYNC_MODE = "metered_sync_mode"
         private const val KEY_DATA_SAVER_ON_METERED = "data_saver_on_metered"
         private const val KEY_SERVICE_ENABLED = "service_enabled"
+        private const val KEY_POINTER_SENSITIVITY = "pointer_sensitivity"
         private const val KEY_CLIPBOARD_SYNC_ENABLED = "clipboard_sync_enabled"
         private const val KEY_NOTIFICATION_MIRROR_ENABLED = "notification_mirror_enabled"
         private const val KEY_NOTIFICATION_FILTER_MODE = "notification_filter_mode"
@@ -141,6 +142,11 @@ class AuthStore(private val prefs: SharedPreferences) {
 
     fun shouldSuppressAutoPhotoPush(networkIsMetered: Boolean): Boolean =
         networkIsMetered && meteredSyncMode == MeteredSyncMode.MANUAL_ONLY
+
+    /** リモコン（タッチパッド）のポインタ感度。設定画面のスライダーで変更する */
+    var pointerSensitivity: Float
+        get() = prefs.getFloat(KEY_POINTER_SENSITIVITY, 1.5f).coerceIn(0.5f, 3.0f)
+        set(value) = prefs.edit().putFloat(KEY_POINTER_SENSITIVITY, value.coerceIn(0.5f, 3.0f)).apply()
 
     var serviceEnabled: Boolean
         get() = prefs.getBoolean(KEY_SERVICE_ENABLED, true)

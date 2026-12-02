@@ -1,17 +1,16 @@
 package app.linkflow.android.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -38,29 +36,14 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.ModeStandby
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,33 +51,39 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import app.linkflow.android.data.ClipboardHelper
+import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.PcScreenViewerClient
 import app.linkflow.android.data.Protocol
+import app.linkflow.android.ui.theme.LinkFlowTheme
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -117,23 +106,54 @@ private const val SCROLL_VERTICAL_GAIN = 3.2f
 private const val SCROLL_HORIZONTAL_GAIN = -2.5f
 private const val SCROLL_SEND_THRESHOLD = 24
 
-@OptIn(ExperimentalLayoutApi::class)
+private class KeyDef(
+    val icon: ImageVector,
+    val label: String,
+    val description: String,
+    val key: String,
+)
+
+private val keyDefs = listOf(
+    KeyDef(LinkFlowIcons.Enter, "Enter", "Enter（決定・改行）", "enter"),
+    KeyDef(Icons.AutoMirrored.Filled.Backspace, "BS", "BackSpace（1文字消す）", "backspace"),
+    KeyDef(LinkFlowIcons.Escape, "Esc", "Esc（取り消し）", "escape"),
+    KeyDef(Icons.Default.ContentCopy, "コピー", "コピー（Ctrl+C）", "copy"),
+    KeyDef(Icons.Default.ContentPaste, "貼り付け", "貼り付け（Ctrl+V）", "paste"),
+    KeyDef(LinkFlowIcons.AltTab, "Alt+Tab", "Alt+Tab（ウィンドウ切替）", "alt_tab"),
+)
+
+/** タッチパッドの背景に敷く細かい点（モックの radial-gradient 相当） */
+private fun Modifier.dotGrid(color: Color): Modifier = drawBehind {
+    val step = 18.dp.toPx()
+    val radius = 0.7.dp.toPx()
+    var y = step / 2f
+    while (y < size.height) {
+        var x = step / 2f
+        while (x < size.width) {
+            drawCircle(color = color, radius = radius, center = Offset(x, y))
+            x += step
+        }
+        y += step
+    }
+}
+
 @Composable
 fun RemoteControlScreen(
     isPaired: Boolean,
-    connectionState: PcClient.ConnectionState,
-    clipboardHelper: ClipboardHelper,
     pcClient: PcClient,
     pcScreenViewerClient: PcScreenViewerClient,
+    authStore: AuthStore,
     onOpenPairing: () -> Unit,
+    onPointerBusyChange: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val extra = LinkFlowTheme.extra
 
-    var selectedSubTab by remember { mutableIntStateOf(0) }
-    var sensitivity by remember { mutableFloatStateOf(1.5f) }
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    // ポインタ感度は設定画面で変更し AuthStore に保存される。ここでは読むだけ
+    val sensitivity = remember { authStore.pointerSensitivity }
     var textInput by remember { mutableStateOf("") }
-    var isSendingClipboard by remember { mutableStateOf(false) }
     var isSendingText by remember { mutableStateOf(false) }
     var isDragLocked by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -144,6 +164,14 @@ fun RemoteControlScreen(
     val currentSensitivity by rememberUpdatedState(sensitivity)
     val latestDragLocked by rememberUpdatedState(isDragLocked)
     val latestRemoteInputError by pcClient.lastRemoteInputError.collectAsState()
+
+    // ポインタ操作中は親のページャー（左右スワイプ）も止める
+    LaunchedEffect(isPointerBusy) {
+        onPointerBusyChange(isPointerBusy)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onPointerBusyChange(false) }
+    }
 
     LaunchedEffect(latestRemoteInputError) {
         val err = latestRemoteInputError
@@ -189,70 +217,78 @@ fun RemoteControlScreen(
         }
     }
 
+    fun sendText() {
+        val content = textInput
+        if (content.isEmpty() || isSendingText) return
+        if (!isPaired) {
+            feedbackMessage = false to "先に PC とペアリングしてください"
+            return
+        }
+        scope.launch {
+            isSendingText = true
+            val res = pcClient.sendRemoteInput(Protocol.RemoteInputCommand.TextInput(content))
+            isSendingText = false
+            if (res.isSuccess) {
+                textInput = ""
+                feedbackMessage = true to "テキストを送信しました"
+            } else {
+                feedbackMessage = false to (res.exceptionOrNull()?.message ?: "テキスト送信に失敗しました")
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .verticalScroll(scrollState, enabled = !isPointerBusy),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .verticalScroll(scrollState, enabled = !isPointerBusy)
+            .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 80.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "PC リモコン",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = when (connectionState.status) {
-                        PcClient.ConnectionStatus.CONNECTED ->
-                            "接続中: ${connectionState.pcName ?: "PC"}（${connectionState.transport.displayLabel}）"
-                        PcClient.ConnectionStatus.CONNECTING -> "PC へ接続中..."
-                        PcClient.ConnectionStatus.DISCONNECTED ->
-                            if (isPaired) "未接続（操作時に REST フォールバックを試行）" else "未ペアリング"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!isPaired) {
-                Button(onClick = onOpenPairing) {
-                    Text("ペアリング")
-                }
-            }
+            Text(
+                text = "リモコン",
+                fontSize = 26.sp,
+                lineHeight = 29.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            LfSegmented(
+                segments = listOf(
+                    LfSegment("パッド", LinkFlowIcons.Pad),
+                    LfSegment("ミラー", LinkFlowIcons.Mirror),
+                ),
+                selectedIndex = selectedSubTab,
+                onSelect = { selectedSubTab = it },
+                modifier = Modifier.width(210.dp),
+            )
         }
 
-        // モード切替タブ（タッチパッド / PC画面ミラー）
-        TabRow(selectedTabIndex = selectedSubTab) {
-            Tab(
-                selected = selectedSubTab == 0,
-                onClick = { selectedSubTab = 0 },
-                text = { Text("タッチパッド") },
-                icon = { Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
-            Tab(
-                selected = selectedSubTab == 1,
-                onClick = { selectedSubTab = 1 },
-                text = { Text("PC画面ミラー") },
-                icon = { Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            )
+        if (!isPaired) {
+            LfButton(
+                onClick = onOpenPairing,
+                height = 40.dp,
+                container = extra.priSoft,
+                content = extra.priText,
+                border = null,
+                modifier = Modifier.fillMaxWidth(),
+            ) { LfButtonLabel("PC とペアリングする") }
         }
 
         if (feedbackMessage != null) {
             val (ok, msg) = feedbackMessage!!
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (ok) Color(0xFFDCFCE7) else MaterialTheme.colorScheme.errorContainer,
+                color = if (ok) extra.okSoft else MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     text = msg,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (ok) Color(0xFF14532D) else MaterialTheme.colorScheme.onErrorContainer,
+                    color = if (ok) extra.okText else MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
@@ -266,25 +302,7 @@ fun RemoteControlScreen(
                 textInput = textInput,
                 onTextInputChange = { textInput = it },
                 isSendingText = isSendingText,
-                onSendText = {
-                    val content = textInput
-                    if (content.isEmpty() || isSendingText) return@PcScreenMirrorSection
-                    if (!isPaired) {
-                        feedbackMessage = false to "先に PC とペアリングしてください"
-                        return@PcScreenMirrorSection
-                    }
-                    scope.launch {
-                        isSendingText = true
-                        val res = pcClient.sendRemoteInput(Protocol.RemoteInputCommand.TextInput(content))
-                        isSendingText = false
-                        if (res.isSuccess) {
-                            textInput = ""
-                            feedbackMessage = true to "テキストを送信しました"
-                        } else {
-                            feedbackMessage = false to (res.exceptionOrNull()?.message ?: "テキスト送信に失敗しました")
-                        }
-                    }
-                },
+                onSendText = { sendText() },
                 onSendCommand = { cmd -> sendCommand(cmd) },
                 onPointerInteractionChanged = { busy -> isPointerBusy = busy },
                 onOpenPairing = onOpenPairing,
@@ -292,62 +310,27 @@ fun RemoteControlScreen(
             return@Column
         }
 
-        // クリップボード即送信ボタン
-        Button(
-            onClick = {
-                if (isSendingClipboard) return@Button
-                if (!isPaired) {
-                    feedbackMessage = false to "先に PC とペアリングしてください"
-                    return@Button
-                }
-                scope.launch {
-                    isSendingClipboard = true
-                    val result = clipboardHelper.syncCurrentClipboardToPc(pcClient, force = true)
-                    isSendingClipboard = false
-                    feedbackMessage = when (result) {
-                        is ClipboardHelper.SyncResult.SentText -> true to "クリップボードのテキストを PC へ送信しました"
-                        is ClipboardHelper.SyncResult.SentImage -> true to "クリップボードの画像を PC へ送信しました"
-                        ClipboardHelper.SyncResult.Empty -> false to "送信できるテキストまたは画像がありません"
-                        ClipboardHelper.SyncResult.IgnoredByLoopGuard -> true to "直前に同期した内容と同一です"
-                        is ClipboardHelper.SyncResult.Failed -> false to "送信失敗: ${result.reason}"
-                    }
-                }
-            },
-            enabled = !isSendingClipboard,
-            modifier = Modifier.fillMaxWidth(),
+        // タッチパッド（1本指移動・タップ左クリック・2本指タップ右クリック・2本指スクロール）
+        // 下端に左/右クリックボタンを内蔵する
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(270.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(extra.pad)
+                .dotGrid(extra.padMute.copy(alpha = 0.2f))
+                .border(
+                    width = 2.dp,
+                    color = if (isDragLocked) extra.dragBorder else Color.Transparent,
+                    shape = RoundedCornerShape(20.dp),
+                ),
         ) {
-            if (isSendingClipboard) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(Modifier.width(8.dp))
-            } else {
-                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text("スマホのクリップボードを PC へ即送信")
-        }
-
-        // タッチパッド領域（1本指移動・タップ左クリック・2本指タップ右クリック・2本指スクロール）
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF0F172A),
-                    border = BorderStroke(
-                        width = if (isDragLocked) 2.5.dp else 1.5.dp,
-                        color = if (isDragLocked) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .pointerInput(isPaired) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "タッチパッド" }
+                    .pointerInput(isPaired) {
                             awaitEachGesture {
                                 val firstDown = awaitFirstDown(requireUnconsumed = false)
                                 isPointerBusy = true
@@ -476,336 +459,242 @@ fun RemoteControlScreen(
                                     isPointerBusy = false
                                 }
                             }
-                        },
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.TouchApp,
-                                contentDescription = null,
-                                tint = if (isDragLocked) Color(0xFFFCD34D) else Color.White.copy(alpha = 0.7f),
-                                modifier = Modifier.size(32.dp),
-                            )
-                            Text(
-                                text = if (isDragLocked) "タッチパッド（ドラッグ固定中）" else "タッチパッド",
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "1本指: 移動・タップで左クリック / 2本指: スクロール・タップで右クリック",
-                                color = Color.White.copy(alpha = 0.72f),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                    }
-                }
-
-                // 左/右クリックボタン
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            if (isDragLocked) isDragLocked = false
-                            sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left"))
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("左クリック")
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "right"))
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("右クリック")
-                    }
-                }
-
-                // ダブルクリック・ドラッグ固定ボタン
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (isDragLocked) isDragLocked = false
-                            sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left", doubleClick = true))
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("ダブルクリック")
-                    }
                     if (isDragLocked) {
-                        Button(
-                            onClick = {
-                                isDragLocked = false
-                                sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = false))
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFD97706),
-                            ),
-                            modifier = Modifier.weight(1f),
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = extra.dragSoft,
                         ) {
-                            Text("ドラッグ解除（左離す）")
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                if (!isPaired) {
-                                    feedbackMessage = false to "先に PC とペアリングしてください"
-                                    return@OutlinedButton
-                                }
-                                isDragLocked = true
-                                sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = true))
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("ドラッグ固定（左押し）")
+                            Text(
+                                text = "ドラッグ固定中（左ボタン押しっぱなし）",
+                                color = extra.dragInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            )
                         }
                     }
+                    Text(text = "1本指: 移動・タップで左クリック", color = extra.padMute, fontSize = 13.sp)
+                    Text(text = "2本指: スクロール・タップで右クリック", color = extra.padMute, fontSize = 13.sp)
                 }
+            }
 
-                // 感度スライダー
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("ポインタ感度", style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            text = String.format("%.1fx", sensitivity),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Slider(
-                        value = sensitivity,
-                        onValueChange = { sensitivity = it },
-                        valueRange = 0.5f..3.0f,
-                    )
+            // 左/右クリックボタン（マウスの左半分・右半分を塗ったアイコン）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(extra.padLine),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                PadClickButton(
+                    icon = LinkFlowIcons.MouseLeft,
+                    label = "左クリック",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (isDragLocked) isDragLocked = false
+                        sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left"))
+                    },
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(extra.padLine),
+                )
+                PadClickButton(
+                    icon = LinkFlowIcons.MouseRight,
+                    label = "右クリック",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "right"))
+                    },
+                )
+            }
+        }
+
+        // ダブルクリック・ドラッグ固定
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LfButton(
+                onClick = {
+                    if (isDragLocked) isDragLocked = false
+                    sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left", doubleClick = true))
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                LfButtonIcon(LinkFlowIcons.DoubleClick)
+                LfButtonLabel("ダブルクリック")
+            }
+            if (isDragLocked) {
+                LfButton(
+                    onClick = {
+                        isDragLocked = false
+                        sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = false))
+                    },
+                    container = extra.dragSoft,
+                    content = extra.dragInk,
+                    border = extra.dragBorder,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    LfButtonIcon(LinkFlowIcons.DragLock)
+                    LfButtonLabel("ドラッグ固定を解除")
+                }
+            } else {
+                LfButton(
+                    onClick = {
+                        if (!isPaired) {
+                            feedbackMessage = false to "先に PC とペアリングしてください"
+                            return@LfButton
+                        }
+                        isDragLocked = true
+                        sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = true))
+                    },
+                    container = extra.surface2,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    LfButtonIcon(LinkFlowIcons.DragLock)
+                    LfButtonLabel("ドラッグ固定")
                 }
             }
         }
 
-        // 特殊キー
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        // キー 3×2（アイコン＋文字）
+        keyDefs.chunked(3).forEach { rowKeys ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "キーボード・ショートカット",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("enter")) }) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardReturn, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Enter")
-                    }
-                    OutlinedButton(onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("backspace")) }) {
-                        Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("BS")
-                    }
-                    OutlinedButton(onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("escape")) }) {
-                        Text("Esc")
-                    }
-                    OutlinedButton(onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("copy")) }) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("コピー")
-                    }
-                    OutlinedButton(onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("paste")) }) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("貼り付け")
-                    }
-                    OutlinedButton(onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("alt_tab")) }) {
-                        Text("Alt+Tab")
+                rowKeys.forEach { k ->
+                    LfButton(
+                        onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
+                        height = 42.dp,
+                        description = k.description,
+                        horizontalPadding = 4.dp,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        LfButtonIcon(k.icon, size = 17.dp)
+                        LfButtonLabel(k.label, size = 13, weight = FontWeight.Medium)
                     }
                 }
+            }
+        }
 
-                // 矢印キー
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("left")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "左")
-                    }
-                    FilledTonalButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("up")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上")
-                    }
-                    FilledTonalButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("down")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下")
-                    }
-                    FilledTonalButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress("right")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "右")
-                    }
-                }
+        // 矢印キー
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                Triple(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "左キー", "left"),
+                Triple(Icons.Default.KeyboardArrowUp, "上キー", "up"),
+                Triple(Icons.Default.KeyboardArrowDown, "下キー", "down"),
+                Triple(Icons.AutoMirrored.Filled.KeyboardArrowRight, "右キー", "right"),
+            ).forEach { (icon, desc, key) ->
+                LfButton(
+                    onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(key)) },
+                    height = 42.dp,
+                    container = extra.priSoft,
+                    content = extra.priText,
+                    border = null,
+                    description = desc,
+                    modifier = Modifier.weight(1f),
+                ) { LfButtonIcon(icon) }
             }
         }
 
         // 日本語テキスト送信欄
-        TextInputCard(
+        PcTextSendRow(
             textInput = textInput,
             onTextInputChange = { textInput = it },
             isSendingText = isSendingText,
-            onSend = {
-                val content = textInput
-                if (content.isEmpty() || isSendingText) return@TextInputCard
-                if (!isPaired) {
-                    feedbackMessage = false to "先に PC とペアリングしてください"
-                    return@TextInputCard
-                }
-                scope.launch {
-                    isSendingText = true
-                    val res = pcClient.sendRemoteInput(
-                        Protocol.RemoteInputCommand.TextInput(content),
-                    )
-                    isSendingText = false
-                    if (res.isSuccess) {
-                        textInput = ""
-                        feedbackMessage = true to "テキストを送信しました"
-                    } else {
-                        feedbackMessage = false to (res.exceptionOrNull()?.message ?: "テキスト送信に失敗しました")
-                    }
-                }
-            },
+            onSend = { sendText() },
+            fieldHeight = 46.dp,
         )
 
-        // メディア・音量操作
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "メディア・音量",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.Media("prev")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.SkipPrevious, contentDescription = "前へ")
-                    }
-                    FilledTonalButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.Media("play_pause")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "再生/一時停止")
-                    }
-                    FilledTonalButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.Media("next")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "次へ")
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.Media("vol_down")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("音量−")
-                    }
-                    OutlinedButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.Media("vol_mute")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("消音")
-                    }
-                    OutlinedButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.Media("vol_up")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("音量＋")
-                    }
-                }
+        // メディア・音量（アイコンのみ 1 列）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val media = listOf(
+                Triple(Icons.Default.SkipPrevious, "前の曲", "prev"),
+                Triple(LinkFlowIcons.PlayPause, "再生・一時停止", "play_pause"),
+                Triple(Icons.Default.SkipNext, "次の曲", "next"),
+                Triple(Icons.AutoMirrored.Filled.VolumeDown, "音量を下げる", "vol_down"),
+                Triple(Icons.AutoMirrored.Filled.VolumeOff, "消音", "vol_mute"),
+                Triple(Icons.AutoMirrored.Filled.VolumeUp, "音量を上げる", "vol_up"),
+            )
+            media.forEach { (icon, desc, cmd) ->
+                val primary = cmd == "play_pause"
+                LfButton(
+                    onClick = { sendCommand(Protocol.RemoteInputCommand.Media(cmd)) },
+                    height = 44.dp,
+                    container = if (primary) MaterialTheme.colorScheme.primary else extra.surface2,
+                    content = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    border = null,
+                    description = desc,
+                    horizontalPadding = 0.dp,
+                    modifier = Modifier.weight(1f),
+                ) { LfButtonIcon(icon) }
             }
         }
 
-        // PC ロック・スリープ（確認ダイアログ付き）
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            modifier = Modifier.fillMaxWidth(),
+        // PC 電源操作（スクロール先。確認ダイアログ付き）
+        Column(
+            modifier = Modifier.padding(top = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Text(
+                text = "PC 電源操作",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = extra.mute,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "PC 電源操作",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                LfButton(
+                    onClick = { pendingPowerAction = PendingPowerAction.LOCK },
+                    height = 48.dp,
+                    radius = 14.dp,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    OutlinedButton(
-                        onClick = { pendingPowerAction = PendingPowerAction.LOCK },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("PC をロック")
-                    }
-                    Button(
-                        onClick = { pendingPowerAction = PendingPowerAction.SLEEP },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.ModeStandby, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("スリープ")
-                    }
+                    LfButtonIcon(Icons.Default.Lock)
+                    LfButtonLabel("PC をロック", size = 15)
+                }
+                LfButton(
+                    onClick = { pendingPowerAction = PendingPowerAction.SLEEP },
+                    height = 48.dp,
+                    radius = 14.dp,
+                    container = extra.sleepButton,
+                    content = Color.White,
+                    border = null,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    LfButtonIcon(LinkFlowIcons.Moon)
+                    LfButtonLabel("スリープ", size = 15)
                 }
             }
+            Text(
+                text = "どちらも実行前に確認が出ます",
+                fontSize = 12.sp,
+                color = extra.mute,
+            )
         }
     }
 
@@ -835,6 +724,31 @@ fun RemoteControlScreen(
 }
 
 @Composable
+private fun PadClickButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val extra = LinkFlowTheme.extra
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        contentColor = extra.padInk,
+        modifier = modifier.fillMaxHeight(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Text(text = label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 private fun PcScreenMirrorSection(
     isPaired: Boolean,
     pcClient: PcClient,
@@ -847,6 +761,7 @@ private fun PcScreenMirrorSection(
     onPointerInteractionChanged: (Boolean) -> Unit,
     onOpenPairing: () -> Unit,
 ) {
+    val extra = LinkFlowTheme.extra
     val viewerStatus by pcScreenViewerClient.status.collectAsState()
     val currentFrame by pcScreenViewerClient.currentFrame.collectAsState()
     var isFullscreenMirror by remember { mutableStateOf(false) }
@@ -861,157 +776,161 @@ private fun PcScreenMirrorSection(
         }
     }
 
-    // 制御バー（接続状態・画質切替・拡大表示・停止/再接続）
-    Card(modifier = Modifier.fillMaxWidth()) {
+    // 制御バー（接続状態・停止/再接続・画質切替）
+    LfCard(radius = 22.dp) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "状態: ${viewerStatus.state.displayLabel}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val detail = when {
-                        !isPaired -> "PC とペアリングすると画面を表示できます"
-                        viewerStatus.errorMessage != null -> viewerStatus.errorMessage!!
-                        currentFrame != null ->
-                            "解像度 ${currentFrame!!.width}x${currentFrame!!.height}（${if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) "省データ" else "標準"}）"
-                        else -> "PC からの映像待機中..."
-                    }
-                    Text(
-                        text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (viewerStatus.errorMessage != null) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-
-                if (!isPaired) {
-                    Button(onClick = onOpenPairing) {
-                        Text("ペアリング")
-                    }
-                } else if (viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTED ||
-                    viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTING
-                ) {
-                    OutlinedButton(onClick = { pcScreenViewerClient.disconnect() }) {
-                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("停止")
-                    }
-                } else {
-                    Button(onClick = { pcScreenViewerClient.connect() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("再接続")
-                    }
-                }
-            }
-
-            // 画質切替（標準 / 省データ）＋ 拡大表示ボタン
-            Row(
-                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val isNormal = viewerStatus.quality != Protocol.SCREEN_QUALITY_LOW
-                if (isNormal) {
-                    Button(
-                        onClick = { pcScreenViewerClient.setQuality(Protocol.SCREEN_QUALITY_NORMAL) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("標準画質")
-                    }
-                    OutlinedButton(
-                        onClick = { pcScreenViewerClient.setQuality(Protocol.SCREEN_QUALITY_LOW) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("省データ")
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = { pcScreenViewerClient.setQuality(Protocol.SCREEN_QUALITY_NORMAL) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("標準画質")
-                    }
-                    Button(
-                        onClick = { pcScreenViewerClient.setQuality(Protocol.SCREEN_QUALITY_LOW) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("省データ")
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTED) {
+                                extra.ok
+                            } else {
+                                extra.disconnected.color
+                            },
+                        ),
+                )
+                Text(
+                    text = viewerStatus.state.displayLabel,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val detail = when {
+                    !isPaired -> "PC とペアリングすると画面を表示できます"
+                    viewerStatus.errorMessage != null -> viewerStatus.errorMessage!!
+                    currentFrame != null -> "${currentFrame!!.width}×${currentFrame!!.height} を縮小"
+                    else -> "PC からの映像待機中..."
                 }
-                FilledTonalButton(
-                    onClick = { isFullscreenMirror = true },
-                    enabled = currentFrame != null,
+                Text(
+                    text = detail,
+                    fontSize = 13.sp,
+                    color = if (viewerStatus.errorMessage != null) MaterialTheme.colorScheme.error else extra.mute,
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (!isPaired) {
+                LfButton(
+                    onClick = onOpenPairing,
+                    container = MaterialTheme.colorScheme.primary,
+                    content = MaterialTheme.colorScheme.onPrimary,
+                    border = null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { LfButtonLabel("ペアリング") }
+            } else {
+                val active = viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTED ||
+                    viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTING
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Default.Fullscreen, contentDescription = "拡大表示", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("拡大")
+                    LfButton(
+                        onClick = { pcScreenViewerClient.disconnect() },
+                        enabled = active,
+                        container = Color.Transparent,
+                        modifier = Modifier.weight(1f),
+                    ) { LfButtonLabel("停止") }
+                    LfButton(
+                        onClick = { pcScreenViewerClient.connect() },
+                        container = Color.Transparent,
+                        modifier = Modifier.weight(1f),
+                    ) { LfButtonLabel("再接続") }
                 }
+            }
+
+            // 画質切替（標準 / 省データ）
+            LfSegmented(
+                segments = listOf(LfSegment("標準画質"), LfSegment("省データ")),
+                selectedIndex = if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) 1 else 0,
+                onSelect = { index ->
+                    pcScreenViewerClient.setQuality(
+                        if (index == 1) Protocol.SCREEN_QUALITY_LOW else Protocol.SCREEN_QUALITY_NORMAL,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                segmentHeight = 36.dp,
+                outerRadius = 12.dp,
+                innerRadius = 9.dp,
+            )
+        }
+    }
+
+    // ライブ PC 画面表示＋絶対座標タッチ領域（右上に拡大ボタン）
+    Box(modifier = Modifier.fillMaxWidth()) {
+        PcMirrorCanvas(
+            isPaired = isPaired,
+            pcClient = pcClient,
+            viewerStatus = viewerStatus,
+            currentFrame = currentFrame,
+            onSendCommand = onSendCommand,
+            onPointerInteractionChanged = onPointerInteractionChanged,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f),
+        )
+        LfButton(
+            onClick = { isFullscreenMirror = true },
+            enabled = currentFrame != null,
+            height = 40.dp,
+            container = Color.Black.copy(alpha = 0.7f),
+            content = Color.White,
+            border = null,
+            description = "拡大して操作",
+            horizontalPadding = 0.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .width(40.dp),
+        ) {
+            Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+    }
+
+    Text(
+        text = "タップ＝クリック・2回タップ＝ダブルクリック・長押し＝右クリック・なぞる＝ドラッグ・2本指＝スクロール",
+        fontSize = 13.sp,
+        color = extra.mute,
+    )
+
+    // クイックキー（Enter / BS / Esc）＋文字入力バー
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        keyDefs.take(3).forEach { k ->
+            LfButton(
+                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
+                height = 42.dp,
+                description = k.description,
+                horizontalPadding = 4.dp,
+                modifier = Modifier.weight(1f),
+            ) {
+                LfButtonIcon(k.icon, size = 17.dp)
+                LfButtonLabel(k.label, size = 13, weight = FontWeight.Medium)
             }
         }
     }
 
-    // ライブ PC 画面表示＋絶対座標タッチ領域
-    PcMirrorCanvas(
-        isPaired = isPaired,
-        pcClient = pcClient,
-        viewerStatus = viewerStatus,
-        currentFrame = currentFrame,
-        onSendCommand = onSendCommand,
-        onPointerInteractionChanged = onPointerInteractionChanged,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(340.dp),
-    )
-
-    Text(
-        text = "操作ヒント: タップ=左クリック・ダブルタップ=ダブルクリック・長押し=右クリック・ドラッグ=移動/選択・2本指=スクロール",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-
-    // クイックキー＋文字入力バー
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedButton(
-            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("enter")) },
-            modifier = Modifier.weight(1f),
-        ) {
-            Text("Enter")
-        }
-        OutlinedButton(
-            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("backspace")) },
-            modifier = Modifier.weight(1f),
-        ) {
-            Text("BS")
-        }
-        OutlinedButton(
-            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("escape")) },
-            modifier = Modifier.weight(1f),
-        ) {
-            Text("Esc")
+    LfCard(radius = 22.dp) {
+        Box(modifier = Modifier.padding(14.dp)) {
+            PcTextSendRow(
+                textInput = textInput,
+                onTextInputChange = onTextInputChange,
+                isSendingText = isSendingText,
+                onSend = onSendText,
+                fieldHeight = 48.dp,
+            )
         }
     }
-
-    TextInputCard(
-        textInput = textInput,
-        onTextInputChange = onTextInputChange,
-        isSendingText = isSendingText,
-        onSend = onSendText,
-    )
 
     if (isFullscreenMirror) {
         Dialog(
@@ -1019,7 +938,7 @@ private fun PcScreenMirrorSection(
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Surface(
-                color = Color(0xFF020617),
+                color = Color.Black,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Column(
@@ -1034,20 +953,19 @@ private fun PcScreenMirrorSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("enter")) },
-                            ) {
-                                Text("Enter", color = Color.White)
-                            }
-                            OutlinedButton(
-                                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("backspace")) },
-                            ) {
-                                Text("BS", color = Color.White)
-                            }
-                            OutlinedButton(
-                                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("escape")) },
-                            ) {
-                                Text("Esc", color = Color.White)
+                            keyDefs.take(3).forEach { k ->
+                                LfButton(
+                                    onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
+                                    height = 40.dp,
+                                    container = Color.Transparent,
+                                    content = Color.White,
+                                    border = extra.padLine,
+                                    description = k.description,
+                                    horizontalPadding = 10.dp,
+                                ) {
+                                    LfButtonIcon(k.icon, size = 16.dp)
+                                    LfButtonLabel(k.label, size = 13)
+                                }
                             }
                         }
                         IconButton(onClick = { isFullscreenMirror = false }) {
@@ -1077,6 +995,51 @@ private fun PcScreenMirrorSection(
 }
 
 @Composable
+private fun PcTextSendRow(
+    textInput: String,
+    onTextInputChange: (String) -> Unit,
+    isSendingText: Boolean,
+    onSend: () -> Unit,
+    fieldHeight: androidx.compose.ui.unit.Dp,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LfTextField(
+            value = textInput,
+            onValueChange = onTextInputChange,
+            placeholder = "PC へ入力する文字（日本語可）",
+            height = fieldHeight,
+            contentDescription = "PC へ入力する文字",
+            modifier = Modifier.weight(1f),
+        )
+        LfButton(
+            onClick = onSend,
+            enabled = textInput.isNotEmpty() && !isSendingText,
+            height = fieldHeight,
+            container = MaterialTheme.colorScheme.primary,
+            content = MaterialTheme.colorScheme.onPrimary,
+            border = null,
+            description = "PC へ送信",
+            horizontalPadding = 0.dp,
+            modifier = Modifier.width(54.dp),
+        ) {
+            if (isSendingText) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            } else {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun PcMirrorCanvas(
     isPaired: Boolean,
     pcClient: PcClient,
@@ -1095,8 +1058,8 @@ private fun PcMirrorCanvas(
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF0B1120),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        color = LinkFlowTheme.extra.pad,
+        border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .onSizeChanged { canvasSize = it }
@@ -1299,46 +1262,6 @@ private fun PcMirrorCanvas(
                         color = Color.White.copy(alpha = 0.72f),
                         style = MaterialTheme.typography.labelSmall,
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TextInputCard(
-    textInput: String,
-    onTextInputChange: (String) -> Unit,
-    isSendingText: Boolean,
-    onSend: () -> Unit,
-) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "テキスト入力送信（日本語可）",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = textInput,
-                    onValueChange = onTextInputChange,
-                    label = { Text("PC へ入力する文字") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = onSend,
-                    enabled = textInput.isNotEmpty() && !isSendingText,
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "送信", modifier = Modifier.size(18.dp))
                 }
             }
         }

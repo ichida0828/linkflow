@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.LinkFlow" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- ライト: 起動時のちらつき防止のため windowBackground を画面の背景色に合わせる -->
+    <style name="Theme.LinkFlow" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF5F5F7</item>
+    </style>
 
     <!-- クイック設定タイル・通知アクションからクリップボードを読み取るための透明テーマ -->
     <style name="Theme.LinkFlow.Transparent" parent="android:Theme.Material.Light.NoActionBar">
