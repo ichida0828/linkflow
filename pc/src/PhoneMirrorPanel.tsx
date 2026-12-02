@@ -63,7 +63,7 @@ const GLOBAL_BUTTONS: Array<{ command: PhoneGlobalActionCommand; label: string }
 ];
 
 export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => {
-  const [mode, setMode] = useState<MirrorMode>('standard');
+  const [mode, setMode] = useState<MirrorMode>('scrcpy');
   const [quality, setQuality] = useState<ScreenQuality>('normal');
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const [textInput, setTextInput] = useState('');
@@ -76,6 +76,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const [frameCount, setFrameCount] = useState(0);
   const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus>(state.scrcpyStatus);
   const [scrcpyBusy, setScrcpyBusy] = useState(false);
+  const [adbAddressInput, setAdbAddressInput] = useState(state.settings.wirelessAdbAddress || '');
+  const [showAdbPairForm, setShowAdbPairForm] = useState(false);
+  const [adbPairAddrInput, setAdbPairAddrInput] = useState('');
+  const [adbPairCodeInput, setAdbPairCodeInput] = useState('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointerStartRef = useRef<PointerStart | null>(null);
@@ -84,6 +88,12 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   useEffect(() => {
     setScrcpyStatus(state.scrcpyStatus);
   }, [state.scrcpyStatus]);
+
+  useEffect(() => {
+    if (state.settings.wirelessAdbAddress) {
+      setAdbAddressInput(state.settings.wirelessAdbAddress);
+    }
+  }, [state.settings.wirelessAdbAddress]);
 
   useEffect(() => {
     if (!state.phoneScreenState.active) {
@@ -320,6 +330,96 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     }
   };
 
+  const handleLaunchScrcpyCursor = async () => {
+    setScrcpyBusy(true);
+    try {
+      const next = await window.linkflow.launchScrcpyCursor();
+      setScrcpyStatus(next);
+      showToast('UHID シームレスカーソルを起動しました（左 Alt キーで PC 側へ戻ります）');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+      const refreshed = await window.linkflow.getScrcpyStatus().catch(() => null);
+      if (refreshed) setScrcpyStatus(refreshed);
+    } finally {
+      setScrcpyBusy(false);
+    }
+  };
+
+  const handleStopScrcpyCursor = async () => {
+    setScrcpyBusy(true);
+    try {
+      const next = await window.linkflow.stopScrcpyCursor();
+      setScrcpyStatus(next);
+      showToast('UHID シームレスカーソルを停止しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScrcpyBusy(false);
+    }
+  };
+
+  const handleAdbConnect = async () => {
+    const addr = adbAddressInput.trim();
+    if (!addr) {
+      showToast('接続先の IP:ポート（例: 192.168.11.20:5555）を入力してください');
+      return;
+    }
+    setScrcpyBusy(true);
+    try {
+      const next = await window.linkflow.adbConnect(addr);
+      setScrcpyStatus(next);
+      showToast(`ADB 接続しました: ${addr}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScrcpyBusy(false);
+    }
+  };
+
+  const handleAdbDisconnect = async () => {
+    setScrcpyBusy(true);
+    try {
+      const next = await window.linkflow.adbDisconnect();
+      setScrcpyStatus(next);
+      showToast('ワイヤレス ADB 接続を切断しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScrcpyBusy(false);
+    }
+  };
+
+  const handleAdbEnableTcpip = async () => {
+    setScrcpyBusy(true);
+    try {
+      const targetIp = state.connection.activeHost ?? state.pairedDevice?.lastLanIp ?? undefined;
+      const res = await window.linkflow.adbEnableTcpip(targetIp);
+      setScrcpyStatus(res.status);
+      if (res.address) setAdbAddressInput(res.address);
+      showToast(res.detail);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScrcpyBusy(false);
+    }
+  };
+
+  const handleAdbPair = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adbPairAddrInput.trim() || !adbPairCodeInput.trim()) return;
+    setScrcpyBusy(true);
+    try {
+      const res = await window.linkflow.adbPair(adbPairAddrInput.trim(), adbPairCodeInput.trim());
+      setAdbPairCodeInput('');
+      setShowAdbPairForm(false);
+      showToast(`ペアリング成功: ${res.output}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScrcpyBusy(false);
+    }
+  };
+
   const displayWidth = frameResolution?.width || state.phoneScreenState.width;
   const displayHeight = frameResolution?.height || state.phoneScreenState.height;
 
@@ -330,18 +430,18 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
         <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <button
-              className={`btn ${mode === 'standard' ? 'btn-primary' : ''}`}
-              type="button"
-              onClick={() => setMode('standard')}
-            >
-              標準モード（ADB 不要）
-            </button>
-            <button
               className={`btn ${mode === 'scrcpy' ? 'btn-primary' : ''}`}
               type="button"
               onClick={() => setMode('scrcpy')}
             >
-              高画質モード（scrcpy）
+              ワイヤレス ADB / scrcpy（PayPay対応・推奨）
+            </button>
+            <button
+              className={`btn ${mode === 'standard' ? 'btn-primary' : ''}`}
+              type="button"
+              onClick={() => setMode('standard')}
+            >
+              ユーザー補助モード（PayPay制限あり）
             </button>
           </div>
 
@@ -352,7 +452,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
                   ? state.phoneScreenState.active
                     ? 'ok'
                     : ''
-                  : scrcpyStatus.running
+                  : scrcpyStatus.running || scrcpyStatus.cursorRunning
                     ? 'ok'
                     : ''
               }`}
@@ -362,8 +462,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
                 ? `ミラーリング中${displayWidth > 0 ? ` (${displayWidth}×${displayHeight})` : ''}`
                 : '停止中'
               : scrcpyStatus.running
-                ? 'scrcpy 起動中'
-                : 'scrcpy 待機中'}
+                ? 'scrcpy 画面操作中'
+                : scrcpyStatus.cursorRunning
+                  ? 'UHID カーソル稼働中'
+                  : 'scrcpy 待機中'}
           </div>
         </div>
 
@@ -517,122 +619,251 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
           </div>
         </div>
       ) : (
-        <div className="card">
-          <div
-            className="row"
-            style={{ justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 14 }}
-          >
-            <div>
-              <h2 className="card-title" style={{ margin: 0 }}>
-                高画質モード（scrcpy 連携）
-              </h2>
-              <div className="muted" style={{ marginTop: 4 }}>
-                USB / ワイヤレス ADB 経由で低遅延・60fps の独立ウィンドウを開きます
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="card">
+            <div
+              className="row"
+              style={{ justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 14, gap: 10 }}
+            >
+              <div>
+                <h2 className="card-title" style={{ margin: 0 }}>
+                  ワイヤレス ADB / scrcpy（PayPay 両立・推奨）
+                </h2>
+                <div className="muted" style={{ marginTop: 4 }}>
+                  ユーザー補助 OFF のまま 60fps 画面操作と UHID シームレスカーソル（日本語入力対応）を利用します
+                </div>
+              </div>
+
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={scrcpyBusy}
+                  onClick={() => void handleRefreshScrcpy()}
+                >
+                  状態を再確認
+                </button>
+                {scrcpyStatus.running ? (
+                  <button
+                    className="btn btn-danger"
+                    type="button"
+                    disabled={scrcpyBusy}
+                    onClick={() => void handleStopScrcpy()}
+                  >
+                    画面ミラーを停止
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    disabled={scrcpyBusy || !scrcpyStatus.installed}
+                    onClick={() => void handleLaunchScrcpy()}
+                  >
+                    {scrcpyBusy ? '起動中...' : 'スマホ画面ミラーリングを起動'}
+                  </button>
+                )}
+                {scrcpyStatus.cursorRunning ? (
+                  <button
+                    className="btn btn-danger"
+                    type="button"
+                    disabled={scrcpyBusy}
+                    onClick={() => void handleStopScrcpyCursor()}
+                  >
+                    UHID カーソルを停止
+                  </button>
+                ) : (
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={scrcpyBusy || !scrcpyStatus.installed}
+                    onClick={() => void handleLaunchScrcpyCursor()}
+                  >
+                    シームレスカーソルのみ起動（映像なし）
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="row" style={{ gap: 8 }}>
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>scrcpy 実行ファイル</div>
+                <div className="mono muted" style={{ marginTop: 4 }}>
+                  {scrcpyStatus.executablePath ?? '未検出'}
+                </div>
+              </div>
+              <span className="pill">
+                <span className={`pill-dot ${scrcpyStatus.installed ? 'ok' : 'err'}`} />
+                {scrcpyStatus.installed ? '導入済み' : '未導入'}
+              </span>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600 }}>ADB 接続状況</div>
+                <div className="mono muted" style={{ marginTop: 4 }}>
+                  {scrcpyStatus.adbDevices.length > 0
+                    ? `接続端末: ${scrcpyStatus.adbDevices.join(', ')}`
+                    : scrcpyStatus.adbAvailable
+                      ? 'ADB オンライン端末なし（下からワイヤレス接続してください）'
+                      : 'adb コマンド未検出'}
+                </div>
+              </div>
+              <span className="pill">
+                <span
+                  className={`pill-dot ${
+                    scrcpyStatus.adbDevices.length > 0
+                      ? 'ok'
+                      : scrcpyStatus.adbAvailable
+                        ? 'warn'
+                        : 'err'
+                  }`}
+                />
+                {scrcpyStatus.adbDevices.length > 0
+                  ? `${scrcpyStatus.adbDevices.length} 台接続`
+                  : '未接続'}
+              </span>
+            </div>
+
+            {scrcpyStatus.lastError && (
+              <div
+                className="pill"
+                style={{
+                  marginTop: 12,
+                  borderRadius: 8,
+                  borderColor: 'var(--err)',
+                  color: '#fca5a5',
+                  width: '100%'
+                }}
+              >
+                {scrcpyStatus.lastError}
+              </div>
+            )}
+
+            {scrcpyStatus.guideMessage && (
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: 12,
+                  borderRadius: 8,
+                  background: 'var(--bg)',
+                  border: '1px solid var(--border)',
+                  fontSize: 13,
+                  lineHeight: 1.6
+                }}
+              >
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>接続ガイド（PayPay 完全両立）</div>
+                <div className="muted">{scrcpyStatus.guideMessage}</div>
+              </div>
+            )}
+          </div>
+
+          <div className="card">
+            <h3 className="card-title" style={{ marginBottom: 6 }}>
+              ワイヤレス ADB 接続（ケーブル不要）
+            </h3>
+            <div className="muted" style={{ marginBottom: 10 }}>
+              Xperia の「設定 → システム → 開発者向けオプション → ワイヤレスデバッグ」で表示される「IP アドレスとポート」を入力して接続します。
+            </div>
+
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <input
+                className="input mono"
+                style={{ flex: 1, minWidth: 220 }}
+                placeholder="例: 192.168.11.20:38451 または 192.168.11.20:5555"
+                value={adbAddressInput}
+                onChange={(e) => setAdbAddressInput(e.target.value)}
+              />
+              {(state.connection.activeHost || state.pairedDevice?.lastLanIp) && (
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => {
+                    const ip = state.connection.activeHost ?? state.pairedDevice?.lastLanIp ?? '';
+                    if (ip) setAdbAddressInput(`${ip}:5555`);
+                  }}
+                >
+                  Xperia IP (:5555) を入力
+                </button>
+              )}
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={scrcpyBusy || !adbAddressInput.trim()}
+                onClick={() => void handleAdbConnect()}
+              >
+                接続
+              </button>
               <button
                 className="btn"
                 type="button"
                 disabled={scrcpyBusy}
-                onClick={() => void handleRefreshScrcpy()}
+                onClick={() => void handleAdbDisconnect()}
               >
-                状態を再確認
+                切断
               </button>
-              {scrcpyStatus.running ? (
-                <button
-                  className="btn btn-danger"
-                  type="button"
-                  disabled={scrcpyBusy}
-                  onClick={() => void handleStopScrcpy()}
-                >
-                  scrcpy を停止
-                </button>
-              ) : (
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  disabled={scrcpyBusy || !scrcpyStatus.installed}
-                  onClick={() => void handleLaunchScrcpy()}
-                >
-                  {scrcpyBusy ? '起動中...' : 'scrcpy を起動'}
-                </button>
-              )}
             </div>
+
+            <div className="row" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+              <button
+                className="btn"
+                type="button"
+                disabled={scrcpyBusy || scrcpyStatus.adbDevices.length === 0}
+                onClick={() => void handleAdbEnableTcpip()}
+              >
+                USB → Wi-Fi (ポート5555) 固定化
+              </button>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => setShowAdbPairForm((prev) => !prev)}
+              >
+                {showAdbPairForm ? '初回ペアリング欄を閉じる' : '初回のみ: 6桁コードでペアリングする'}
+              </button>
+            </div>
+
+            {showAdbPairForm && (
+              <form
+                onSubmit={(e) => void handleAdbPair(e)}
+                style={{
+                  marginTop: 12,
+                  padding: 12,
+                  borderRadius: 8,
+                  background: 'var(--bg)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8
+                }}
+              >
+                <div className="muted">
+                  Android の「ワイヤレスデバッグ → ペアリングコードによるデバイスのペア設定」に表示された「IP:ポート」と「6桁の Wi-Fi ペアリングコード」を入力してください（1 回ペアリングすれば以降は上の「接続」だけで繋がります）。
+                </div>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    className="input mono"
+                    style={{ flex: 1, minWidth: 190 }}
+                    placeholder="ペアリング用 IP:ポート（例: 192.168.11.20:41234）"
+                    value={adbPairAddrInput}
+                    onChange={(e) => setAdbPairAddrInput(e.target.value)}
+                  />
+                  <input
+                    className="input mono"
+                    style={{ width: 160 }}
+                    placeholder="6桁コード"
+                    value={adbPairCodeInput}
+                    onChange={(e) => setAdbPairCodeInput(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-primary"
+                    type="submit"
+                    disabled={scrcpyBusy || !adbPairAddrInput.trim() || !adbPairCodeInput.trim()}
+                  >
+                    ペアリング実行
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
-
-          <div className="setting-row">
-            <div>
-              <div style={{ fontWeight: 600 }}>scrcpy 実行ファイル</div>
-              <div className="mono muted" style={{ marginTop: 4 }}>
-                {scrcpyStatus.executablePath ?? '未検出'}
-              </div>
-            </div>
-            <span className="pill">
-              <span className={`pill-dot ${scrcpyStatus.installed ? 'ok' : 'err'}`} />
-              {scrcpyStatus.installed ? '導入済み' : '未導入'}
-            </span>
-          </div>
-
-          <div className="setting-row">
-            <div>
-              <div style={{ fontWeight: 600 }}>ADB 接続状況</div>
-              <div className="mono muted" style={{ marginTop: 4 }}>
-                {scrcpyStatus.adbDevices.length > 0
-                  ? `接続端末: ${scrcpyStatus.adbDevices.join(', ')}`
-                  : scrcpyStatus.adbAvailable
-                    ? 'ADB オンライン端末なし'
-                    : 'adb コマンド未検出'}
-              </div>
-            </div>
-            <span className="pill">
-              <span
-                className={`pill-dot ${
-                  scrcpyStatus.adbDevices.length > 0
-                    ? 'ok'
-                    : scrcpyStatus.adbAvailable
-                      ? 'warn'
-                      : 'err'
-                }`}
-              />
-              {scrcpyStatus.adbDevices.length > 0
-                ? `${scrcpyStatus.adbDevices.length} 台接続`
-                : '未接続'}
-            </span>
-          </div>
-
-          {scrcpyStatus.lastError && (
-            <div
-              className="pill"
-              style={{
-                marginTop: 12,
-                borderRadius: 8,
-                borderColor: 'var(--err)',
-                color: '#fca5a5',
-                width: '100%'
-              }}
-            >
-              {scrcpyStatus.lastError}
-            </div>
-          )}
-
-          {scrcpyStatus.guideMessage && (
-            <div
-              style={{
-                marginTop: 14,
-                padding: 12,
-                borderRadius: 8,
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-                fontSize: 13,
-                lineHeight: 1.6
-              }}
-            >
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>導入・接続ガイド</div>
-              <div className="muted">{scrcpyStatus.guideMessage}</div>
-            </div>
-          )}
         </div>
       )}
     </div>

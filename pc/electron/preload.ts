@@ -126,6 +126,32 @@ const api: LinkFlowBridgeApi = {
 
   getScrcpyStatus: () => ipcRenderer.invoke('linkflow:get-scrcpy-status') as Promise<ScrcpyStatus>,
 
+  adbPair: (hostPort: string, pairingCode: string) =>
+    ipcRenderer.invoke('linkflow:adb-pair', hostPort, pairingCode) as Promise<{
+      ok: boolean;
+      output: string;
+    }>,
+
+  adbConnect: (hostPort: string) =>
+    ipcRenderer.invoke('linkflow:adb-connect', hostPort) as Promise<ScrcpyStatus>,
+
+  adbDisconnect: (hostPort?: string) =>
+    ipcRenderer.invoke('linkflow:adb-disconnect', hostPort) as Promise<ScrcpyStatus>,
+
+  adbEnableTcpip: (targetIp?: string) =>
+    ipcRenderer.invoke('linkflow:adb-enable-tcpip', targetIp) as Promise<{
+      ok: boolean;
+      address: string | null;
+      status: ScrcpyStatus;
+      detail: string;
+    }>,
+
+  launchScrcpyCursor: () =>
+    ipcRenderer.invoke('linkflow:launch-scrcpy-cursor') as Promise<ScrcpyStatus>,
+
+  stopScrcpyCursor: () =>
+    ipcRenderer.invoke('linkflow:stop-scrcpy-cursor') as Promise<ScrcpyStatus>,
+
   toggleSeamlessCursor: () =>
     ipcRenderer.invoke('linkflow:toggle-seamless-cursor') as Promise<SeamlessCursorStatus>,
 

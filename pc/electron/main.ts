@@ -59,6 +59,7 @@ import type {
   PhoneScreenStateSnapshot,
   PhotoTrayItem,
   ScanResultInfo,
+  SeamlessCursorStatus,
   TransferRecord
 } from './types';
 
@@ -237,6 +238,7 @@ class LinkFlowAppController {
       triggerMode: initialSettings.seamlessCursorTriggerMode,
       side: initialSettings.seamlessCursorSide,
       hotkey: initialSettings.seamlessCursorHotkey,
+      backend: initialSettings.seamlessCursorBackend,
       preloadPath: this.preloadPath,
       devServerUrl: this.devServerUrl,
       distHtmlPath: this.distHtmlPath,
@@ -247,6 +249,14 @@ class LinkFlowAppController {
       },
       onEvent: (command) => {
         this.server?.sendWsSeamlessCursorEvent(command);
+      },
+      onExternalTrigger: () => {
+        void this.performLaunchScrcpyCursor().catch((err) => {
+          notifySimple(
+            'LinkFlow シームレスカーソル',
+            err instanceof Error ? err.message : String(err)
+          );
+        });
       }
     });
 
@@ -485,6 +495,13 @@ class LinkFlowAppController {
       tetheringGatewayIp: net.tetheringGatewayIp
     };
 
+    const cursorStatus = this.seamlessCursor.getStatus();
+    const scrcpyCached = this.scrcpyManager.getCachedStatus();
+    const effectiveSeamlessCursor: SeamlessCursorStatus =
+      cursorStatus.backend === 'scrcpy_uhid'
+        ? { ...cursorStatus, active: scrcpyCached.cursorRunning }
+        : cursorStatus;
+
     return {
       pcId: identity.pcId,
       pcName: identity.pcName,
@@ -498,8 +515,8 @@ class LinkFlowAppController {
       clipboardHistory: this.clipboardSync.getHistory(),
       findPhoneActive: this.findPhoneActive,
       phoneScreenState: { ...this.phoneScreenState },
-      scrcpyStatus: this.scrcpyManager.getCachedStatus(),
-      seamlessCursor: this.seamlessCursor.getStatus(),
+      scrcpyStatus: scrcpyCached,
+      seamlessCursor: effectiveSeamlessCursor,
       pendingScanRequestId: this.pendingScanRequestId,
       latestScanResult: this.latestScanResult ? { ...this.latestScanResult } : null
     };
@@ -665,20 +682,56 @@ class LinkFlowAppController {
       if (seamlessAcc !== quickAcc) {
         try {
           globalShortcut.register(seamlessAcc, () => {
-            if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
+            void this.performToggleSeamlessCursor().catch((err) => {
               notifySimple(
-                'LinkFlow',
-                'Android 端末と WebSocket 接続できていないためシームレスカーソルを開始できません'
+                'LinkFlow シームレスカーソル',
+                err instanceof Error ? err.message : String(err)
               );
-              return;
-            }
-            this.seamlessCursor.toggle();
+            });
           });
         } catch {
           // 無効なキー指定時などは無視
         }
       }
     }
+  }
+
+  private async performLaunchScrcpyCursor() {
+    const status = await this.scrcpyManager.getStatus();
+    const settings = this.security.getSettings();
+    if (status.adbDevices.length === 0 && settings.wirelessAdbAddress.trim()) {
+      await this.scrcpyManager.adbConnect(settings.wirelessAdbAddress.trim());
+    }
+    return this.scrcpyManager.launchSeamlessCursor();
+  }
+
+  private async performToggleSeamlessCursor(): Promise<SeamlessCursorStatus> {
+    const settings = this.security.getSettings();
+    if (settings.seamlessCursorBackend === 'scrcpy_uhid') {
+      const current = this.scrcpyManager.getCachedStatus();
+      if (current.cursorRunning) {
+        await this.scrcpyManager.stopSeamlessCursor();
+      } else {
+        await this.performLaunchScrcpyCursor();
+      }
+      return this.getSnapshot().seamlessCursor;
+    }
+
+    if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
+      throw new Error(
+        'Android 端末と WebSocket 接続できていません。スマホで LinkFlow を開いて接続状態を確認してください。'
+      );
+    }
+    this.seamlessCursor.toggle();
+    return this.getSnapshot().seamlessCursor;
+  }
+
+  private async performExitSeamlessCursor(): Promise<SeamlessCursorStatus> {
+    if (this.scrcpyManager.getCachedStatus().cursorRunning) {
+      await this.scrcpyManager.stopSeamlessCursor();
+    }
+    this.seamlessCursor.exit('manual');
+    return this.getSnapshot().seamlessCursor;
   }
 
   private async performRequestCameraScan(
@@ -1083,14 +1136,19 @@ class LinkFlowAppController {
         partial.seamlessCursorEnabled !== undefined ||
         partial.seamlessCursorTriggerMode !== undefined ||
         partial.seamlessCursorSide !== undefined ||
-        partial.seamlessCursorHotkey !== undefined
+        partial.seamlessCursorHotkey !== undefined ||
+        partial.seamlessCursorBackend !== undefined
       ) {
         this.seamlessCursor.updateSettings({
           enabled: updated.seamlessCursorEnabled,
           triggerMode: updated.seamlessCursorTriggerMode,
           side: updated.seamlessCursorSide,
-          hotkey: updated.seamlessCursorHotkey
+          hotkey: updated.seamlessCursorHotkey,
+          backend: updated.seamlessCursorBackend
         });
+        if (!updated.seamlessCursorEnabled && this.scrcpyManager.getCachedStatus().cursorRunning) {
+          void this.scrcpyManager.stopSeamlessCursor();
+        }
       }
       if (
         partial.edgeDropEnabled !== undefined ||
@@ -1282,20 +1340,41 @@ class LinkFlowAppController {
 
     ipcMain.handle('linkflow:get-scrcpy-status', () => this.scrcpyManager.getStatus());
 
-    ipcMain.handle('linkflow:toggle-seamless-cursor', () => {
-      if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
-        throw new Error(
-          'Android 端末と WebSocket 接続できていません。スマホで LinkFlow を開いて接続状態を確認してください。'
-        );
-      }
-      this.seamlessCursor.toggle();
-      return this.seamlessCursor.getStatus();
+    ipcMain.handle('linkflow:adb-pair', (_event, hostPort: string, pairingCode: string) =>
+      this.scrcpyManager.adbPair(hostPort, pairingCode)
+    );
+
+    ipcMain.handle('linkflow:adb-connect', async (_event, hostPort: string) => {
+      const status = await this.scrcpyManager.adbConnect(hostPort);
+      this.security.updateSettings({ wirelessAdbAddress: hostPort.trim() });
+      this.broadcastState();
+      return status;
     });
 
-    ipcMain.handle('linkflow:exit-seamless-cursor', () => {
-      this.seamlessCursor.exit('manual');
-      return this.seamlessCursor.getStatus();
+    ipcMain.handle('linkflow:adb-disconnect', (_event, hostPort?: string) =>
+      this.scrcpyManager.adbDisconnect(hostPort)
+    );
+
+    ipcMain.handle('linkflow:adb-enable-tcpip', async (_event, targetIp?: string) => {
+      const res = await this.scrcpyManager.enableTcpip5555(targetIp);
+      if (res.address) {
+        this.security.updateSettings({ wirelessAdbAddress: res.address });
+        this.broadcastState();
+      }
+      return res;
     });
+
+    ipcMain.handle('linkflow:launch-scrcpy-cursor', () => this.performLaunchScrcpyCursor());
+
+    ipcMain.handle('linkflow:stop-scrcpy-cursor', () =>
+      this.scrcpyManager.stopSeamlessCursor()
+    );
+
+    ipcMain.handle('linkflow:toggle-seamless-cursor', () =>
+      this.performToggleSeamlessCursor()
+    );
+
+    ipcMain.handle('linkflow:exit-seamless-cursor', () => this.performExitSeamlessCursor());
 
     ipcMain.on(
       'linkflow:seamless-cursor-event',
@@ -1394,19 +1473,17 @@ class LinkFlowAppController {
           }
         },
         {
-          label: this.seamlessCursor.isActive()
+          label: this.getSnapshot().seamlessCursor.active
             ? 'シームレスカーソルを終了'
             : 'シームレスカーソルを開始',
           enabled: settings.seamlessCursorEnabled,
           click: () => {
-            if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
+            void this.performToggleSeamlessCursor().catch((err) => {
               notifySimple(
-                'LinkFlow',
-                'Android 端末と WebSocket 接続できていないためシームレスカーソルを開始できません'
+                'LinkFlow シームレスカーソル',
+                err instanceof Error ? err.message : String(err)
               );
-              return;
-            }
-            this.seamlessCursor.toggle();
+            });
           }
         },
         {

@@ -14,6 +14,9 @@ import type {
 /** モバイル回線（5G＋Tailscale）時の同期モード */
 export type MeteredSyncMode = 'thumbnail_only' | 'full_sync' | 'manual_only';
 
+/** Phase 4 拡張: シームレスカーソルの動作方式 */
+export type SeamlessCursorBackend = 'scrcpy_uhid' | 'accessibility';
+
 /** PC アプリの設定 */
 export interface AppSettings {
   photosDir: string;
@@ -44,6 +47,8 @@ export interface AppSettings {
   seamlessCursorTriggerMode: SeamlessCursorTriggerMode;
   seamlessCursorHotkey: string;
   seamlessCursorSide: SeamlessCursorSide;
+  seamlessCursorBackend: SeamlessCursorBackend;
+  wirelessAdbAddress: string;
 }
 
 /** 永続化するペアリング済み Android 端末情報（内部用・authToken 含む） */
@@ -157,6 +162,7 @@ export interface ScrcpyStatus {
   installed: boolean;
   executablePath: string | null;
   running: boolean;
+  cursorRunning: boolean;
   adbAvailable: boolean;
   adbDevices: string[];
   guideMessage: string | null;
@@ -177,6 +183,7 @@ export interface SeamlessCursorStatus {
   triggerMode: SeamlessCursorTriggerMode;
   side: SeamlessCursorSide;
   hotkey: string;
+  backend: SeamlessCursorBackend;
 }
 
 /** Phase 4: ネットワーク診断の個別チェック結果 */
@@ -257,6 +264,17 @@ export interface LinkFlowBridgeApi {
   launchScrcpy(): Promise<ScrcpyStatus>;
   stopScrcpy(): Promise<ScrcpyStatus>;
   getScrcpyStatus(): Promise<ScrcpyStatus>;
+  adbPair(hostPort: string, pairingCode: string): Promise<{ ok: boolean; output: string }>;
+  adbConnect(hostPort: string): Promise<ScrcpyStatus>;
+  adbDisconnect(hostPort?: string): Promise<ScrcpyStatus>;
+  adbEnableTcpip(targetIp?: string): Promise<{
+    ok: boolean;
+    address: string | null;
+    status: ScrcpyStatus;
+    detail: string;
+  }>;
+  launchScrcpyCursor(): Promise<ScrcpyStatus>;
+  stopScrcpyCursor(): Promise<ScrcpyStatus>;
   // Phase 4 IPC
   toggleSeamlessCursor(): Promise<SeamlessCursorStatus>;
   exitSeamlessCursor(): Promise<SeamlessCursorStatus>;

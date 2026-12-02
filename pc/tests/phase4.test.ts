@@ -511,27 +511,35 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     expect(defaults.seamlessCursorTriggerMode).toBe('hotkey_only');
     expect(defaults.seamlessCursorHotkey).toBe(DEFAULT_SEAMLESS_CURSOR_HOTKEY);
     expect(defaults.seamlessCursorSide).toBe('right');
+    expect(defaults.seamlessCursorBackend).toBe('scrcpy_uhid');
+    expect(defaults.wirelessAdbAddress).toBe('');
 
     // 正常更新
     const updated = manager.updateSettings({
       seamlessCursorEnabled: false,
       seamlessCursorTriggerMode: 'edge_dwell',
       seamlessCursorHotkey: 'Alt+Shift+Right',
-      seamlessCursorSide: 'left'
+      seamlessCursorSide: 'left',
+      seamlessCursorBackend: 'accessibility',
+      wirelessAdbAddress: '  192.168.11.20:5555  '
     });
     expect(updated.seamlessCursorEnabled).toBe(false);
     expect(updated.seamlessCursorTriggerMode).toBe('edge_dwell');
     expect(updated.seamlessCursorHotkey).toBe('Alt+Shift+Right');
     expect(updated.seamlessCursorSide).toBe('left');
+    expect(updated.seamlessCursorBackend).toBe('accessibility');
+    expect(updated.wirelessAdbAddress).toBe('192.168.11.20:5555');
 
     // 不正値・空文字は安全に既定値へ正規化される
     const normalized = manager.updateSettings({
       seamlessCursorTriggerMode: 'invalid_mode' as never,
       seamlessCursorSide: 'top' as never,
+      seamlessCursorBackend: 'invalid_backend' as never,
       seamlessCursorHotkey: '   '
     });
     expect(normalized.seamlessCursorTriggerMode).toBe('hotkey_only');
     expect(normalized.seamlessCursorSide).toBe('right');
+    expect(normalized.seamlessCursorBackend).toBe('scrcpy_uhid');
     expect(normalized.seamlessCursorHotkey).toBe(DEFAULT_SEAMLESS_CURSOR_HOTKEY);
   });
 });

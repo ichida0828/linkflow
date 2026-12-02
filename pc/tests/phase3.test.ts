@@ -318,6 +318,95 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
     expect((await manager.getStatus()).running).toBe(false);
   });
 
+  it('ScrcpyManager はワイヤレス ADB 操作と UHID シームレスカーソルを正しく管理する', async () => {
+    const tempRoot = createTempDir('linkflow-scrcpy-uhid-');
+    cleanups.push(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+
+    const fakeExecutable = path.join(tempRoot, 'scrcpy.exe');
+    const existingFiles = new Set<string>([fakeExecutable]);
+    const security = new SecurityManager({
+      storageDir: path.join(tempRoot, 'store'),
+      pcName: 'TEST-PC',
+      safeStorageOverride: null,
+      defaultSettings: { scrcpyPath: fakeExecutable }
+    });
+
+    const execCalls: Array<{ cmd: string; args: string[] }> = [];
+    const spawnCalls: Array<{ cmd: string; args: string[] }> = [];
+    let adbDevicesOut = 'List of devices attached\n';
+
+    const manager = new ScrcpyManager({
+      getSettings: () => security.getSettings(),
+      projectRootDir: tempRoot,
+      fileExists: (p) => existingFiles.has(p),
+      execRunner: async (cmd, args) => {
+        execCalls.push({ cmd, args });
+        if (args[0] === 'devices') return { stdout: adbDevicesOut, stderr: '' };
+        if (args[0] === 'pair') return { stdout: `Successfully paired to ${args[1]}`, stderr: '' };
+        if (args[0] === 'connect') {
+          adbDevicesOut = `List of devices attached\n${args[1]}\tdevice\n`;
+          return { stdout: `connected to ${args[1]}`, stderr: '' };
+        }
+        if (args[0] === 'disconnect') {
+          adbDevicesOut = 'List of devices attached\n';
+          return { stdout: 'disconnected everything', stderr: '' };
+        }
+        if (args.includes('tcpip')) return { stdout: 'restarting in TCP mode port: 5555', stderr: '' };
+        throw new Error('unexpected exec');
+      },
+      spawnRunner: (cmd, args) => {
+        spawnCalls.push({ cmd, args });
+        const listeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+        const proc: ScrcpyChildProcessLike = {
+          killed: false,
+          on(event, listener) {
+            if (event === 'exit') {
+              listeners.push(listener as (code: number | null, signal: NodeJS.Signals | null) => void);
+            }
+            return proc;
+          },
+          kill() {
+            proc.killed = true;
+            for (const fn of listeners) fn(0, null);
+            return true;
+          }
+        };
+        return proc;
+      },
+      platform: 'win32'
+    });
+
+    const pairRes = await manager.adbPair('192.168.11.20:41234', '123456');
+    expect(pairRes.ok).toBe(true);
+    expect(execCalls.some((c) => c.args[0] === 'pair' && c.args[1] === '192.168.11.20:41234')).toBe(
+      true
+    );
+
+    const connStatus = await manager.adbConnect('192.168.11.20:38451');
+    expect(connStatus.adbDevices).toEqual(['192.168.11.20:38451']);
+
+    const cursorStatus = await manager.launchSeamlessCursor();
+    expect(cursorStatus.cursorRunning).toBe(true);
+    expect(cursorStatus.running).toBe(false);
+    expect(spawnCalls[0].args).toContain('--no-video');
+    expect(spawnCalls[0].args).toContain('--no-audio');
+    expect(spawnCalls[0].args).toContain('--mouse=uhid');
+    expect(spawnCalls[0].args).toContain('--keyboard=uhid');
+
+    // 映像ミラーを起動すると UHID 専用カーソルは自動停止して排他切替される
+    const mirrorStatus = await manager.launch();
+    expect(mirrorStatus.running).toBe(true);
+    expect(mirrorStatus.cursorRunning).toBe(false);
+
+    const tcpRes = await manager.enableTcpip5555('192.168.11.20');
+    expect(tcpRes.ok).toBe(true);
+    expect(tcpRes.address).toBe('192.168.11.20:5555');
+
+    const discStatus = await manager.adbDisconnect();
+    expect(discStatus.adbDevices).toEqual([]);
+    manager.shutdown();
+  });
+
   it('LinkFlowServer Phase 3: /ws/phone-screen, /ws/pc-screen, GET /api/screen/pc/frame と 401 認証拒否', async () => {
     const tempRoot = createTempDir('linkflow-p3-srv-');
     const storageDir = path.join(tempRoot, 'store');

@@ -483,16 +483,21 @@ fun SettingsScreen(
             }
         }
 
-        // PC からのスマホ画面操作（ユーザー補助サービス）
+        // PC からのスマホ画面操作（PayPay 両立・ワイヤレス ADB 案内＋ユーザー補助）
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "PC からのスマホ画面操作（ADB 不要）",
+                    text = "PC からのスマホ画面操作・シームレスカーソル",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "※ PayPay や銀行アプリ等はユーザー補助が ON だと利用制限が出るため、通常は OFF のままにし、PC 側の「ワイヤレス ADB / scrcpy（UHID）」を使うのがおすすめです。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -501,18 +506,61 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ユーザー補助サービス",
+                            text = "ワイヤレスデバッグ設定",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "開発者向けオプション → ワイヤレスデバッグを ON にして PC と連携できます",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val openedDev = runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                                true
+                            }.getOrDefault(false)
+                            if (!openedDev) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_DEVICE_INFO_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                    ) {
+                        Text("開発者オプション")
+                    }
+                }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ユーザー補助サービス（代替モード）",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
                             text = if (hasAccessibilityAccess) {
-                                "有効（PC からのタップ・スワイプ・文字入力が可能）"
+                                "ON（PayPay 等で制限が出る場合は OFF にしてください）"
                             } else {
-                                "無効（PC からスマホ画面を操作するには設定で有効化が必要です）"
+                                "OFF（PayPay 等の金融アプリを問題なく使える推奨状態です）"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (hasAccessibilityAccess) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
+                            color = if (hasAccessibilityAccess) MaterialTheme.colorScheme.error else Color(0xFF15803D),
                         )
                     }
                     Spacer(Modifier.width(8.dp))
@@ -527,7 +575,7 @@ fun SettingsScreen(
                             }
                         },
                     ) {
-                        Text("ユーザー補助設定を開く")
+                        Text("ユーザー補助設定")
                     }
                 }
             }
