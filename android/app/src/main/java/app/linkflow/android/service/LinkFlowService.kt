@@ -145,7 +145,6 @@ class LinkFlowService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        LinkFlowAccessibilityService.instance?.hideSeamlessCursor()
         stopNsdDiscovery()
         runCatching { localServer?.stop() }
         localServer = null
@@ -221,12 +220,6 @@ class LinkFlowService : Service() {
             },
             onFindPhone = { action ->
                 app.handleFindPhoneAction(action)
-            },
-            onPhoneScreenControl = { control ->
-                app.handlePhoneScreenControl(control)
-            },
-            onPhoneControlInput = { command ->
-                app.handlePhoneControlCommand(command)
             },
             onCameraScanRequest = { request ->
                 app.handleCameraScanRequest(request)

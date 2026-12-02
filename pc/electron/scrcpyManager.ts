@@ -76,7 +76,6 @@ export class ScrcpyManager {
   private readonly onStatusChanged?: (status: ScrcpyStatus) => void;
 
   private child: ScrcpyChildProcessLike | null = null;
-  private cursorChild: ScrcpyChildProcessLike | null = null;
   private lastError: string | null = null;
   private cachedStatus: ScrcpyStatus = {
     installed: false,
@@ -146,7 +145,7 @@ export class ScrcpyManager {
     return null;
   }
 
-  private resolveAdbCommand(scrcpyExePath: string | null): string {
+  resolveAdbCommand(scrcpyExePath: string | null): string {
     const adbName = this.platform === 'win32' ? 'adb.exe' : 'adb';
     if (scrcpyExePath && (scrcpyExePath.includes('/') || scrcpyExePath.includes('\\'))) {
       const siblingAdb = path.join(path.dirname(scrcpyExePath), adbName);
@@ -165,6 +164,28 @@ export class ScrcpyManager {
       }
     }
     return 'adb';
+  }
+
+  /**
+   * scrcpy-server 実行ファイルパスを解決する（scrcpy.exe と同フォルダ → pc/bin/scrcpy/scrcpy-server）。
+   */
+  resolveScrcpyServerPath(scrcpyExePath: string | null): string | null {
+    if (scrcpyExePath && (scrcpyExePath.includes('/') || scrcpyExePath.includes('\\'))) {
+      const siblingServer = path.join(path.dirname(scrcpyExePath), 'scrcpy-server');
+      if (this.fileExists(siblingServer)) {
+        return siblingServer;
+      }
+    }
+    const bundledServer = path.join(this.projectRootDir, 'bin', 'scrcpy', 'scrcpy-server');
+    if (this.fileExists(bundledServer)) {
+      return bundledServer;
+    }
+    return null;
+  }
+
+  getPreferredAdbSerial(status: ScrcpyStatus = this.cachedStatus): string | null {
+    if (status.adbDevices.length === 0) return null;
+    return status.adbDevices[0] ?? null;
   }
 
   private async detectAdbDevices(
@@ -220,7 +241,7 @@ export class ScrcpyManager {
       installed,
       executablePath,
       running: this.child !== null && !this.child.killed,
-      cursorRunning: this.cursorChild !== null && !this.cursorChild.killed,
+      cursorRunning: false,
       adbAvailable,
       adbDevices,
       guideMessage,
@@ -391,13 +412,9 @@ export class ScrcpyManager {
     return serial;
   }
 
-  private stopProcessRef(which: 'mirror' | 'cursor'): void {
-    const proc = which === 'mirror' ? this.child : this.cursorChild;
-    if (which === 'mirror') {
-      this.child = null;
-    } else {
-      this.cursorChild = null;
-    }
+  private stopMirrorProcess(): void {
+    const proc = this.child;
+    this.child = null;
     if (proc && !proc.killed) {
       try {
         proc.kill();
@@ -424,8 +441,6 @@ export class ScrcpyManager {
     }
 
     const serial = this.pickTargetSerial(status, options?.serial);
-    // 排他制御: カーソル専用プロセスが起動中なら先に停止
-    this.stopProcessRef('cursor');
 
     const audioEnabled = options?.audioEnabled ?? this.getSettings().scrcpyAudioEnabled;
     const args = ['--window-title', 'LinkFlow (Xperia)', '-s', serial, '--keyboard=uhid'];
@@ -477,105 +492,15 @@ export class ScrcpyManager {
     return this.getCachedStatus();
   }
 
-  /**
-   * ユーザー補助不要・PayPay 両立の UHID 仮想マウス/キーボード専用シームレスカーソルを起動する。
-   */
-  async launchSeamlessCursor(options?: { serial?: string }): Promise<ScrcpyStatus> {
-    const status = await this.refreshStatus();
-    if (this.cursorChild && !this.cursorChild.killed) {
-      return status;
-    }
-
-    if (!status.installed || !status.executablePath) {
-      const msg =
-        status.guideMessage ??
-        'scrcpy.exe が見つからないためシームレスカーソルを起動できません。';
-      this.lastError = msg;
-      this.cachedStatus = { ...status, lastError: msg };
-      this.onStatusChanged?.(this.getCachedStatus());
-      throw new Error(msg);
-    }
-
-    const serial = this.pickTargetSerial(status, options?.serial);
-    // 映像ありミラーリングが起動中なら先に停止
-    this.stopProcessRef('mirror');
-
-    const args = [
-      '-s',
-      serial,
-      '--no-video',
-      '--no-audio',
-      '--mouse=uhid',
-      '--keyboard=uhid',
-      '--window-title',
-      'LinkFlow シームレスカーソル (左AltでPCへ戻る)',
-      '--window-width',
-      '520',
-      '--window-height',
-      '220'
-    ];
-
-    const stderrChunks: string[] = [];
-    const proc = this.spawnRunner(status.executablePath, args);
-    this.cursorChild = proc;
-    this.lastError = null;
-
-    proc.stderr?.on('data', (chunk) => {
-      stderrChunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
-    });
-
-    proc.on('error', (err) => {
-      if (this.cursorChild === proc) {
-        this.cursorChild = null;
-      }
-      this.lastError = `UHID シームレスカーソル起動エラー: ${err.message}`;
-      void this.refreshStatus().then((updated) => {
-        this.onStatusChanged?.(updated);
-      });
-    });
-
-    proc.on('exit', (code) => {
-      if (this.cursorChild === proc) {
-        this.cursorChild = null;
-      }
-      if (code !== null && code !== 0) {
-        const stderrText = stderrChunks.join('').trim();
-        this.lastError = stderrText
-          ? `UHID シームレスカーソルが終了しました (code=${code}): ${stderrText.slice(0, 300)}`
-          : `UHID シームレスカーソルが終了しました (終了コード ${code})`;
-      }
-      void this.refreshStatus().then((updated) => {
-        this.onStatusChanged?.(updated);
-      });
-    });
-
-    this.cachedStatus = {
-      ...status,
-      running: false,
-      cursorRunning: true,
-      lastError: null
-    };
-    this.onStatusChanged?.(this.getCachedStatus());
-    return this.getCachedStatus();
-  }
-
   async stop(): Promise<ScrcpyStatus> {
-    this.stopProcessRef('mirror');
-    const updated = await this.refreshStatus();
-    this.onStatusChanged?.(updated);
-    return updated;
-  }
-
-  async stopSeamlessCursor(): Promise<ScrcpyStatus> {
-    this.stopProcessRef('cursor');
+    this.stopMirrorProcess();
     const updated = await this.refreshStatus();
     this.onStatusChanged?.(updated);
     return updated;
   }
 
   shutdown(): void {
-    this.stopProcessRef('mirror');
-    this.stopProcessRef('cursor');
+    this.stopMirrorProcess();
     this.cachedStatus = {
       ...this.cachedStatus,
       running: false,

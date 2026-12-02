@@ -42,7 +42,7 @@ export function createDefaultAppSettings(): AppSettings {
     scrcpyPath: '',
     scrcpyAudioEnabled: false,
     seamlessCursorEnabled: true,
-    seamlessCursorTriggerMode: 'hotkey_only',
+    seamlessCursorTriggerMode: 'edge_instant',
     seamlessCursorHotkey: DEFAULT_SEAMLESS_CURSOR_HOTKEY,
     seamlessCursorSide: 'right',
     seamlessCursorBackend: 'scrcpy_uhid',
@@ -56,15 +56,15 @@ function normalizeSeamlessCursorTriggerMode(value: unknown): SeamlessCursorTrigg
   if (value === 'hotkey_only' || value === 'edge_dwell' || value === 'edge_instant') {
     return value;
   }
-  return 'hotkey_only';
+  return 'edge_instant';
 }
 
 function normalizeSeamlessCursorSide(value: unknown): SeamlessCursorSide {
   return value === 'left' ? 'left' : 'right';
 }
 
-function normalizeSeamlessCursorBackend(value: unknown): SeamlessCursorBackend {
-  return value === 'accessibility' ? 'accessibility' : 'scrcpy_uhid';
+function normalizeSeamlessCursorBackend(_value: unknown): SeamlessCursorBackend {
+  return 'scrcpy_uhid';
 }
 
 function normalizeAppSettings(candidate: AppSettings): AppSettings {

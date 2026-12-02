@@ -14,8 +14,8 @@ import type {
 /** モバイル回線（5G＋Tailscale）時の同期モード */
 export type MeteredSyncMode = 'thumbnail_only' | 'full_sync' | 'manual_only';
 
-/** Phase 4 拡張: シームレスカーソルの動作方式 */
-export type SeamlessCursorBackend = 'scrcpy_uhid' | 'accessibility';
+/** Phase 4 拡張: シームレスカーソルの動作方式（ユーザー補助を使わない UHID 一本化） */
+export type SeamlessCursorBackend = 'scrcpy_uhid';
 
 /** PC アプリの設定 */
 export interface AppSettings {
@@ -179,11 +179,14 @@ export interface PhoneScreenFramePayload {
 /** Phase 4: シームレスカーソル状態スナップショット */
 export interface SeamlessCursorStatus {
   enabled: boolean;
+  standby: boolean;
   active: boolean;
   triggerMode: SeamlessCursorTriggerMode;
   side: SeamlessCursorSide;
   hotkey: string;
   backend: SeamlessCursorBackend;
+  serial: string | null;
+  lastError: string | null;
 }
 
 /** Phase 4: ネットワーク診断の個別チェック結果 */

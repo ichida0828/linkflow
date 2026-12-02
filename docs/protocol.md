@@ -332,36 +332,11 @@ Phase 1・2 と完全後方互換を保ったまま、ADB 不要の双方向画�
 - `[4..7]`: `height`（符号なし 32bit 整数・Big Endian）
 - `[8..]`: JPEG エンコード済みフレームデータ
 
-### 8.2 PC → スマホ画面ミラーリング＆操作（ADB 不要モード）
+### 8.2 PC → スマホ画面操作（ワイヤレス ADB / `scrcpy` 一本化）
 
-- **制御コマンド WS `phone_screen_control`（PC → Android）** ＋ **REST フォールバック `POST /api/screen/phone/control`（Android `:51821` / Bearer 認証）**:
-  ```json
-  {
-    "type": "phone_screen_control",
-    "action": "start",
-    "quality": "normal"
-  }
-  ```
-  ※ `action` は `"start"` | `"stop"`、`quality` は `"normal"` | `"low"`（省略時は `"normal"`、5G 従量回線時は Android 側で自動的に低解像度・低 FPS へ調整）。REST 時は `type` 省略可、レスポンス `200 OK`: `{ "ok": true, "active": true | false }`。
-- **状態通知 WS `phone_screen_state`（Android → PC）**:
-  ```json
-  {
-    "type": "phone_screen_state",
-    "active": true,
-    "width": 540,
-    "height": 1200,
-    "reason": null
-  }
-  ```
-- **映像配信 WS `wss://<pc>:51820/ws/phone-screen`（Android → PC、Bearer 認証必須）**:
-  - 第 8.1 節のバイナリフレームを送信する。
-- **入力コマンド WS `phone_control`（PC → Android）** ＋ **REST フォールバック `POST /api/screen/phone/control-input`（Android `:51821` / Bearer 認証）**:
-  - タップ: `{ "type": "phone_control", "action": "tap", "xRatio": 0.5, "yRatio": 0.5 }`
-  - 長押し: `{ "type": "phone_control", "action": "long_press", "xRatio": 0.5, "yRatio": 0.5, "durationMs": 600 }`
-  - スワイプ: `{ "type": "phone_control", "action": "swipe", "startXRatio": 0.5, "startYRatio": 0.7, "endXRatio": 0.5, "endYRatio": 0.3, "durationMs": 280 }`
-  - グローバル操作: `{ "type": "phone_control", "action": "global_action", "command": "back" | "home" | "recents" | "notifications" | "lock_screen" }`
-  - 文字入力: `{ "type": "phone_control", "action": "text_input", "text": "こんにちは" }`
-  - ※ 各 Ratio は `0.0`〜`1.0` の正規化座標。REST レスポンス `200 OK`: `{ "ok": true }`（ユーザー補助未有効時は `409` `{ "error": "accessibility_disabled" }`）。
+PayPay 等の金融アプリとの完全両立のため、Android 側ユーザー補助サービスおよび旧 `MediaProjection` 経路は廃止し、PC 側からワイヤレス ADB + `scrcpy`（60fps ミラーリングおよび Headless UHID）で直接制御する構成に統一している。
+
+※ Android API 上の後方互換メッセージ定義（`phone_screen_control`, `phone_control` 等）はプロトコルパーサには残置されているが、実運用では使用しない。
 
 ### 8.3 スマホ → PC 画面ミラーリング＆タッチ操作
 
@@ -381,23 +356,13 @@ Phase 1・2 と完全後方互換を保ったまま、ADB 不要の双方向画�
 
 Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボードのシームレスカーソル連携および PC からの Xperia 書類スキャン撮影連携を追加する。すべての保護エンドポイント・WS エンドポイントは `Authorization: Bearer <authToken>` 必須。
 
-### 9.1 シームレスカーソル
+### 9.1 真の画面端シームレスカーソル（Headless `scrcpy-server` UHID + Win32 Hook）
 
-- **状態通知 WS `seamless_cursor_state`（PC → Android）**:
-  ```json
-  {
-    "type": "seamless_cursor_state",
-    "active": true,
-    "side": "right"
-  }
-  ```
-  ※ `side` は `"right"` | `"left"`。`active: false` または WS 切断時、Android 側は仮想カーソルオーバーレイを即座に非表示にする。
-- **操作イベント WS `seamless_cursor_event`（PC → Android）**:
-  - 相対移動: `{ "type": "seamless_cursor_event", "action": "move", "dx": 12, "dy": -8 }`
-  - クリック: `{ "type": "seamless_cursor_event", "action": "click", "button": "left" | "right" }`
-  - スクロール: `{ "type": "seamless_cursor_event", "action": "scroll", "dy": 120 }`
-  - 文字入力: `{ "type": "seamless_cursor_event", "action": "text_input", "text": "こんにちは" }`
-  - キー入力: `{ "type": "seamless_cursor_event", "action": "key", "key": "back" | "home" | "recents" | "enter" | "backspace" }`
+- ユーザー補助サービスおよび `scrcpy.exe` の SDL ウィンドウ（左 Alt 切替）を使わず、PC 側から ADB 経由でヘッドレス `scrcpy-server` 5.0.1 に TCP (`adb forward localabstract:scrcpy_<scid8>`) 接続し、以下のバイナリ制御パケットで仮想 HID マウス（5ボタン + 相対 X/Y + 垂直/水平ホイール）および仮想 HID キーボードを直接駆動する：
+  - `TYPE_UHID_CREATE (12)`: `[u8 12][u16be id][u16be vendorId][u16be productId][u8 nameLen][utf8 name][u16be descLen][bytes reportDesc]`
+  - `TYPE_UHID_INPUT (13)`: `[u8 13][u16be id][u16be reportLen][bytes report]`
+  - `TYPE_UHID_DESTROY (14)`: `[u8 14][u16be id]`
+- PC 側は Windows 低レベルフック (`WH_MOUSE_LL` / `WH_KEYBOARD_LL`) により設定側の画面端（右端／左端）通過を検知して即座に Xperia へ進入し、Xperia の反対側の端へ戻すと同じ高さ比率で PC 画面へ自動復帰する（`Esc` または `Ctrl+Alt+Right` による即座のフェイルセーフ復帰付き）。
 
 ### 9.2 Xperia カメラ書類スキャン
 

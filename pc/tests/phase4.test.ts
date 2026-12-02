@@ -18,9 +18,35 @@ import {
   type SeamlessCursorStateMessage
 } from '../electron/protocol';
 import {
+  buildMouseReports,
+  CONTROL_MSG_TYPE_INJECT_KEYCODE,
+  CONTROL_MSG_TYPE_UHID_CREATE,
+  CONTROL_MSG_TYPE_UHID_DESTROY,
+  CONTROL_MSG_TYPE_UHID_INPUT,
+  encodeInjectKeycode,
+  encodeUhidCreate,
+  encodeUhidDestroy,
+  encodeUhidInput,
+  HID_MOUSE_REPORT_DESC,
+  HidKeyboardState,
+  mapWinVkToHid,
+  parseWmSizeOutput,
+  PhoneCursorTracker,
+  UHID_MOUSE_ID
+} from '../electron/scrcpyUhidClient';
+import {
   SeamlessCursorController,
-  type SeamlessCursorOverlayAdapter
+  SeamlessUhidCursorService,
+  type CursorShieldAdapter,
+  type EdgeHookLike,
+  type SeamlessCursorOverlayAdapter,
+  type UhidSessionLike
 } from '../electron/seamlessCursor';
+import {
+  buildWin32EdgeHookScript,
+  parseWin32HookEventLine,
+  type Win32HookEvent
+} from '../electron/win32EdgeHook';
 import {
   DEFAULT_SEAMLESS_CURSOR_HOTKEY,
   generateSelfSignedCert,
@@ -508,26 +534,26 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
 
     const defaults = manager.getSettings();
     expect(defaults.seamlessCursorEnabled).toBe(true);
-    expect(defaults.seamlessCursorTriggerMode).toBe('hotkey_only');
+    expect(defaults.seamlessCursorTriggerMode).toBe('edge_instant');
     expect(defaults.seamlessCursorHotkey).toBe(DEFAULT_SEAMLESS_CURSOR_HOTKEY);
     expect(defaults.seamlessCursorSide).toBe('right');
     expect(defaults.seamlessCursorBackend).toBe('scrcpy_uhid');
     expect(defaults.wirelessAdbAddress).toBe('');
 
-    // 正常更新
+    // 正常更新（旧 accessibility 指定も scrcpy_uhid に一本化される）
     const updated = manager.updateSettings({
       seamlessCursorEnabled: false,
       seamlessCursorTriggerMode: 'edge_dwell',
       seamlessCursorHotkey: 'Alt+Shift+Right',
       seamlessCursorSide: 'left',
-      seamlessCursorBackend: 'accessibility',
+      seamlessCursorBackend: 'accessibility' as never,
       wirelessAdbAddress: '  192.168.11.20:5555  '
     });
     expect(updated.seamlessCursorEnabled).toBe(false);
     expect(updated.seamlessCursorTriggerMode).toBe('edge_dwell');
     expect(updated.seamlessCursorHotkey).toBe('Alt+Shift+Right');
     expect(updated.seamlessCursorSide).toBe('left');
-    expect(updated.seamlessCursorBackend).toBe('accessibility');
+    expect(updated.seamlessCursorBackend).toBe('scrcpy_uhid');
     expect(updated.wirelessAdbAddress).toBe('192.168.11.20:5555');
 
     // 不正値・空文字は安全に既定値へ正規化される
@@ -537,9 +563,257 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
       seamlessCursorBackend: 'invalid_backend' as never,
       seamlessCursorHotkey: '   '
     });
-    expect(normalized.seamlessCursorTriggerMode).toBe('hotkey_only');
+    expect(normalized.seamlessCursorTriggerMode).toBe('edge_instant');
     expect(normalized.seamlessCursorSide).toBe('right');
     expect(normalized.seamlessCursorBackend).toBe('scrcpy_uhid');
     expect(normalized.seamlessCursorHotkey).toBe(DEFAULT_SEAMLESS_CURSOR_HOTKEY);
+  });
+
+  it('scrcpyUhidClient: UHID パケットエンコード・HID マウス分割・キーボード状態・wm size 解析', () => {
+    // 1. TYPE_UHID_CREATE (12)
+    const createBuf = encodeUhidCreate(UHID_MOUSE_ID, 0x046d, 0xc001, 'LinkFlow', HID_MOUSE_REPORT_DESC);
+    expect(createBuf.readUInt8(0)).toBe(CONTROL_MSG_TYPE_UHID_CREATE);
+    expect(createBuf.readUInt16BE(1)).toBe(UHID_MOUSE_ID);
+    expect(createBuf.readUInt16BE(3)).toBe(0x046d);
+    expect(createBuf.readUInt16BE(5)).toBe(0xc001);
+    expect(createBuf.readUInt8(7)).toBe(8);
+    expect(createBuf.subarray(8, 16).toString('utf8')).toBe('LinkFlow');
+    expect(createBuf.readUInt16BE(16)).toBe(HID_MOUSE_REPORT_DESC.length);
+    expect(Buffer.compare(createBuf.subarray(18), HID_MOUSE_REPORT_DESC)).toBe(0);
+
+    // 2. TYPE_UHID_INPUT (13) & TYPE_UHID_DESTROY (14) & TYPE_INJECT_KEYCODE (0)
+    const inputBuf = encodeUhidInput(2, Buffer.from([1, 2, 3, 4]));
+    expect(inputBuf.readUInt8(0)).toBe(CONTROL_MSG_TYPE_UHID_INPUT);
+    expect(inputBuf.readUInt16BE(1)).toBe(2);
+    expect(inputBuf.readUInt16BE(3)).toBe(4);
+    expect([...inputBuf.subarray(5)]).toEqual([1, 2, 3, 4]);
+
+    const destroyBuf = encodeUhidDestroy(1);
+    expect([...destroyBuf]).toEqual([CONTROL_MSG_TYPE_UHID_DESTROY, 0x00, 0x01]);
+
+    const keyBuf = encodeInjectKeycode(0, 4, 1, 2);
+    expect(keyBuf.length).toBe(14);
+    expect(keyBuf.readUInt8(0)).toBe(CONTROL_MSG_TYPE_INJECT_KEYCODE);
+    expect(keyBuf.readUInt8(1)).toBe(0);
+    expect(keyBuf.readInt32BE(2)).toBe(4);
+    expect(keyBuf.readInt32BE(6)).toBe(1);
+    expect(keyBuf.readInt32BE(10)).toBe(2);
+
+    // 3. buildMouseReports: dx=300, dy=-200 -> 127 チャンク分割
+    const reports = buildMouseReports(0x01, 300, -200, 1, 0);
+    expect(reports.length).toBe(3);
+    const totalDx = reports.reduce((s, b) => s + b.readInt8(1), 0);
+    const totalDy = reports.reduce((s, b) => s + b.readInt8(2), 0);
+    expect(totalDx).toBe(300);
+    expect(totalDy).toBe(-200);
+    expect(reports[0].readUInt8(0)).toBe(0x01);
+    expect(reports[0].readInt8(3)).toBe(1);
+    expect(reports[1].readInt8(3)).toBe(0);
+
+    // ボタンのみ（0 移動）も 1 レポート生成
+    const clickOnly = buildMouseReports(0x02, 0, 0);
+    expect(clickOnly).toHaveLength(1);
+    expect([...clickOnly[0]]).toEqual([0x02, 0, 0, 0, 0]);
+
+    // 4. mapWinVkToHid & HidKeyboardState
+    expect(mapWinVkToHid(0x41)).toEqual({ usage: 0x04 }); // 'A'
+    expect(mapWinVkToHid(0xf3)).toEqual({ usage: 0x35 }); // 半角/全角
+    expect(mapWinVkToHid(0x1c)).toEqual({ usage: 0x8a }); // 変換
+    expect(mapWinVkToHid(0xa2)).toEqual({ modifierBit: 0x01 }); // Left Ctrl
+
+    const kb = new HidKeyboardState();
+    const rCtrlDown = kb.applyKey(0xa2, true)!;
+    expect(rCtrlDown[0]).toBe(0x01);
+    const rADown = kb.applyKey(0x41, true)!;
+    expect(rADown[0]).toBe(0x01);
+    expect(rADown[2]).toBe(0x04);
+    // リピート押下は無視
+    expect(kb.applyKey(0x41, true)).toBeNull();
+    const rReset = kb.reset();
+    expect([...rReset]).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+
+    // 5. parseWmSizeOutput
+    expect(parseWmSizeOutput('Physical size: 1080x2340\n')).toEqual({ width: 1080, height: 2340 });
+    expect(
+      parseWmSizeOutput('Physical size: 1644x3840\nOverride size: 1096x2560\n')
+    ).toEqual({ width: 1096, height: 2560 });
+    expect(parseWmSizeOutput('invalid')).toBeNull();
+  });
+
+  it('PhoneCursorTracker: 右端・左端進入と反対端での同一高さシームレス復帰', () => {
+    const tracker = new PhoneCursorTracker({
+      displayWidth: 1080,
+      displayHeight: 2340,
+      returnOvershootPx: 18
+    });
+
+    // PC 右端から高さ 50% で進入
+    const calMoves = tracker.enterFromPcEdge('right', 0.5);
+    expect(calMoves).toHaveLength(2);
+    expect(calMoves[0].dx).toBeLessThan(-1080);
+    expect(calMoves[1]).toEqual({ dx: 12, dy: 1170 });
+    expect(tracker.getPosition()).toEqual({ x: 12, y: 1170 });
+
+    // Xperia 内を右→下に移動
+    const m1 = tracker.applyMove(200, 117);
+    expect(m1.returnedToPc).toBe(false);
+    expect(tracker.getPosition()).toEqual({ x: 212, y: 1287 });
+
+    // 左端まで戻す（ちょうど 0 到達ではまだ復帰しない）
+    const m2 = tracker.applyMove(-212, 0);
+    expect(m2.returnedToPc).toBe(false);
+
+    // 少しの接触（10px < 18px）では戻らず、さらに押し込むと PC へ復帰
+    const m3 = tracker.applyMove(-10, 0);
+    expect(m3.returnedToPc).toBe(false);
+    const m4 = tracker.applyMove(-10, 0);
+    expect(m4.returnedToPc).toBe(true);
+    expect(m4.returnYRatio).toBeCloseTo(1287 / 2340, 4);
+
+    // 左端配置の対称ケース
+    tracker.enterFromPcEdge('left', 0.25);
+    expect(tracker.getPosition()).toEqual({ x: 1068, y: 585 });
+    expect(tracker.applyMove(12, 0).returnedToPc).toBe(false);
+    const backLeft = tracker.applyMove(25, 0);
+    expect(backLeft.returnedToPc).toBe(true);
+    expect(backLeft.returnYRatio).toBeCloseTo(585 / 2340, 4);
+  });
+
+  it('win32EdgeHook: スクリプト要件と JSON 行パーサ、SeamlessUhidCursorService 往復フローを検証', async () => {
+    const script = buildWin32EdgeHookScript();
+    expect(script).toContain('WH_MOUSE_LL');
+    expect(script).toContain('WH_KEYBOARD_LL');
+    expect(script).toContain('SetProcessDpiAwarenessContext');
+    expect(script).toContain('BlockingCollection');
+    expect(script).toContain('0x1B');
+    expect(script).toContain('LLMHF_INJECTED');
+
+    expect(
+      parseWin32HookEventLine(
+        '{"event":"edge_enter","yRatio":0.4,"anchorX":960,"anchorY":540,"vLeft":0,"vTop":0,"vWidth":1920,"vHeight":1080}'
+      )
+    ).toEqual({
+      event: 'edge_enter',
+      yRatio: 0.4,
+      anchorX: 960,
+      anchorY: 540,
+      vLeft: 0,
+      vTop: 0,
+      vWidth: 1920,
+      vHeight: 1080
+    });
+    expect(parseWin32HookEventLine('{"event":"move","dx":15,"dy":-4}')).toEqual({
+      event: 'move',
+      dx: 15,
+      dy: -4
+    });
+    expect(parseWin32HookEventLine('{"event":"mouse_button","button":"right","down":true}')).toEqual({
+      event: 'mouse_button',
+      button: 'right',
+      down: true
+    });
+    expect(parseWin32HookEventLine('{"event":"escape"}')).toEqual({ event: 'escape' });
+    expect(parseWin32HookEventLine('garbage')).toBeNull();
+
+    // モック接続・モックフックでシームレス進入→操作→左端復帰→Esc安全復帰を検証
+    const tempDir = createTempDir('linkflow-p4-svc-');
+    cleanups.push(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+    const security = new SecurityManager({ storageDir: tempDir, safeStorageOverride: null });
+
+    const deltas: Array<{ dx: number; dy: number }> = [];
+    const shieldEvents: string[] = [];
+    const releases: Array<{ x: number; y: number }> = [];
+    let emitHook!: (ev: Win32HookEvent) => void;
+    let connected = false;
+
+    const fakeSession: UhidSessionLike = {
+      isConnected: () => connected,
+      getSerial: () => '192.168.11.20:5555',
+      getDisplaySize: () => ({ width: 1080, height: 2340 }),
+      connect: async () => {
+        connected = true;
+        return { width: 1080, height: 2340 };
+      },
+      sendMouseDelta: (dx, dy) => deltas.push({ dx, dy }),
+      setMouseButton: () => {},
+      sendMouseWheel: () => {},
+      sendKey: () => {},
+      releaseAllInputs: () => shieldEvents.push('releaseAll'),
+      disconnect: async () => {
+        connected = false;
+      }
+    };
+
+    const fakeHook: EdgeHookLike = {
+      isRunning: () => connected,
+      start: async () => {},
+      configure: () => {},
+      capture: () =>
+        emitHook({
+          event: 'captured',
+          yRatio: 0.5,
+          anchorX: 960,
+          anchorY: 540,
+          vLeft: 0,
+          vTop: 0,
+          vWidth: 1920,
+          vHeight: 1080
+        }),
+      release: (x, y) => releases.push({ x, y }),
+      stop: async () => {}
+    };
+
+    const fakeShield: CursorShieldAdapter = {
+      showAtPhysicalPoint: (ax, ay, side) => shieldEvents.push(`show:${ax},${ay},${side}`),
+      hide: () => shieldEvents.push('hide')
+    };
+
+    const service = new SeamlessUhidCursorService({
+      getSettings: () => security.getSettings(),
+      shieldAdapter: fakeShield,
+      sessionFactory: () => fakeSession,
+      hookFactory: ({ onEvent }) => {
+        emitHook = onEvent;
+        return fakeHook;
+      }
+    });
+
+    const standbyStatus = await service.startStandby({
+      serial: '192.168.11.20:5555',
+      adbCommand: 'adb.exe',
+      scrcpyServerPath: 'scrcpy-server'
+    });
+    expect(standbyStatus.standby).toBe(true);
+    expect(standbyStatus.active).toBe(false);
+
+    // PC 右端の高さ 50% を越えて Xperia へ進入
+    emitHook({
+      event: 'edge_enter',
+      yRatio: 0.5,
+      anchorX: 960,
+      anchorY: 540,
+      vLeft: 0,
+      vTop: 0,
+      vWidth: 1920,
+      vHeight: 1080
+    });
+    expect(service.getStatus().active).toBe(true);
+    expect(shieldEvents).toContain('show:960,540,right');
+
+    // Xperia 左端から左へ押し戻して PC へ自動復帰（standby は維持）
+    emitHook({ event: 'move', dx: -40, dy: 0 });
+    expect(service.getStatus().active).toBe(false);
+    expect(service.getStatus().standby).toBe(true);
+    expect(releases).toEqual([{ x: 1906, y: 540 }]);
+
+    // Esc フェイルセーフでも安全復帰
+    expect(service.enterNow()).toBe(true);
+    expect(service.getStatus().active).toBe(true);
+    emitHook({ event: 'escape' });
+    expect(service.getStatus().active).toBe(false);
+    expect(service.getStatus().standby).toBe(true);
+
+    await service.stopStandby();
+    expect(service.getStatus().standby).toBe(false);
   });
 });
