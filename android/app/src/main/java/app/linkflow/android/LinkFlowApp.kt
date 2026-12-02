@@ -20,6 +20,7 @@ import app.linkflow.android.service.LinkFlowAccessibilityService
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.service.LinkFlowService
 import app.linkflow.android.service.ScreenCaptureService
+import app.linkflow.android.ui.DocumentScannerActivity
 import app.linkflow.android.ui.ScreenMirrorConsentActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +88,18 @@ class LinkFlowApp : Application() {
             },
             onPhoneControlFromPc = { command ->
                 handlePhoneControlCommand(command)
+            },
+            onSeamlessCursorStateFromPc = { state ->
+                handleSeamlessCursorState(state)
+            },
+            onSeamlessCursorEventFromPc = { event ->
+                handleSeamlessCursorEvent(event)
+            },
+            onCameraScanRequestFromPc = { request ->
+                handleCameraScanRequest(request)
+            },
+            onWebSocketDisconnected = {
+                handleWebSocketDisconnected()
             },
             batteryStatusProvider = { batteryMonitor.status.value },
         )
@@ -157,6 +170,32 @@ class LinkFlowApp : Application() {
         } else {
             LocalHttpServer.PhoneControlOutcome.FAILED
         }
+    }
+
+    fun handleSeamlessCursorState(state: Protocol.SeamlessCursorState) {
+        LinkFlowAccessibilityService.instance?.updateSeamlessCursorState(state.active, state.side)
+    }
+
+    fun handleSeamlessCursorEvent(event: Protocol.SeamlessCursorEvent) {
+        LinkFlowAccessibilityService.instance?.handleSeamlessCursorEvent(event, clipboardHelper)
+    }
+
+    fun handleWebSocketDisconnected() {
+        LinkFlowAccessibilityService.instance?.hideSeamlessCursor()
+    }
+
+    fun handleCameraScanRequest(request: Protocol.CameraScanRequest) {
+        pcClient.recordIncomingHistory(
+            kindLabel = "書類スキャン",
+            title = "撮影リクエスト受信 (${request.mode})",
+            detail = "requestId: ${request.requestId.take(12)}",
+        )
+        LinkFlowService.showCameraScanNotification(this, request)
+        DocumentScannerActivity.launch(
+            context = this,
+            requestId = request.requestId,
+            initialMode = request.mode,
+        )
     }
 
     fun syncForegroundServiceState() {

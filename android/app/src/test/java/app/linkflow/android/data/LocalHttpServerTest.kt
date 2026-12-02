@@ -36,6 +36,7 @@ class LocalHttpServerTest {
     private var lastScreenControl: Protocol.PhoneScreenControl? = null
     private var lastPhoneControl: Protocol.PhoneControlCommand? = null
     private var phoneControlOutcome = LocalHttpServer.PhoneControlOutcome.SUCCESS
+    private var lastCameraScanRequest: Protocol.CameraScanRequest? = null
 
     private val fakePhotoItem = Protocol.PhotoItem(
         id = "42",
@@ -101,6 +102,9 @@ class LocalHttpServerTest {
             onPhoneControlInput = { cmd ->
                 lastPhoneControl = cmd
                 phoneControlOutcome
+            },
+            onCameraScanRequest = { req ->
+                lastCameraScanRequest = req
             },
         )
         server.startServer()
@@ -456,6 +460,56 @@ class LocalHttpServerTest {
             .post("""{"action":"tap","xRatio":0.5}""".toRequestBody(jsonMedia))
             .build()
         client.newCall(badInputReq).execute().use { resp ->
+            assertEquals(400, resp.code)
+        }
+    }
+
+    @Test
+    fun phase4CameraScan_handlesAuth401And200() {
+        val jsonMedia = "application/json".toMediaType()
+
+        // 認証なし -> 401
+        val unauthReq = Request.Builder()
+            .url("${baseUrl()}/api/camera/scan")
+            .post("""{"requestId":"scan-unauth","mode":"photo"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(unauthReq).execute().use { resp ->
+            assertEquals(401, resp.code)
+            assertEquals("unauthorized", JSONObject(resp.body!!.string()).getString("error"))
+        }
+
+        // 不正トークン -> 401
+        val wrongTokenReq = Request.Builder()
+            .url("${baseUrl()}/api/camera/scan")
+            .header("Authorization", "Bearer wrong-token")
+            .post("""{"requestId":"scan-wrong","mode":"document_bw"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(wrongTokenReq).execute().use { resp ->
+            assertEquals(401, resp.code)
+        }
+
+        // 正常リクエスト -> 200
+        val okReq = Request.Builder()
+            .url("${baseUrl()}/api/camera/scan")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("""{"requestId":"scan-uuid-100","mode":"document_pdf"}""".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(okReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val json = JSONObject(resp.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals("scan-uuid-100", json.getString("requestId"))
+            assertEquals("scan-uuid-100", lastCameraScanRequest?.requestId)
+            assertEquals("document_pdf", lastCameraScanRequest?.mode)
+        }
+
+        // 不正 JSON -> 400
+        val badJsonReq = Request.Builder()
+            .url("${baseUrl()}/api/camera/scan")
+            .header("Authorization", "Bearer $expectedToken")
+            .post("{invalid".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(badJsonReq).execute().use { resp ->
             assertEquals(400, resp.code)
         }
     }

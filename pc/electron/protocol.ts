@@ -358,6 +358,53 @@ export interface FindPhoneResponse {
   active: boolean;
 }
 
+/** Phase 4: シームレスカーソル配置・発動方式・キー定義 */
+export type SeamlessCursorSide = 'right' | 'left';
+export type SeamlessCursorTriggerMode = 'hotkey_only' | 'edge_dwell' | 'edge_instant';
+export type SeamlessCursorKey = 'back' | 'home' | 'recents' | 'enter' | 'backspace';
+
+/** Phase 4: シームレスカーソル状態通知（WS: PC -> Android） */
+export interface SeamlessCursorStateMessage {
+  type: 'seamless_cursor_state';
+  active: boolean;
+  side: SeamlessCursorSide;
+}
+
+/** Phase 4: シームレスカーソル操作イベント（WS: PC -> Android） */
+export type SeamlessCursorEventCommand =
+  | { type?: 'seamless_cursor_event'; action: 'move'; dx: number; dy: number }
+  | { type?: 'seamless_cursor_event'; action: 'click'; button: 'left' | 'right' }
+  | { type?: 'seamless_cursor_event'; action: 'scroll'; dy: number }
+  | { type?: 'seamless_cursor_event'; action: 'text_input'; text: string }
+  | { type?: 'seamless_cursor_event'; action: 'key'; key: SeamlessCursorKey };
+
+export type SeamlessCursorEventMessage = SeamlessCursorEventCommand & {
+  type: 'seamless_cursor_event';
+};
+
+/** Phase 4: Xperia カメラ書類スキャンモード */
+export type CameraScanMode = 'photo' | 'document_bw' | 'document_pdf';
+
+/** Phase 4: カメラ撮影リクエスト（WS: PC -> Android） */
+export interface CameraScanRequestMessage {
+  type: 'camera_scan_request';
+  requestId: string;
+  mode: CameraScanMode;
+}
+
+/** Phase 4: POST /api/camera/scan リクエスト */
+export interface CameraScanRequest {
+  type?: 'camera_scan_request';
+  requestId: string;
+  mode: CameraScanMode;
+}
+
+/** Phase 4: POST /api/camera/scan レスポンス */
+export interface CameraScanResponse {
+  ok: boolean;
+  requestId: string;
+}
+
 export type WsMessage =
   | WsHelloMessage
   | WsNetworkStatusMessage
@@ -375,7 +422,10 @@ export type WsMessage =
   | PhoneScreenControlMessage
   | PhoneScreenStateMessage
   | PhoneControlWsMessage
-  | PcScreenQualityMessage;
+  | PcScreenQualityMessage
+  | SeamlessCursorStateMessage
+  | SeamlessCursorEventMessage
+  | CameraScanRequestMessage;
 
 /**
  * Phase 3: バイナリ映像フレーム（BigEndian uint32 width + uint32 height + JPEG）をパックする。
@@ -470,6 +520,8 @@ const VALID_PHONE_GLOBAL_ACTIONS = new Set<string>([
   'notifications',
   'lock_screen'
 ]);
+const VALID_SEAMLESS_KEYS = new Set<string>(['back', 'home', 'recents', 'enter', 'backspace']);
+const VALID_CAMERA_SCAN_MODES = new Set<string>(['photo', 'document_bw', 'document_pdf']);
 
 function isNormalizedRatio(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
@@ -579,6 +631,49 @@ export function isValidPhoneControl(payload: unknown): payload is PhoneControlCo
       return typeof obj.command === 'string' && VALID_PHONE_GLOBAL_ACTIONS.has(obj.command);
     case 'text_input':
       return typeof obj.text === 'string' && obj.text.length <= 16384;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Phase 4: カメラ撮影スキャンモードが仕様準拠か検証する。
+ */
+export function isValidCameraScanMode(value: unknown): value is CameraScanMode {
+  return typeof value === 'string' && VALID_CAMERA_SCAN_MODES.has(value);
+}
+
+/**
+ * Phase 4: シームレスカーソル操作イベントペイロードが仕様準拠か検証する。
+ */
+export function isValidSeamlessCursorEvent(payload: unknown): payload is SeamlessCursorEventCommand {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return false;
+  }
+  const obj = payload as Record<string, unknown>;
+  if (obj.type !== undefined && obj.type !== 'seamless_cursor_event') {
+    return false;
+  }
+  if (typeof obj.action !== 'string') {
+    return false;
+  }
+
+  switch (obj.action) {
+    case 'move':
+      return (
+        typeof obj.dx === 'number' &&
+        Number.isFinite(obj.dx) &&
+        typeof obj.dy === 'number' &&
+        Number.isFinite(obj.dy)
+      );
+    case 'click':
+      return obj.button === 'left' || obj.button === 'right';
+    case 'scroll':
+      return typeof obj.dy === 'number' && Number.isFinite(obj.dy);
+    case 'text_input':
+      return typeof obj.text === 'string' && obj.text.length <= 16384;
+    case 'key':
+      return typeof obj.key === 'string' && VALID_SEAMLESS_KEYS.has(obj.key);
     default:
       return false;
   }

@@ -8,14 +8,17 @@ import {
   CLIPBOARD_TEXT_MAX_BYTES,
   hashClipboardBuffer,
   hashClipboardText,
+  isValidCameraScanMode,
   isValidCertFingerprint,
   isValidHttpUrl,
   isValidPhoneControl,
   isValidRemoteInput,
+  isValidSeamlessCursorEvent,
   PC_SERVER_PORT,
   PROTOCOL_VERSION,
   unpackScreenFrame,
   WS_KEEPALIVE_INTERVAL_MS,
+  type CameraScanMode,
   type ClipboardOrigin,
   type ClipboardResponse,
   type DeviceStatusMessage,
@@ -34,6 +37,9 @@ import {
   type PhotoItem,
   type RemoteInputCommand,
   type ScreenQuality,
+  type SeamlessCursorEventCommand,
+  type SeamlessCursorEventMessage,
+  type SeamlessCursorSide,
   type TransferKind,
   type UploadResponse,
   type WsHelloMessage,
@@ -54,6 +60,7 @@ export interface LinkFlowServerCallbacks {
     fileName: string;
     kind: TransferKind;
     size: number;
+    scanRequestId?: string | null;
     result: ReceiveFileResult;
   }) => void;
   onOpenUrl?: (url: string) => void | Promise<void>;
@@ -422,6 +429,44 @@ export class LinkFlowServer {
       type: 'phone_control'
     };
     return this.broadcastWs(payload);
+  }
+
+  /**
+   * Phase 4: 接続中の Android WebSocket クライアントへ seamless_cursor_state を送信する。
+   */
+  sendWsSeamlessCursorState(active: boolean, side: SeamlessCursorSide): boolean {
+    const normalizedSide: SeamlessCursorSide = side === 'left' ? 'left' : 'right';
+    return this.broadcastWs({
+      type: 'seamless_cursor_state',
+      active: Boolean(active),
+      side: normalizedSide
+    });
+  }
+
+  /**
+   * Phase 4: 接続中の Android WebSocket クライアントへ seamless_cursor_event を送信する。
+   */
+  sendWsSeamlessCursorEvent(command: SeamlessCursorEventCommand): boolean {
+    if (!isValidSeamlessCursorEvent(command)) return false;
+    const payload: SeamlessCursorEventMessage = {
+      ...command,
+      type: 'seamless_cursor_event'
+    };
+    return this.broadcastWs(payload);
+  }
+
+  /**
+   * Phase 4: 接続中の Android WebSocket クライアントへ camera_scan_request を送信する。
+   */
+  sendWsCameraScanRequest(requestId: string, mode: CameraScanMode): boolean {
+    if (typeof requestId !== 'string' || !requestId.trim() || !isValidCameraScanMode(mode)) {
+      return false;
+    }
+    return this.broadcastWs({
+      type: 'camera_scan_request',
+      requestId: requestId.trim(),
+      mode
+    });
   }
 
   private broadcastPcScreenFrame(packedFrame: Buffer): void {
@@ -827,6 +872,11 @@ export class LinkFlowServer {
 
     const kind = normalizeTransferKind(req.headers['x-transfer-kind']);
 
+    const rawScanRequestId = req.headers['x-scan-request-id'];
+    const rawScanStr = Array.isArray(rawScanRequestId) ? rawScanRequestId[0] : rawScanRequestId;
+    const scanRequestId =
+      typeof rawScanStr === 'string' && rawScanStr.trim() ? rawScanStr.trim() : null;
+
     const data = await readBodyBuffer(req, this.maxUploadBytes);
 
     const result = this.transfer.saveReceivedFile({
@@ -842,6 +892,7 @@ export class LinkFlowServer {
       fileName: decodedFileName,
       kind,
       size: data.length,
+      scanRequestId,
       result
     });
 

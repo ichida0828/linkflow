@@ -374,3 +374,41 @@ Phase 1・2 と完全後方互換を保ったまま、ADB 不要の双方向画�
   - 絶対位置移動: `{ "type": "remote_input", "action": "mouse_abs_move", "xRatio": 0.5, "yRatio": 0.5 }`
   - 絶対位置クリック: `{ "type": "remote_input", "action": "mouse_abs_click", "xRatio": 0.5, "yRatio": 0.5, "button": "left" | "right", "doubleClick": false }`
   - ドラッグ: `{ "type": "remote_input", "action": "mouse_drag", "startXRatio": 0.2, "startYRatio": 0.2, "endXRatio": 0.6, "endYRatio": 0.6 }`
+
+---
+
+## 9. Phase 4 拡張仕様（シームレスカーソル・書類スキャナ）
+
+Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボードのシームレスカーソル連携および PC からの Xperia 書類スキャン撮影連携を追加する。すべての保護エンドポイント・WS エンドポイントは `Authorization: Bearer <authToken>` 必須。
+
+### 9.1 シームレスカーソル
+
+- **状態通知 WS `seamless_cursor_state`（PC → Android）**:
+  ```json
+  {
+    "type": "seamless_cursor_state",
+    "active": true,
+    "side": "right"
+  }
+  ```
+  ※ `side` は `"right"` | `"left"`。`active: false` または WS 切断時、Android 側は仮想カーソルオーバーレイを即座に非表示にする。
+- **操作イベント WS `seamless_cursor_event`（PC → Android）**:
+  - 相対移動: `{ "type": "seamless_cursor_event", "action": "move", "dx": 12, "dy": -8 }`
+  - クリック: `{ "type": "seamless_cursor_event", "action": "click", "button": "left" | "right" }`
+  - スクロール: `{ "type": "seamless_cursor_event", "action": "scroll", "dy": 120 }`
+  - 文字入力: `{ "type": "seamless_cursor_event", "action": "text_input", "text": "こんにちは" }`
+  - キー入力: `{ "type": "seamless_cursor_event", "action": "key", "key": "back" | "home" | "recents" | "enter" | "backspace" }`
+
+### 9.2 Xperia カメラ書類スキャン
+
+- **撮影リクエスト WS `camera_scan_request`（PC → Android）** ＋ **REST フォールバック `POST /api/camera/scan`（Android `:51821` / Bearer 認証）**:
+  ```json
+  {
+    "type": "camera_scan_request",
+    "requestId": "<uuid>",
+    "mode": "photo"
+  }
+  ```
+  ※ `mode` は `"photo"` | `"document_bw"` | `"document_pdf"`。REST 時は `type` 省略可、レスポンス `200 OK`: `{ "ok": true, "requestId": "<uuid>" }`。
+- **撮影後アップロード（Android → PC）**:
+  - 既存の `POST /api/upload`（`kind=photo` または `kind=file`、`X-File-Name`, `X-Transfer-Kind` 等）を再利用し、任意ヘッダ `X-Scan-Request-Id: <requestId>` を付与して PC 側がスキャン要求の完了と紐付けられるようにする。

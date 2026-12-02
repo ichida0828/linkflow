@@ -6,6 +6,9 @@
     <cache-path
         name="clipboard"
         path="clipboard/" />
+    <cache-path
+        name="scans"
+        path="scans/" />
     <files-path
         name="files"
         path="." />

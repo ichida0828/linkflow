@@ -19,7 +19,7 @@ import QRCode from 'qrcode';
 import { sendApk } from './apkInstaller';
 import { AndroidHttpsClient } from './client';
 import { ClipboardSyncManager } from './clipboardSync';
-import { DiscoveryManager } from './discovery';
+import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
 import { EdgeDropWindowManager } from './edgeDropWindow';
 import {
   formatTrayTooltip,
@@ -28,22 +28,26 @@ import {
 } from './phase2Features';
 import {
   encodePairingUri,
+  isValidCameraScanMode,
   isValidHttpUrl,
   isValidPhoneControl,
   PC_SERVER_PORT,
   PROTOCOL_VERSION,
   sanitizeFileName,
+  type CameraScanMode,
   type FindPhoneAction,
   type PairingQrPayload,
   type PhoneControlCommand,
   type PhotoItem,
   type ScreenQuality,
+  type SeamlessCursorEventCommand,
   type TransferKind,
   type TransportType
 } from './protocol';
 import { PcScreenStreamer } from './pcScreenStreamer';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
+import { SeamlessCursorController } from './seamlessCursor';
 import { SecurityManager, toPublicPairedDevice } from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
@@ -54,6 +58,7 @@ import type {
   PairingDisplayInfo,
   PhoneScreenStateSnapshot,
   PhotoTrayItem,
+  ScanResultInfo,
   TransferRecord
 } from './types';
 
@@ -123,6 +128,7 @@ class LinkFlowAppController {
   private notificationMirror!: NotificationMirrorManager;
   private pcScreenStreamer!: PcScreenStreamer;
   private scrcpyManager!: ScrcpyManager;
+  private seamlessCursor!: SeamlessCursorController;
   private client: AndroidHttpsClient | null = null;
 
   private wsConnected = false;
@@ -137,6 +143,9 @@ class LinkFlowAppController {
     height: 0,
     reason: null
   };
+  private pendingScanRequestId: string | null = null;
+  private pendingScanMode: CameraScanMode | undefined = undefined;
+  private latestScanResult: ScanResultInfo | null = null;
   private rebuildTrayMenu: (() => void) | null = null;
   private photoCacheDir = '';
 
@@ -222,6 +231,25 @@ class LinkFlowAppController {
       }
     });
 
+    const initialSettings = this.security.getSettings();
+    this.seamlessCursor = new SeamlessCursorController({
+      enabled: initialSettings.seamlessCursorEnabled,
+      triggerMode: initialSettings.seamlessCursorTriggerMode,
+      side: initialSettings.seamlessCursorSide,
+      hotkey: initialSettings.seamlessCursorHotkey,
+      preloadPath: this.preloadPath,
+      devServerUrl: this.devServerUrl,
+      distHtmlPath: this.distHtmlPath,
+      onStateChange: (status) => {
+        this.server?.sendWsSeamlessCursorState(status.active, status.side);
+        this.rebuildTrayMenu?.();
+        this.broadcastState();
+      },
+      onEvent: (command) => {
+        this.server?.sendWsSeamlessCursorEvent(command);
+      }
+    });
+
     this.discovery = new DiscoveryManager(
       this.security,
       () => this.client,
@@ -245,7 +273,7 @@ class LinkFlowAppController {
           this.broadcastState();
           notifySimple('LinkFlow', 'Android 端末とペアリングしました');
         },
-        onFileReceived: ({ transferId, fileName, kind, size, result }) => {
+        onFileReceived: ({ transferId, fileName, kind, size, scanRequestId, result }) => {
           this.pushHistory({
             id: transferId,
             direction: 'receive',
@@ -257,6 +285,22 @@ class LinkFlowAppController {
             detail: result.copiedToClipboard ? '保存・クリップボードへコピー済み' : '保存済み',
             timestamp: Date.now()
           });
+          if (scanRequestId) {
+            const matchedPending = this.pendingScanRequestId === scanRequestId;
+            this.latestScanResult = {
+              requestId: scanRequestId,
+              mode: matchedPending ? this.pendingScanMode : undefined,
+              fileName,
+              savedPath: result.savedPath,
+              receivedAt: Date.now()
+            };
+            if (matchedPending) {
+              this.pendingScanRequestId = null;
+              this.pendingScanMode = undefined;
+            }
+            notifySimple('LinkFlow スキャン受信', `${fileName} を保存しました`);
+            this.broadcastState();
+          }
         },
         onOpenUrl: (url) => {
           void shell.openExternal(url);
@@ -282,6 +326,7 @@ class LinkFlowAppController {
             ...this.phoneScreenState,
             active: false
           };
+          this.seamlessCursor.exit('ws_disconnected');
           this.broadcastState();
         },
         onWsHello: (msg) => {
@@ -360,7 +405,8 @@ class LinkFlowAppController {
 
     const settings = this.security.getSettings();
     this.applyOpenAtLogin(settings.openAtLogin);
-    this.registerGlobalHotkey(settings.hotkeyEnabled, settings.hotkey);
+    this.syncGlobalHotkeys(settings);
+    this.seamlessCursor.startEdgePolling(100);
 
     this.edgeDrop = new EdgeDropWindowManager({
       preloadPath: this.preloadPath,
@@ -381,6 +427,7 @@ class LinkFlowAppController {
   shutdown(): void {
     this.isQuitting = true;
     globalShortcut.unregisterAll();
+    this.seamlessCursor?.destroy();
     this.clipboardSync?.stop();
     this.pcScreenStreamer?.stop();
     this.scrcpyManager?.shutdown();
@@ -451,7 +498,10 @@ class LinkFlowAppController {
       clipboardHistory: this.clipboardSync.getHistory(),
       findPhoneActive: this.findPhoneActive,
       phoneScreenState: { ...this.phoneScreenState },
-      scrcpyStatus: this.scrcpyManager.getCachedStatus()
+      scrcpyStatus: this.scrcpyManager.getCachedStatus(),
+      seamlessCursor: this.seamlessCursor.getStatus(),
+      pendingScanRequestId: this.pendingScanRequestId,
+      latestScanResult: this.latestScanResult ? { ...this.latestScanResult } : null
     };
   }
 
@@ -597,16 +647,72 @@ class LinkFlowAppController {
     }
   }
 
-  private registerGlobalHotkey(enabled: boolean, accelerator: string): void {
+  private syncGlobalHotkeys(settings: AppSettings): void {
     globalShortcut.unregisterAll();
-    if (!enabled || !accelerator.trim()) return;
-    try {
-      globalShortcut.register(accelerator.trim(), () => {
-        void this.sendClipboardToPhone();
-      });
-    } catch {
-      // 無効なキー指定時などは無視
+    if (settings.hotkeyEnabled && settings.hotkey.trim()) {
+      try {
+        globalShortcut.register(settings.hotkey.trim(), () => {
+          void this.sendClipboardToPhone();
+        });
+      } catch {
+        // 無効なキー指定時などは無視
+      }
     }
+
+    if (settings.seamlessCursorEnabled && settings.seamlessCursorHotkey.trim()) {
+      const seamlessAcc = settings.seamlessCursorHotkey.trim();
+      const quickAcc = settings.hotkeyEnabled ? settings.hotkey.trim() : '';
+      if (seamlessAcc !== quickAcc) {
+        try {
+          globalShortcut.register(seamlessAcc, () => {
+            this.seamlessCursor.toggle();
+          });
+        } catch {
+          // 無効なキー指定時などは無視
+        }
+      }
+    }
+  }
+
+  private async performRequestCameraScan(
+    mode: CameraScanMode
+  ): Promise<{ ok: boolean; requestId: string; via: 'ws' | 'http' }> {
+    if (!isValidCameraScanMode(mode)) {
+      throw new Error('カメラ撮影モードが不正です');
+    }
+
+    const requestId = crypto.randomUUID();
+    this.pendingScanRequestId = requestId;
+    this.pendingScanMode = mode;
+    this.broadcastState();
+
+    if (this.server.hasActiveWsClient && this.server.sendWsCameraScanRequest(requestId, mode)) {
+      return { ok: true, requestId, via: 'ws' };
+    }
+
+    const paired = this.security.getPairedDevice();
+    const targetHost = this.discovery.resolveBestTargetHost();
+    if (paired && this.client && targetHost) {
+      try {
+        const res = await this.client.requestCameraScan(
+          targetHost,
+          paired.androidPort,
+          requestId,
+          mode
+        );
+        return { ok: res.ok, requestId: res.requestId, via: 'http' };
+      } catch (err) {
+        this.pendingScanRequestId = null;
+        this.pendingScanMode = undefined;
+        this.broadcastState();
+        throw err;
+      }
+    }
+
+    this.pendingScanRequestId = null;
+    this.pendingScanMode = undefined;
+    this.broadcastState();
+    throw new Error('Android 端末に接続できていません');
   }
 
   private async sendClipboardToPhone(): Promise<void> {
@@ -935,12 +1041,16 @@ class LinkFlowAppController {
     });
 
     ipcMain.handle('linkflow:unpair-device', () => {
+      this.seamlessCursor.exit('unpaired');
       this.security.clearPairedDevice();
       this.client = null;
       this.wsConnected = false;
       this.transport = null;
       this.findPhoneActive = false;
       this.phoneScreenState = { active: false, width: 0, height: 0, reason: null };
+      this.pendingScanRequestId = null;
+      this.pendingScanMode = undefined;
+      this.latestScanResult = null;
       this.lowBattery.clearStatus();
       this.notificationMirror.clearAll();
       this.updateTrayTooltip();
@@ -954,8 +1064,26 @@ class LinkFlowAppController {
       if (partial.openAtLogin !== undefined) {
         this.applyOpenAtLogin(updated.openAtLogin);
       }
-      if (partial.hotkey !== undefined || partial.hotkeyEnabled !== undefined) {
-        this.registerGlobalHotkey(updated.hotkeyEnabled, updated.hotkey);
+      if (
+        partial.hotkey !== undefined ||
+        partial.hotkeyEnabled !== undefined ||
+        partial.seamlessCursorEnabled !== undefined ||
+        partial.seamlessCursorHotkey !== undefined
+      ) {
+        this.syncGlobalHotkeys(updated);
+      }
+      if (
+        partial.seamlessCursorEnabled !== undefined ||
+        partial.seamlessCursorTriggerMode !== undefined ||
+        partial.seamlessCursorSide !== undefined ||
+        partial.seamlessCursorHotkey !== undefined
+      ) {
+        this.seamlessCursor.updateSettings({
+          enabled: updated.seamlessCursorEnabled,
+          triggerMode: updated.seamlessCursorTriggerMode,
+          side: updated.seamlessCursorSide,
+          hotkey: updated.seamlessCursorHotkey
+        });
       }
       if (
         partial.edgeDropEnabled !== undefined ||
@@ -976,7 +1104,11 @@ class LinkFlowAppController {
       if (partial.scrcpyPath !== undefined) {
         void this.scrcpyManager.refreshStatus().then(() => this.broadcastState());
       }
-      if (partial.privacyMode !== undefined || partial.edgeDropEnabled !== undefined) {
+      if (
+        partial.privacyMode !== undefined ||
+        partial.edgeDropEnabled !== undefined ||
+        partial.seamlessCursorEnabled !== undefined
+      ) {
         this.rebuildTrayMenu?.();
       }
       this.broadcastState();
@@ -1142,6 +1274,38 @@ class LinkFlowAppController {
     ipcMain.handle('linkflow:stop-scrcpy', () => this.scrcpyManager.stop());
 
     ipcMain.handle('linkflow:get-scrcpy-status', () => this.scrcpyManager.getStatus());
+
+    ipcMain.handle('linkflow:toggle-seamless-cursor', () => {
+      this.seamlessCursor.toggle();
+      return this.seamlessCursor.getStatus();
+    });
+
+    ipcMain.handle('linkflow:exit-seamless-cursor', () => {
+      this.seamlessCursor.exit('manual');
+      return this.seamlessCursor.getStatus();
+    });
+
+    ipcMain.on(
+      'linkflow:seamless-cursor-event',
+      (_event, command: SeamlessCursorEventCommand) => {
+        this.seamlessCursor.emitEvent(command);
+      }
+    );
+
+    ipcMain.handle('linkflow:request-camera-scan', (_event, mode: CameraScanMode) =>
+      this.performRequestCameraScan(mode)
+    );
+
+    ipcMain.handle('linkflow:run-connection-diagnostics', () => {
+      const settings = this.security.getSettings();
+      return runConnectionDiagnostics({
+        pairedDevice: this.security.getPairedDevice(),
+        manualTailscaleIp: settings.manualTailscaleIp,
+        serverListening: true,
+        pcPort: this.server.listeningPort,
+        client: this.client
+      });
+    });
   }
 
   private createMainWindow(): void {
@@ -1215,6 +1379,15 @@ class LinkFlowAppController {
                 err instanceof Error ? err.message : 'スマホの鳴動操作に失敗しました'
               );
             });
+          }
+        },
+        {
+          label: this.seamlessCursor.isActive()
+            ? 'シームレスカーソルを終了'
+            : 'シームレスカーソルを開始',
+          enabled: settings.seamlessCursorEnabled,
+          click: () => {
+            this.seamlessCursor.toggle();
           }
         },
         {

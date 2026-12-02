@@ -299,4 +299,94 @@ class ProtocolTest {
         assertEquals(0.2, drag.getDouble("startXRatio"), 0.001)
         assertEquals(0.6, drag.getDouble("endYRatio"), 0.001)
     }
+
+    @Test
+    fun phase4ModelsAndParsers_matchProtocolSpec() {
+        assertEquals("X-Scan-Request-Id", Protocol.HEADER_SCAN_REQUEST_ID)
+        assertEquals("photo", Protocol.normalizeScanMode("photo"))
+        assertEquals("document_bw", Protocol.normalizeScanMode("DOCUMENT_BW"))
+        assertEquals("document_pdf", Protocol.normalizeScanMode("document_pdf"))
+        assertEquals("photo", Protocol.normalizeScanMode("invalid"))
+        assertEquals("photo", Protocol.normalizeScanMode(null))
+
+        // seamless_cursor_state パース
+        val stateActive = Protocol.parseWsInboundEvent(
+            """{"type":"seamless_cursor_state","active":true,"side":"right"}""",
+        )
+        assertTrue(stateActive is Protocol.WsInboundEvent.SeamlessCursorStateEvent)
+        stateActive as Protocol.WsInboundEvent.SeamlessCursorStateEvent
+        assertTrue(stateActive.state.active)
+        assertEquals("right", stateActive.state.side)
+
+        val stateInactive = Protocol.parseWsInboundEvent(
+            """{"type":"seamless_cursor_state","active":false,"side":"left"}""",
+        )
+        assertTrue(stateInactive is Protocol.WsInboundEvent.SeamlessCursorStateEvent)
+        stateInactive as Protocol.WsInboundEvent.SeamlessCursorStateEvent
+        assertFalse(stateInactive.state.active)
+        assertEquals("left", stateInactive.state.side)
+
+        // seamless_cursor_event 全5種パース
+        val moveEv = Protocol.parseWsInboundEvent(
+            """{"type":"seamless_cursor_event","action":"move","dx":12,"dy":-8}""",
+        )
+        assertTrue(moveEv is Protocol.WsInboundEvent.SeamlessCursorEventInbound)
+        val move = (moveEv as Protocol.WsInboundEvent.SeamlessCursorEventInbound).event as Protocol.SeamlessCursorEvent.Move
+        assertEquals(12, move.dx)
+        assertEquals(-8, move.dy)
+
+        val clickEv = Protocol.parseWsInboundEvent(
+            """{"type":"seamless_cursor_event","action":"click","button":"right"}""",
+        )
+        assertTrue(clickEv is Protocol.WsInboundEvent.SeamlessCursorEventInbound)
+        val click = (clickEv as Protocol.WsInboundEvent.SeamlessCursorEventInbound).event as Protocol.SeamlessCursorEvent.Click
+        assertEquals("right", click.button)
+
+        val scrollEv = Protocol.parseWsInboundEvent(
+            """{"type":"seamless_cursor_event","action":"scroll","dy":120}""",
+        )
+        assertTrue(scrollEv is Protocol.WsInboundEvent.SeamlessCursorEventInbound)
+        val scroll = (scrollEv as Protocol.WsInboundEvent.SeamlessCursorEventInbound).event as Protocol.SeamlessCursorEvent.Scroll
+        assertEquals(120, scroll.dy)
+
+        val textEv = Protocol.parseWsInboundEvent(
+            """{"type":"seamless_cursor_event","action":"text_input","text":"こんにちは"}""",
+        )
+        assertTrue(textEv is Protocol.WsInboundEvent.SeamlessCursorEventInbound)
+        val textInput = (textEv as Protocol.WsInboundEvent.SeamlessCursorEventInbound).event as Protocol.SeamlessCursorEvent.TextInput
+        assertEquals("こんにちは", textInput.text)
+
+        for (keyName in listOf("back", "home", "recents", "enter", "backspace")) {
+            val keyEv = Protocol.parseWsInboundEvent(
+                """{"type":"seamless_cursor_event","action":"key","key":"$keyName"}""",
+            )
+            assertTrue(keyEv is Protocol.WsInboundEvent.SeamlessCursorEventInbound)
+            val key = (keyEv as Protocol.WsInboundEvent.SeamlessCursorEventInbound).event as Protocol.SeamlessCursorEvent.Key
+            assertEquals(keyName, key.key)
+        }
+
+        // 不正キー・空テキストは Unknown にフォールバック
+        assertTrue(
+            Protocol.parseWsInboundEvent("""{"type":"seamless_cursor_event","action":"key","key":"f12"}""")
+                is Protocol.WsInboundEvent.Unknown,
+        )
+        assertTrue(
+            Protocol.parseWsInboundEvent("""{"type":"seamless_cursor_event","action":"text_input","text":""}""")
+                is Protocol.WsInboundEvent.Unknown,
+        )
+
+        // camera_scan_request パース
+        val scanEv = Protocol.parseWsInboundEvent(
+            """{"type":"camera_scan_request","requestId":"req-uuid-001","mode":"document_pdf"}""",
+        )
+        assertTrue(scanEv is Protocol.WsInboundEvent.CameraScanRequestEvent)
+        scanEv as Protocol.WsInboundEvent.CameraScanRequestEvent
+        assertEquals("req-uuid-001", scanEv.request.requestId)
+        assertEquals("document_pdf", scanEv.request.mode)
+
+        val badScanEv = Protocol.parseWsInboundEvent(
+            """{"type":"camera_scan_request","requestId":"","mode":"photo"}""",
+        )
+        assertTrue(badScanEv is Protocol.WsInboundEvent.Unknown)
+    }
 }

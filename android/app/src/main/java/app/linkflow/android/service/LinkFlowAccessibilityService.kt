@@ -4,13 +4,19 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -19,6 +25,8 @@ import app.linkflow.android.data.ClipboardHelper
 import app.linkflow.android.data.Protocol
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * PC からのリモート操作（タップ・長押し・スワイプ・ナビゲーション・文字入力）を
@@ -56,6 +64,13 @@ class LinkFlowAccessibilityService : AccessibilityService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val cursorLock = Any()
+
+    private var isCursorActive = false
+    private var cursorX = 0f
+    private var cursorY = 0f
+    private var cursorOverlayView: View? = null
+    private var cursorLayoutParams: WindowManager.LayoutParams? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -67,13 +82,254 @@ class LinkFlowAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        hideSeamlessCursor()
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        hideSeamlessCursor()
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    /**
+     * Phase 4: シームレスカーソルの表示状態と開始辺を更新する。
+     */
+    fun updateSeamlessCursorState(active: Boolean, side: String) {
+        if (!active) {
+            hideSeamlessCursor()
+            return
+        }
+        val normalizedSide = Protocol.normalizeCursorSide(side)
+        val (screenW, screenH) = getRealScreenSize()
+        val maxX = (screenW - 1).coerceAtLeast(1).toFloat()
+        val maxY = (screenH - 1).coerceAtLeast(1).toFloat()
+
+        mainHandler.post {
+            val wasInactive = synchronized(cursorLock) {
+                val inactive = !isCursorActive || cursorOverlayView == null
+                if (inactive) {
+                    cursorX = if (normalizedSide == Protocol.CURSOR_SIDE_LEFT) {
+                        12f.coerceIn(0f, maxX)
+                    } else {
+                        (maxX - 12f).coerceIn(0f, maxX)
+                    }
+                    cursorY = (screenH / 2f).coerceIn(0f, maxY)
+                    isCursorActive = true
+                }
+                inactive
+            }
+            if (wasInactive) {
+                showOrUpdateCursorOverlayLocked()
+            } else {
+                updateCursorOverlayPosition()
+            }
+        }
+    }
+
+    /**
+     * Phase 4: シームレスカーソルのオーバーレイを即座に非表示にして破棄する。
+     */
+    fun hideSeamlessCursor() {
+        synchronized(cursorLock) {
+            isCursorActive = false
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            removeCursorOverlayOnMain()
+        } else {
+            mainHandler.post { removeCursorOverlayOnMain() }
+        }
+    }
+
+    /**
+     * Phase 4: PC から受信したシームレスカーソル操作イベントを実行する。
+     */
+    fun handleSeamlessCursorEvent(
+        event: Protocol.SeamlessCursorEvent,
+        clipboardHelper: ClipboardHelper? = (applicationContext as? LinkFlowApp)?.clipboardHelper,
+    ): Boolean {
+        return when (event) {
+            is Protocol.SeamlessCursorEvent.Move -> {
+                val (screenW, screenH) = getRealScreenSize()
+                val maxX = (screenW - 1).coerceAtLeast(1).toFloat()
+                val maxY = (screenH - 1).coerceAtLeast(1).toFloat()
+                synchronized(cursorLock) {
+                    cursorX = (cursorX + event.dx).coerceIn(0f, maxX)
+                    cursorY = (cursorY + event.dy).coerceIn(0f, maxY)
+                }
+                mainHandler.post { updateCursorOverlayPosition() }
+                true
+            }
+            is Protocol.SeamlessCursorEvent.Click -> {
+                val (x, y) = currentCursorPosition()
+                val path = Path().apply { moveTo(x, y) }
+                val durationMs = if (event.button == "right") 550L else 50L
+                dispatchSingleStroke(path, durationMs = durationMs)
+            }
+            is Protocol.SeamlessCursorEvent.Scroll -> {
+                if (event.dy == 0) return true
+                val (x, y) = currentCursorPosition()
+                val (_, screenH) = getRealScreenSize()
+                val maxY = (screenH - 1).coerceAtLeast(2).toFloat()
+                val rawDelta = event.dy.toFloat() * 1.5f
+                val minSwipePx = 60f
+                val signedDelta = if (abs(rawDelta) < minSwipePx) {
+                    if (event.dy > 0) minSwipePx else -minSwipePx
+                } else {
+                    rawDelta
+                }
+                val clampedDelta = signedDelta.coerceIn(-screenH * 0.45f, screenH * 0.45f)
+
+                var startY = y - clampedDelta / 2f
+                var endY = y + clampedDelta / 2f
+                if (startY < 1f) {
+                    endY += (1f - startY)
+                    startY = 1f
+                } else if (startY > maxY - 1f) {
+                    endY -= (startY - (maxY - 1f))
+                    startY = maxY - 1f
+                }
+                if (endY < 1f) {
+                    startY += (1f - endY)
+                    endY = 1f
+                } else if (endY > maxY - 1f) {
+                    startY -= (endY - (maxY - 1f))
+                    endY = maxY - 1f
+                }
+                startY = startY.coerceIn(1f, maxY - 1f)
+                endY = endY.coerceIn(1f, maxY - 1f)
+
+                val path = Path().apply {
+                    moveTo(x, startY)
+                    lineTo(x, endY)
+                }
+                dispatchSingleStroke(path, durationMs = 220L)
+            }
+            is Protocol.SeamlessCursorEvent.TextInput -> {
+                executeTextInput(event.text, clipboardHelper)
+            }
+            is Protocol.SeamlessCursorEvent.Key -> {
+                when (event.key) {
+                    "back", "home", "recents" -> executeGlobalAction(event.key)
+                    "enter" -> executeEnterKey()
+                    "backspace" -> executeBackspaceKey()
+                    else -> false
+                }
+            }
+        }
+    }
+
+    private fun currentCursorPosition(): Pair<Float, Float> {
+        val (screenW, screenH) = getRealScreenSize()
+        val maxX = (screenW - 1).coerceAtLeast(1).toFloat()
+        val maxY = (screenH - 1).coerceAtLeast(1).toFloat()
+        return synchronized(cursorLock) {
+            cursorX.coerceIn(0f, maxX) to cursorY.coerceIn(0f, maxY)
+        }
+    }
+
+    private fun showOrUpdateCursorOverlayLocked() {
+        val wm = getSystemService(WindowManager::class.java) ?: return
+        val sizePx = (24f * resources.displayMetrics.density).roundToInt().coerceAtLeast(24)
+        val halfPx = sizePx / 2f
+        val (x, y) = currentCursorPosition()
+
+        val existing = cursorOverlayView
+        val existingParams = cursorLayoutParams
+        if (existing != null && existingParams != null) {
+            existingParams.x = (x - halfPx).roundToInt()
+            existingParams.y = (y - halfPx).roundToInt()
+            runCatching { wm.updateViewLayout(existing, existingParams) }
+            return
+        }
+
+        val view = CursorOverlayView(this, sizePx)
+        val params = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = (x - halfPx).roundToInt()
+            this.y = (y - halfPx).roundToInt()
+        }
+
+        val added = runCatching {
+            wm.addView(view, params)
+            true
+        }.getOrDefault(false)
+        if (added) {
+            cursorOverlayView = view
+            cursorLayoutParams = params
+        }
+    }
+
+    private fun updateCursorOverlayPosition() {
+        val active = synchronized(cursorLock) { isCursorActive }
+        if (!active) return
+        val view = cursorOverlayView
+        val params = cursorLayoutParams
+        if (view == null || params == null) {
+            showOrUpdateCursorOverlayLocked()
+            return
+        }
+        val wm = getSystemService(WindowManager::class.java) ?: return
+        val halfPx = params.width / 2f
+        val (x, y) = currentCursorPosition()
+        params.x = (x - halfPx).roundToInt()
+        params.y = (y - halfPx).roundToInt()
+        runCatching { wm.updateViewLayout(view, params) }
+    }
+
+    private fun removeCursorOverlayOnMain() {
+        val view = cursorOverlayView ?: run {
+            cursorLayoutParams = null
+            return
+        }
+        val wm = getSystemService(WindowManager::class.java)
+        runCatching {
+            wm?.removeViewImmediate(view)
+        }
+        cursorOverlayView = null
+        cursorLayoutParams = null
+    }
+
+    private class CursorOverlayView(
+        context: Context,
+        private val sizePx: Int,
+    ) : View(context) {
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(110, 0, 0, 0)
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(239, 68, 68)
+            style = Paint.Style.FILL
+        }
+        private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = sizePx / 2f
+            val cy = sizePx / 2f
+            val outerRadius = (sizePx * 0.44f).coerceAtLeast(4f)
+            canvas.drawCircle(cx, cy + 1.5f, outerRadius, shadowPaint)
+            canvas.drawCircle(cx, cy, outerRadius, borderPaint)
+            canvas.drawCircle(cx, cy, outerRadius * 0.76f, dotPaint)
+            canvas.drawCircle(cx, cy, (outerRadius * 0.22f).coerceAtLeast(1.5f), centerPaint)
+        }
     }
 
     /**
@@ -189,6 +445,79 @@ class LinkFlowAccessibilityService : AccessibilityService() {
             }
             clipboardHelper != null
         }
+    }
+
+    private fun executeEnterKey(): Boolean = runOnMainSync {
+        val focusedNode = findFocusedEditableNode() ?: findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: return@runOnMainSync false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val enterActionId = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+            val supportsImeEnter = focusedNode.actionList.any { it.id == enterActionId }
+            if (supportsImeEnter) {
+                val ok = runCatching { focusedNode.performAction(enterActionId) }.getOrDefault(false)
+                if (ok) return@runOnMainSync true
+            }
+        }
+
+        if (isEditableOrAcceptsText(focusedNode)) {
+            val currentText = readEditableNodeText(focusedNode)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "$currentText\n")
+            }
+            val setOk = runCatching {
+                focusedNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }.getOrDefault(false)
+            if (setOk) return@runOnMainSync true
+        }
+
+        runCatching { focusedNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+    }
+
+    private fun executeBackspaceKey(): Boolean = runOnMainSync {
+        val focusedNode = findFocusedEditableNode() ?: return@runOnMainSync false
+        val currentText = readEditableNodeText(focusedNode)
+        if (currentText.isEmpty()) return@runOnMainSync true
+
+        val selStart = focusedNode.textSelectionStart
+        val selEnd = focusedNode.textSelectionEnd
+        val (newText, newCursor) = if (selStart in 0..currentText.length && selEnd in 0..currentText.length) {
+            val start = minOf(selStart, selEnd)
+            val end = maxOf(selStart, selEnd)
+            if (start != end) {
+                currentText.removeRange(start, end) to start
+            } else if (start > 0) {
+                val prevStart = Character.offsetByCodePoints(currentText, start, -1)
+                currentText.removeRange(prevStart, start) to prevStart
+            } else {
+                return@runOnMainSync true
+            }
+        } else {
+            val prevStart = Character.offsetByCodePoints(currentText, currentText.length, -1)
+            currentText.substring(0, prevStart) to prevStart
+        }
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
+        }
+        val setOk = runCatching {
+            focusedNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }.getOrDefault(false)
+        if (setOk) {
+            val selArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursor)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor)
+            }
+            runCatching { focusedNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
+        }
+        setOk
+    }
+
+    private fun readEditableNodeText(node: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) {
+            return ""
+        }
+        return node.text?.toString().orEmpty()
     }
 
     private fun findFocusedEditableNode(): AccessibilityNodeInfo? {

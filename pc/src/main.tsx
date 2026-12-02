@@ -2,11 +2,21 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { EdgeDropApp } from './EdgeDropApp';
+import { SeamlessCursorOverlay } from './SeamlessCursorOverlay';
 import './styles.css';
 
 const params = new URLSearchParams(window.location.search);
-const isEdgeDrop = params.get('mode') === 'edge-drop';
+const mode = params.get('mode');
+const side = params.get('side') === 'left' ? 'left' : 'right';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>{isEdgeDrop ? <EdgeDropApp /> : <App />}</React.StrictMode>
+  <React.StrictMode>
+    {mode === 'edge-drop' ? (
+      <EdgeDropApp />
+    ) : mode === 'seamless-cursor' ? (
+      <SeamlessCursorOverlay side={side} />
+    ) : (
+      <App />
+    )}
+  </React.StrictMode>
 );

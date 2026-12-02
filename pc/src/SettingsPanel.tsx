@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import type { AppSettings, MeteredSyncMode } from '../electron/types';
+import type { SeamlessCursorSide, SeamlessCursorTriggerMode } from '../electron/protocol';
+import type {
+  AppSettings,
+  ConnectionDiagnosticsResult,
+  MeteredSyncMode,
+  SeamlessCursorStatus
+} from '../electron/types';
 
 interface SettingsPanelProps {
   settings: AppSettings;
+  seamlessCursor?: SeamlessCursorStatus;
   onUpdated: (next: AppSettings) => void;
 }
 
@@ -13,17 +20,50 @@ const HOTKEY_PRESETS = [
   'Alt+Shift+S'
 ];
 
-export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdated }) => {
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({
+  settings,
+  seamlessCursor,
+  onUpdated
+}) => {
   const [tailscaleInput, setTailscaleInput] = useState(settings.manualTailscaleIp);
   const [hotkeyInput, setHotkeyInput] = useState(settings.hotkey);
+  const [seamlessHotkeyInput, setSeamlessHotkeyInput] = useState(settings.seamlessCursorHotkey);
   const [scrcpyPathInput, setScrcpyPathInput] = useState(settings.scrcpyPath);
   const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [cursorStatusText, setCursorStatusText] = useState<string | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
+  const [diagResult, setDiagResult] = useState<ConnectionDiagnosticsResult | null>(null);
 
   useEffect(() => {
     setTailscaleInput(settings.manualTailscaleIp);
     setHotkeyInput(settings.hotkey);
+    setSeamlessHotkeyInput(settings.seamlessCursorHotkey);
     setScrcpyPathInput(settings.scrcpyPath);
-  }, [settings.manualTailscaleIp, settings.hotkey, settings.scrcpyPath]);
+  }, [
+    settings.manualTailscaleIp,
+    settings.hotkey,
+    settings.seamlessCursorHotkey,
+    settings.scrcpyPath
+  ]);
+
+  const handleToggleSeamlessCursorTest = async () => {
+    const nextStatus = await window.linkflow.toggleSeamlessCursor();
+    setCursorStatusText(
+      nextStatus.active
+        ? 'シームレスカーソル: 操作中（Esc で解除）'
+        : 'シームレスカーソル: 待機中'
+    );
+  };
+
+  const handleRunDiagnostics = async () => {
+    setDiagRunning(true);
+    try {
+      const res = await window.linkflow.runConnectionDiagnostics();
+      setDiagResult(res);
+    } finally {
+      setDiagRunning(false);
+    }
+  };
 
   const patch = async (partial: Partial<AppSettings>, message = '設定を保存しました') => {
     const next = await window.linkflow.updateSettings(partial);
@@ -365,6 +405,102 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
       </div>
 
       <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>
+        <div className="row" style={{ width: '100%', justifyContent: 'space-between' }}>
+          <div>
+            <div style={{ fontWeight: 600 }}>シームレスカーソル（PC → Xperia 操作）</div>
+            <div className="muted">
+              PC のマウス・キーボードをそのまま Xperia の仮想カーソルとして操作します（Esc で解除）
+            </div>
+          </div>
+          <div className="row">
+            <span className="pill">
+              <span className={`pill-dot ${seamlessCursor?.active ? 'ok' : ''}`} />
+              {seamlessCursor?.active ? '操作中' : '待機中'}
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.seamlessCursorEnabled}
+              onChange={(e) => void patch({ seamlessCursorEnabled: e.target.checked })}
+            />
+          </div>
+        </div>
+
+        <div
+          style={{
+            width: '100%',
+            display: 'grid',
+            gridTemplateColumns: '1fr 160px',
+            gap: 10,
+            marginTop: 8
+          }}
+        >
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="muted" style={{ fontSize: 12 }}>発動方式</span>
+            <select
+              className="select"
+              disabled={!settings.seamlessCursorEnabled}
+              value={settings.seamlessCursorTriggerMode}
+              onChange={(e) =>
+                void patch({
+                  seamlessCursorTriggerMode: e.target.value as SeamlessCursorTriggerMode
+                })
+              }
+            >
+              <option value="hotkey_only">ホットキーのみ（既定）</option>
+              <option value="edge_dwell">画面端で 400ms 滞在して発動</option>
+              <option value="edge_instant">画面端に到達したら即発動</option>
+            </select>
+          </label>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="muted" style={{ fontSize: 12 }}>画面端の方向</span>
+            <select
+              className="select"
+              disabled={!settings.seamlessCursorEnabled}
+              value={settings.seamlessCursorSide}
+              onChange={(e) =>
+                void patch({
+                  seamlessCursorSide: (e.target.value === 'left'
+                    ? 'left'
+                    : 'right') as SeamlessCursorSide
+                })
+              }
+            >
+              <option value="right">右端</option>
+              <option value="left">左端</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="row" style={{ width: '100%', marginTop: 8 }}>
+          <input
+            className="input mono"
+            disabled={!settings.seamlessCursorEnabled}
+            value={seamlessHotkeyInput}
+            placeholder="CommandOrControl+Alt+Right"
+            onChange={(e) => setSeamlessHotkeyInput(e.target.value)}
+          />
+          <button
+            className="btn"
+            disabled={!settings.seamlessCursorEnabled || !seamlessHotkeyInput.trim()}
+            onClick={() => void patch({ seamlessCursorHotkey: seamlessHotkeyInput.trim() })}
+          >
+            適用
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={!settings.seamlessCursorEnabled}
+            onClick={() => void handleToggleSeamlessCursorTest()}
+          >
+            今すぐ切替
+          </button>
+        </div>
+        {cursorStatusText && (
+          <div className="muted" style={{ marginTop: 6 }}>{cursorStatusText}</div>
+        )}
+      </div>
+
+      <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>
         <div>
           <div style={{ fontWeight: 600 }}>Tailscale IP 手動設定（任意）</div>
           <div className="muted">
@@ -385,6 +521,51 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
             保存
           </button>
         </div>
+      </div>
+
+      <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>
+        <div className="row" style={{ width: '100%', justifyContent: 'space-between' }}>
+          <div>
+            <div style={{ fontWeight: 600 }}>ネットワーク接続診断</div>
+            <div className="muted">
+              LAN IP・テザリングゲートウェイ・Tailscale・PC 待機ポート・Android 到達性を一括チェックします
+            </div>
+          </div>
+          <button
+            className="btn btn-primary"
+            disabled={diagRunning}
+            onClick={() => void handleRunDiagnostics()}
+          >
+            {diagRunning ? '診断中...' : '接続診断を実行'}
+          </button>
+        </div>
+
+        {diagResult && (
+          <div style={{ width: '100%', marginTop: 10 }}>
+            <div className="pill" style={{ borderRadius: 8, marginBottom: 10 }}>
+              {diagResult.summary}（{new Date(diagResult.testedAt).toLocaleTimeString('ja-JP')}）
+            </div>
+            <div className="history-list">
+              {diagResult.checks.map((item) => (
+                <div key={item.name} className="history-item">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 600 }}>{item.name}</div>
+                    <div className="muted" style={{ marginTop: 3 }}>{item.detail}</div>
+                  </div>
+                  <span
+                    className="pill"
+                    style={{
+                      borderColor: item.ok ? 'var(--ok)' : 'var(--err)',
+                      color: item.ok ? '#86efac' : '#fca5a5'
+                    }}
+                  >
+                    {item.ok ? 'OK' : 'NG'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -3,8 +3,77 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import selfsigned from 'selfsigned';
-import { PAIR_TOKEN_TTL_MS } from './protocol';
+import {
+  PAIR_TOKEN_TTL_MS,
+  type SeamlessCursorSide,
+  type SeamlessCursorTriggerMode
+} from './protocol';
 import type { AppSettings, PairedDeviceInfo, PublicPairedDevice } from './types';
+
+export const DEFAULT_SEAMLESS_CURSOR_HOTKEY = 'CommandOrControl+Alt+Right';
+
+export function createDefaultAppSettings(): AppSettings {
+  const homeDir = os.homedir();
+  return {
+    photosDir: path.join(homeDir, 'Pictures', 'LinkFlow'),
+    downloadsDir: path.join(homeDir, 'Downloads', 'LinkFlow'),
+    autoCopyReceivedImages: true,
+    openAtLogin: true,
+    edgeDropEnabled: true,
+    edgeDropSide: 'right',
+    edgeDropVerticalPos: 50,
+    edgeDropHeight: 180,
+    manualTailscaleIp: '',
+    adbSilentInstall: false,
+    hotkeyEnabled: true,
+    hotkey: 'CommandOrControl+Shift+S',
+    meteredSyncMode: 'thumbnail_only',
+    clipboardSyncEnabled: true,
+    notificationMirrorEnabled: true,
+    privacyMode: false,
+    autoCopyOtp: true,
+    lowBatteryNotifyEnabled: true,
+    allowRemotePowerControl: true,
+    scrcpyPath: '',
+    scrcpyAudioEnabled: false,
+    seamlessCursorEnabled: true,
+    seamlessCursorTriggerMode: 'hotkey_only',
+    seamlessCursorHotkey: DEFAULT_SEAMLESS_CURSOR_HOTKEY,
+    seamlessCursorSide: 'right'
+  };
+}
+
+export const DEFAULT_SETTINGS: AppSettings = createDefaultAppSettings();
+
+function normalizeSeamlessCursorTriggerMode(value: unknown): SeamlessCursorTriggerMode {
+  if (value === 'hotkey_only' || value === 'edge_dwell' || value === 'edge_instant') {
+    return value;
+  }
+  return 'hotkey_only';
+}
+
+function normalizeSeamlessCursorSide(value: unknown): SeamlessCursorSide {
+  return value === 'left' ? 'left' : 'right';
+}
+
+function normalizeAppSettings(candidate: AppSettings): AppSettings {
+  const normalized: AppSettings = { ...candidate };
+  normalized.edgeDropSide = normalized.edgeDropSide === 'left' ? 'left' : 'right';
+  normalized.edgeDropVerticalPos = clampNumber(normalized.edgeDropVerticalPos, 0, 100, 50);
+  normalized.edgeDropHeight = clampNumber(normalized.edgeDropHeight, 80, 400, 180);
+  normalized.seamlessCursorEnabled =
+    typeof normalized.seamlessCursorEnabled === 'boolean' ? normalized.seamlessCursorEnabled : true;
+  normalized.seamlessCursorTriggerMode = normalizeSeamlessCursorTriggerMode(
+    normalized.seamlessCursorTriggerMode
+  );
+  normalized.seamlessCursorSide = normalizeSeamlessCursorSide(normalized.seamlessCursorSide);
+  const rawHotkey =
+    typeof normalized.seamlessCursorHotkey === 'string'
+      ? normalized.seamlessCursorHotkey.trim()
+      : '';
+  normalized.seamlessCursorHotkey = rawHotkey || DEFAULT_SEAMLESS_CURSOR_HOTKEY;
+  return normalized;
+}
 
 export interface PcIdentity {
   pcId: string;
@@ -145,31 +214,10 @@ export class SecurityManager {
     this.safeStorage =
       options.safeStorageOverride !== undefined ? options.safeStorageOverride : resolveSafeStorage();
 
-    const homeDir = os.homedir();
-    this.defaultSettings = {
-      photosDir: path.join(homeDir, 'Pictures', 'LinkFlow'),
-      downloadsDir: path.join(homeDir, 'Downloads', 'LinkFlow'),
-      autoCopyReceivedImages: true,
-      openAtLogin: true,
-      edgeDropEnabled: true,
-      edgeDropSide: 'right',
-      edgeDropVerticalPos: 50,
-      edgeDropHeight: 180,
-      manualTailscaleIp: '',
-      adbSilentInstall: false,
-      hotkeyEnabled: true,
-      hotkey: 'CommandOrControl+Shift+S',
-      meteredSyncMode: 'thumbnail_only',
-      clipboardSyncEnabled: true,
-      notificationMirrorEnabled: true,
-      privacyMode: false,
-      autoCopyOtp: true,
-      lowBatteryNotifyEnabled: true,
-      allowRemotePowerControl: true,
-      scrcpyPath: '',
-      scrcpyAudioEnabled: false,
+    this.defaultSettings = normalizeAppSettings({
+      ...createDefaultAppSettings(),
       ...options.defaultSettings
-    };
+    });
 
     fs.mkdirSync(this.storageDir, { recursive: true });
   }
@@ -350,7 +398,7 @@ export class SecurityManager {
     try {
       if (fs.existsSync(this.settingsFilePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsFilePath, 'utf8')) as Partial<AppSettings>;
-        this.settings = { ...this.defaultSettings, ...parsed };
+        this.settings = normalizeAppSettings({ ...this.defaultSettings, ...parsed });
         return { ...this.settings };
       }
     } catch {
@@ -365,9 +413,7 @@ export class SecurityManager {
    */
   updateSettings(partial: Partial<AppSettings>): AppSettings {
     const current = this.getSettings();
-    const next: AppSettings = { ...current, ...partial };
-    next.edgeDropVerticalPos = clampNumber(next.edgeDropVerticalPos, 0, 100, 50);
-    next.edgeDropHeight = clampNumber(next.edgeDropHeight, 80, 400, 180);
+    const next = normalizeAppSettings({ ...current, ...partial });
     this.settings = next;
     fs.writeFileSync(this.settingsFilePath, JSON.stringify(next, null, 2), 'utf8');
     return { ...next };

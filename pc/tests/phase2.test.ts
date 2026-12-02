@@ -58,6 +58,10 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     allowRemotePowerControl: true,
     scrcpyPath: '',
     scrcpyAudioEnabled: false,
+    seamlessCursorEnabled: true,
+    seamlessCursorTriggerMode: 'hotkey_only',
+    seamlessCursorHotkey: 'CommandOrControl+Alt+Right',
+    seamlessCursorSide: 'right',
     ...overrides
   };
 }

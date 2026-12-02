@@ -1,8 +1,15 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { PhoneControlCommand, PhotoItem, ScreenQuality } from './protocol';
+import type {
+  CameraScanMode,
+  PhoneControlCommand,
+  PhotoItem,
+  ScreenQuality,
+  SeamlessCursorEventCommand
+} from './protocol';
 import type {
   AppSettings,
   ClipboardHistoryItem,
+  ConnectionDiagnosticsResult,
   ConnectionState,
   LinkFlowBridgeApi,
   LinkFlowStateSnapshot,
@@ -10,6 +17,7 @@ import type {
   PhoneScreenFramePayload,
   PhotoTrayItem,
   ScrcpyStatus,
+  SeamlessCursorStatus,
   TransferRecord
 } from './types';
 
@@ -117,6 +125,26 @@ const api: LinkFlowBridgeApi = {
   stopScrcpy: () => ipcRenderer.invoke('linkflow:stop-scrcpy') as Promise<ScrcpyStatus>,
 
   getScrcpyStatus: () => ipcRenderer.invoke('linkflow:get-scrcpy-status') as Promise<ScrcpyStatus>,
+
+  toggleSeamlessCursor: () =>
+    ipcRenderer.invoke('linkflow:toggle-seamless-cursor') as Promise<SeamlessCursorStatus>,
+
+  exitSeamlessCursor: () =>
+    ipcRenderer.invoke('linkflow:exit-seamless-cursor') as Promise<SeamlessCursorStatus>,
+
+  sendSeamlessCursorEvent: (command: SeamlessCursorEventCommand) => {
+    ipcRenderer.send('linkflow:seamless-cursor-event', command);
+  },
+
+  requestCameraScan: (mode: CameraScanMode) =>
+    ipcRenderer.invoke('linkflow:request-camera-scan', mode) as Promise<{
+      ok: boolean;
+      requestId: string;
+      via: 'ws' | 'http';
+    }>,
+
+  runConnectionDiagnostics: () =>
+    ipcRenderer.invoke('linkflow:run-connection-diagnostics') as Promise<ConnectionDiagnosticsResult>,
 
   getDropFilePaths: (files: File[]) =>
     files
