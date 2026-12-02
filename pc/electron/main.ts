@@ -20,6 +20,7 @@ import QRCode from 'qrcode';
 import { sendApk } from './apkInstaller';
 import { AndroidHttpsClient } from './client';
 import { ClipboardSyncManager } from './clipboardSync';
+import { PhoneClipboardWatcher } from './phoneClipboardWatcher';
 import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
 import { EdgeDropWindowManager } from './edgeDropWindow';
 import {
@@ -131,6 +132,7 @@ class LinkFlowAppController {
   private notificationMirror!: NotificationMirrorManager;
   private pcScreenStreamer!: PcScreenStreamer;
   private scrcpyManager!: ScrcpyManager;
+  private phoneClipboardWatcher!: PhoneClipboardWatcher;
   private seamlessCursor!: SeamlessUhidCursorService;
   private client: AndroidHttpsClient | null = null;
 
@@ -231,6 +233,32 @@ class LinkFlowAppController {
     this.scrcpyManager = new ScrcpyManager({
       getSettings: () => this.security.getSettings(),
       onStatusChanged: () => {
+        this.broadcastState();
+      }
+    });
+
+    // ADB でつながっている間だけ、スマホでコピーした文字をすぐ PC に入れる
+    this.phoneClipboardWatcher = new PhoneClipboardWatcher({
+      isEnabled: () => this.security.getSettings().clipboardSyncEnabled,
+      resolveTarget: async () => {
+        const status = await this.scrcpyManager.getStatus();
+        const serial = this.scrcpyManager.getPreferredAdbSerial(status);
+        if (!serial) return null;
+        const scrcpyServerPath = this.scrcpyManager.resolveScrcpyServerPath(status.executablePath);
+        if (!scrcpyServerPath) return null;
+        return {
+          serial,
+          adbCommand: this.scrcpyManager.resolveAdbCommand(status.executablePath),
+          scrcpyServerPath
+        };
+      },
+      onText: (text) => {
+        const res = this.clipboardSync.applyPhoneClipboardText(text);
+        if (res.applied) {
+          this.broadcastState();
+        }
+      },
+      onActiveChanged: () => {
         this.broadcastState();
       }
     });
@@ -398,6 +426,7 @@ class LinkFlowAppController {
     void this.remoteControl.warmup().catch(() => undefined);
     await this.discovery.start(this.server.listeningPort);
     this.clipboardSync.start();
+    this.phoneClipboardWatcher.start();
 
     const settings = this.security.getSettings();
     this.applyOpenAtLogin(settings.openAtLogin);
@@ -431,6 +460,7 @@ class LinkFlowAppController {
     globalShortcut.unregisterAll();
     this.seamlessCursor?.destroy();
     this.clipboardSync?.stop();
+    void this.phoneClipboardWatcher?.stop();
     this.pcScreenStreamer?.stop();
     this.scrcpyManager?.shutdown();
     void this.remoteControl?.shutdown();
@@ -505,6 +535,7 @@ class LinkFlowAppController {
       deviceStatus: this.lowBattery.getStatus(),
       notifications: this.notificationMirror.getNotifications(),
       clipboardHistory: this.clipboardSync.getHistory(),
+      phoneClipboardLive: this.phoneClipboardWatcher?.isActive() ?? false,
       findPhoneActive: this.findPhoneActive,
       phoneScreenState: { ...this.phoneScreenState },
       scrcpyStatus: effectiveScrcpyStatus,
@@ -1198,6 +1229,9 @@ class LinkFlowAppController {
       ) {
         this.syncGlobalHotkeys(updated);
       }
+      if (partial.clipboardSyncEnabled !== undefined || partial.scrcpyPath !== undefined) {
+        void this.phoneClipboardWatcher.check();
+      }
       if (
         partial.seamlessCursorEnabled !== undefined ||
         partial.seamlessCursorTriggerMode !== undefined ||
@@ -1412,6 +1446,7 @@ class LinkFlowAppController {
       if (settings.seamlessCursorEnabled && status.adbDevices.length > 0 && !status.running) {
         await this.tryAutoStartSeamlessStandby();
       }
+      void this.phoneClipboardWatcher.check();
       this.broadcastState();
       return this.getSnapshot().scrcpyStatus;
     });
@@ -1431,6 +1466,7 @@ class LinkFlowAppController {
         if (settings.seamlessCursorEnabled && res.status.adbDevices.length > 0 && !res.status.running) {
           await this.tryAutoStartSeamlessStandby();
         }
+        void this.phoneClipboardWatcher.check();
         this.broadcastState();
       }
       return {

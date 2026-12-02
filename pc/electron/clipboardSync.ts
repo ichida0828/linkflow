@@ -268,6 +268,11 @@ export class ClipboardSyncManager {
     if (byteLength > CLIPBOARD_TEXT_MAX_BYTES) {
       return { applied: false, hash: effectiveHash };
     }
+    // すでに PC のクリップボードにある文字なら書き直さない
+    // （ADB 経由で先に届いた分を、スマホのアプリが後から送ってきたときに履歴が二重にならないように）
+    if (computedHash === this.lastTextHash && this.adapter.readText() === text) {
+      return { applied: false, hash: computedHash };
+    }
 
     this.lastAppliedHash = computedHash;
     this.lastAppliedAt = this.now();
@@ -285,6 +290,14 @@ export class ClipboardSyncManager {
     });
 
     return { applied: true, hash: computedHash };
+  }
+
+  /**
+   * ADB（scrcpy-server）経由で検知したスマホのコピーを PC クリップボードへ反映する。
+   * PC から送った文字がスマホに入ったことによる変化（こだま）や、すでに PC にある文字は無視する。
+   */
+  applyPhoneClipboardText(text: string): { applied: boolean; hash: string } {
+    return this.applyRemoteText(text, undefined, 'android');
   }
 
   /**

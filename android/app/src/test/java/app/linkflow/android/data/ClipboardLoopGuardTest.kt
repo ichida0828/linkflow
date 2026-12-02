@@ -40,4 +40,27 @@ class ClipboardLoopGuardTest {
         assertTrue(guard.shouldSuppressAutoSend(hashA))
         assertFalse(guard.shouldSuppressAutoSend(hashB))
     }
+
+    @Test
+    fun remembersLastSentHashAcrossRestart() {
+        val saved = mutableListOf<String>()
+        val hashA = Protocol.sha256Hex("clip-a")
+        val hashB = Protocol.sha256Hex("from-pc")
+
+        val first = ClipboardLoopGuard(onSentHashChanged = { saved.add(it) })
+        first.recordSent(hashA)
+        first.recordSent(hashA)
+        // 同じ内容では書き出しは 1 回だけ
+        assertTrue(saved == listOf(hashA))
+
+        // アプリが終了されて開き直しても、保存しておいたハッシュで同じ内容の再送を止める
+        val restarted = ClipboardLoopGuard(initialSentHash = saved.last())
+        assertTrue(restarted.shouldSuppressAutoSend(hashA))
+
+        // PC から受け取った内容も保存される（開き直したときに PC へ送り返さない）
+        restarted.recordAppliedFromRemote(hashB)
+        val restartedAgain = ClipboardLoopGuard(initialSentHash = hashB)
+        assertTrue(restartedAgain.shouldSuppressAutoSend(hashB))
+        assertFalse(restartedAgain.shouldSuppressAutoSend(hashA))
+    }
 }

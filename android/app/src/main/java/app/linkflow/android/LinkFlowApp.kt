@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.BatteryMonitor
 import app.linkflow.android.data.ClipboardHelper
+import app.linkflow.android.data.ClipboardLoopGuard
 import app.linkflow.android.data.FileReceiver
 import app.linkflow.android.data.FindPhoneRinger
 import app.linkflow.android.data.LocalHttpServer
@@ -54,7 +55,18 @@ class LinkFlowApp : Application() {
         networkMonitor = NetworkMonitor(this)
         mediaRepository = MediaRepository(this)
         fileReceiver = FileReceiver(this)
-        clipboardHelper = ClipboardHelper(this)
+        // 最後に PC と同期した内容のハッシュ（中身ではない）を保存し、
+        // アプリが終了されてから開き直しても同じ内容を何度も送らないようにする
+        val clipboardPrefs = getSharedPreferences(CLIPBOARD_PREFS_NAME, MODE_PRIVATE)
+        clipboardHelper = ClipboardHelper(
+            this,
+            ClipboardLoopGuard(
+                initialSentHash = clipboardPrefs.getString(KEY_LAST_SENT_CLIPBOARD_HASH, null),
+                onSentHashChanged = { hash ->
+                    clipboardPrefs.edit().putString(KEY_LAST_SENT_CLIPBOARD_HASH, hash).apply()
+                },
+            ),
+        )
         batteryMonitor = BatteryMonitor(this)
         findPhoneRinger = FindPhoneRinger(this)
         pcClient = PcClient(
@@ -128,5 +140,10 @@ class LinkFlowApp : Application() {
         } else {
             stopService(serviceIntent)
         }
+    }
+
+    private companion object {
+        const val CLIPBOARD_PREFS_NAME = "linkflow_clipboard"
+        const val KEY_LAST_SENT_CLIPBOARD_HASH = "last_sent_hash"
     }
 }
