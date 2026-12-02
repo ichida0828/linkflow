@@ -3,6 +3,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+pc/bin/
 *.log
 
 # Android / Gradle

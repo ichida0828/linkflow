@@ -76,15 +76,17 @@ export class ScrcpyManager {
   private readonly onStatusChanged?: (status: ScrcpyStatus) => void;
 
   private child: ScrcpyChildProcessLike | null = null;
+  private cursorChild: ScrcpyChildProcessLike | null = null;
   private lastError: string | null = null;
   private cachedStatus: ScrcpyStatus = {
     installed: false,
     executablePath: null,
     running: false,
+    cursorRunning: false,
     adbAvailable: false,
     adbDevices: [],
     guideMessage:
-      'scrcpy の状態を確認してください（高画質モードを使う場合のみ scrcpy.exe が必要です）。',
+      'scrcpy の状態を確認してください（PayPay と両立するユーザー補助不要の画面操作・カーソルに利用します）。',
     lastError: null
   };
 
@@ -145,11 +147,21 @@ export class ScrcpyManager {
   }
 
   private resolveAdbCommand(scrcpyExePath: string | null): string {
+    const adbName = this.platform === 'win32' ? 'adb.exe' : 'adb';
     if (scrcpyExePath && (scrcpyExePath.includes('/') || scrcpyExePath.includes('\\'))) {
-      const adbName = this.platform === 'win32' ? 'adb.exe' : 'adb';
       const siblingAdb = path.join(path.dirname(scrcpyExePath), adbName);
       if (this.fileExists(siblingAdb)) {
         return siblingAdb;
+      }
+    }
+    const bundledAdb = path.join(this.projectRootDir, 'bin', 'scrcpy', adbName);
+    if (this.fileExists(bundledAdb)) {
+      return bundledAdb;
+    }
+    if (this.platform === 'win32' && process.env.LOCALAPPDATA) {
+      const sdkAdb = path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools', adbName);
+      if (this.fileExists(sdkAdb)) {
+        return sdkAdb;
       }
     }
     return 'adb';
@@ -181,20 +193,18 @@ export class ScrcpyManager {
     if (!installed) {
       return (
         'scrcpy.exe が見つかりませんでした。Windows 版 scrcpy をダウンロードして ' +
-        '「linkflow/pc/bin/scrcpy/scrcpy.exe」に配置するか、設定タブで scrcpy.exe のパスを指定してください。' +
-        '（ADB 不要の「標準モード」であれば scrcpy なしですぐに利用できます）'
+        '「linkflow/pc/bin/scrcpy/scrcpy.exe」に配置するか、設定タブでパスを指定してください。'
       );
     }
     if (!adbAvailable) {
       return (
-        'scrcpy は見つかりましたが adb が利用できません。scrcpy と同じフォルダに adb.exe があるか、' +
-        'Android Platform-Tools が PATH に登録されているか確認してください。'
+        'scrcpy は見つかりましたが adb が利用できません。scrcpy と同じフォルダに adb.exe があるか確認してください。'
       );
     }
     if (adbDevices.length === 0) {
       return (
-        'scrcpy の準備はできています。Android の「開発者向けオプション → USB デバッグ」を有効にして USB 接続するか、' +
-        'ワイヤレスデバッグ（adb connect）で端末を接続してください。'
+        'PayPay と両立する推奨設定: Xperia で「開発者向けオプション → ワイヤレスデバッグ」を ON にして、' +
+        '上の「ワイヤレス ADB 接続」からペアリング・接続してください（USB 接続後の「Wi-Fi (5555) 固定化」も使えます）。'
       );
     }
     return null;
@@ -210,6 +220,7 @@ export class ScrcpyManager {
       installed,
       executablePath,
       running: this.child !== null && !this.child.killed,
+      cursorRunning: this.cursorChild !== null && !this.cursorChild.killed,
       adbAvailable,
       adbDevices,
       guideMessage,
@@ -221,6 +232,179 @@ export class ScrcpyManager {
 
   async getStatus(): Promise<ScrcpyStatus> {
     return this.refreshStatus();
+  }
+
+  private validateHostPort(rawHostPort: string): string {
+    const trimmed = rawHostPort.trim();
+    if (!trimmed || /\s/.test(trimmed)) {
+      throw new Error('接続先アドレス（IP:ポート）を正しく入力してください。');
+    }
+    return trimmed.includes(':') ? trimmed : `${trimmed}:5555`;
+  }
+
+  /**
+   * ワイヤレスデバッグの初回ペアリングを実行する（adb pair IP:ポート ペアリングコード）。
+   */
+  async adbPair(hostPort: string, pairingCode: string): Promise<{ ok: boolean; output: string }> {
+    const normalizedAddr = this.validateHostPort(hostPort);
+    const cleanCode = pairingCode.trim();
+    if (!/^\d{4,12}$/.test(cleanCode)) {
+      throw new Error('ペアリングコードは数字のみで入力してください（例: 123456）。');
+    }
+
+    const exe = await this.resolveExecutablePath();
+    const adbCmd = this.resolveAdbCommand(exe);
+    try {
+      const { stdout, stderr } = await this.execRunner(
+        adbCmd,
+        ['pair', normalizedAddr, cleanCode],
+        15000
+      );
+      const output = `${stdout} ${stderr}`.trim();
+      const ok = /successfully\s+paired/i.test(output) || !/failed|error/i.test(output);
+      if (!ok) {
+        throw new Error(output || 'ワイヤレス ADB ペアリングに失敗しました。');
+      }
+      this.lastError = null;
+      await this.refreshStatus();
+      return { ok: true, output: output || 'ペアリングに成功しました' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      this.onStatusChanged?.(this.getCachedStatus());
+      throw new Error(msg);
+    }
+  }
+
+  /**
+   * ワイヤレス ADB 端末へ接続する（adb connect IP:ポート）。
+   */
+  async adbConnect(hostPort: string): Promise<ScrcpyStatus> {
+    const normalizedAddr = this.validateHostPort(hostPort);
+    const exe = await this.resolveExecutablePath();
+    const adbCmd = this.resolveAdbCommand(exe);
+
+    try {
+      const { stdout, stderr } = await this.execRunner(adbCmd, ['connect', normalizedAddr], 10000);
+      const output = `${stdout} ${stderr}`.trim();
+      if (/cannot\s+connect|failed\s+to\s+connect|unable\s+to\s+connect|refused/i.test(output)) {
+        throw new Error(`ADB 接続失敗 (${normalizedAddr}): ${output}`);
+      }
+      this.lastError = null;
+      const updated = await this.refreshStatus();
+      this.onStatusChanged?.(updated);
+      return updated;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      const updated = await this.refreshStatus();
+      this.onStatusChanged?.(updated);
+      throw new Error(msg);
+    }
+  }
+
+  /**
+   * ワイヤレス ADB 接続を切断する。
+   */
+  async adbDisconnect(hostPort?: string): Promise<ScrcpyStatus> {
+    const exe = await this.resolveExecutablePath();
+    const adbCmd = this.resolveAdbCommand(exe);
+    const args = hostPort && hostPort.trim() ? ['disconnect', hostPort.trim()] : ['disconnect'];
+    try {
+      await this.execRunner(adbCmd, args, 5000);
+      this.lastError = null;
+    } catch {
+      // 未接続時でも状態更新
+    }
+    const updated = await this.refreshStatus();
+    this.onStatusChanged?.(updated);
+    return updated;
+  }
+
+  /**
+   * USB 接続中の端末で adb tcpip 5555 を有効化し、必要なら <targetIp>:5555 へ接続する。
+   */
+  async enableTcpip5555(targetIp?: string): Promise<{
+    ok: boolean;
+    address: string | null;
+    status: ScrcpyStatus;
+    detail: string;
+  }> {
+    const status = await this.refreshStatus();
+    const usbSerial =
+      status.adbDevices.find((d) => !d.includes(':')) ?? status.adbDevices[0];
+    if (!usbSerial) {
+      throw new Error(
+        'USB デバッグで接続された端末が見つかりません。USB ケーブルで繋いでからもう一度お試しください。'
+      );
+    }
+
+    const exe = status.executablePath;
+    const adbCmd = this.resolveAdbCommand(exe);
+    await this.execRunner(adbCmd, ['-s', usbSerial, 'tcpip', '5555'], 8000);
+
+    const cleanIp = targetIp?.trim().replace(/:.*$/, '');
+    if (cleanIp) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const connectAddr = `${cleanIp}:5555`;
+      try {
+        const nextStatus = await this.adbConnect(connectAddr);
+        return {
+          ok: true,
+          address: connectAddr,
+          status: nextStatus,
+          detail: `${connectAddr} でワイヤレス接続に切り替えました（USB を抜いても使えます）`
+        };
+      } catch (err) {
+        const fallbackStatus = await this.refreshStatus();
+        return {
+          ok: true,
+          address: connectAddr,
+          status: fallbackStatus,
+          detail: `ポート 5555 を開きました。上の接続ボタンから ${connectAddr} へ接続してください（${
+            err instanceof Error ? err.message : String(err)
+          }）`
+        };
+      }
+    }
+
+    const nextStatus = await this.refreshStatus();
+    this.onStatusChanged?.(nextStatus);
+    return {
+      ok: true,
+      address: null,
+      status: nextStatus,
+      detail: 'ADB の Wi-Fi 待機ポート (5555) を有効にしました'
+    };
+  }
+
+  private pickTargetSerial(status: ScrcpyStatus, explicitSerial?: string): string {
+    const serial = explicitSerial ?? status.adbDevices[0];
+    if (!serial) {
+      const msg =
+        'ADB 接続された Android 端末が見つかりません。ワイヤレスデバッグ接続または USB デバッグ接続を行ってから再度お試しください。';
+      this.lastError = msg;
+      this.cachedStatus = { ...status, lastError: msg };
+      this.onStatusChanged?.(this.getCachedStatus());
+      throw new Error(msg);
+    }
+    return serial;
+  }
+
+  private stopProcessRef(which: 'mirror' | 'cursor'): void {
+    const proc = which === 'mirror' ? this.child : this.cursorChild;
+    if (which === 'mirror') {
+      this.child = null;
+    } else {
+      this.cursorChild = null;
+    }
+    if (proc && !proc.killed) {
+      try {
+        proc.kill();
+      } catch {
+        // 終了時エラーは無視
+      }
+    }
   }
 
   async launch(options?: { serial?: string; audioEnabled?: boolean }): Promise<ScrcpyStatus> {
@@ -239,18 +423,12 @@ export class ScrcpyManager {
       throw new Error(msg);
     }
 
-    const serial = options?.serial ?? status.adbDevices[0];
-    if (!serial) {
-      const msg =
-        'ADB 接続された Android 端末が見つかりません。USB デバッグを有効にして端末を接続してから再度お試しください。';
-      this.lastError = msg;
-      this.cachedStatus = { ...status, lastError: msg };
-      this.onStatusChanged?.(this.getCachedStatus());
-      throw new Error(msg);
-    }
+    const serial = this.pickTargetSerial(status, options?.serial);
+    // 排他制御: カーソル専用プロセスが起動中なら先に停止
+    this.stopProcessRef('cursor');
 
     const audioEnabled = options?.audioEnabled ?? this.getSettings().scrcpyAudioEnabled;
-    const args = ['--window-title', 'LinkFlow (scrcpy)', '-s', serial];
+    const args = ['--window-title', 'LinkFlow (Xperia)', '-s', serial, '--keyboard=uhid'];
     if (!audioEnabled) {
       args.push('--no-audio');
     }
@@ -292,6 +470,89 @@ export class ScrcpyManager {
     this.cachedStatus = {
       ...status,
       running: true,
+      cursorRunning: false,
+      lastError: null
+    };
+    this.onStatusChanged?.(this.getCachedStatus());
+    return this.getCachedStatus();
+  }
+
+  /**
+   * ユーザー補助不要・PayPay 両立の UHID 仮想マウス/キーボード専用シームレスカーソルを起動する。
+   */
+  async launchSeamlessCursor(options?: { serial?: string }): Promise<ScrcpyStatus> {
+    const status = await this.refreshStatus();
+    if (this.cursorChild && !this.cursorChild.killed) {
+      return status;
+    }
+
+    if (!status.installed || !status.executablePath) {
+      const msg =
+        status.guideMessage ??
+        'scrcpy.exe が見つからないためシームレスカーソルを起動できません。';
+      this.lastError = msg;
+      this.cachedStatus = { ...status, lastError: msg };
+      this.onStatusChanged?.(this.getCachedStatus());
+      throw new Error(msg);
+    }
+
+    const serial = this.pickTargetSerial(status, options?.serial);
+    // 映像ありミラーリングが起動中なら先に停止
+    this.stopProcessRef('mirror');
+
+    const args = [
+      '-s',
+      serial,
+      '--no-video',
+      '--no-audio',
+      '--mouse=uhid',
+      '--keyboard=uhid',
+      '--window-title',
+      'LinkFlow シームレスカーソル (左AltでPCへ戻る)',
+      '--window-width',
+      '520',
+      '--window-height',
+      '220'
+    ];
+
+    const stderrChunks: string[] = [];
+    const proc = this.spawnRunner(status.executablePath, args);
+    this.cursorChild = proc;
+    this.lastError = null;
+
+    proc.stderr?.on('data', (chunk) => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+    });
+
+    proc.on('error', (err) => {
+      if (this.cursorChild === proc) {
+        this.cursorChild = null;
+      }
+      this.lastError = `UHID シームレスカーソル起動エラー: ${err.message}`;
+      void this.refreshStatus().then((updated) => {
+        this.onStatusChanged?.(updated);
+      });
+    });
+
+    proc.on('exit', (code) => {
+      if (this.cursorChild === proc) {
+        this.cursorChild = null;
+      }
+      if (code !== null && code !== 0) {
+        const stderrText = stderrChunks.join('').trim();
+        this.lastError = stderrText
+          ? `UHID シームレスカーソルが終了しました (code=${code}): ${stderrText.slice(0, 300)}`
+          : `UHID シームレスカーソルが終了しました (終了コード ${code})`;
+      }
+      void this.refreshStatus().then((updated) => {
+        this.onStatusChanged?.(updated);
+      });
+    });
+
+    this.cachedStatus = {
+      ...status,
+      running: false,
+      cursorRunning: true,
       lastError: null
     };
     this.onStatusChanged?.(this.getCachedStatus());
@@ -299,33 +560,26 @@ export class ScrcpyManager {
   }
 
   async stop(): Promise<ScrcpyStatus> {
-    const child = this.child;
-    this.child = null;
-    if (child && !child.killed) {
-      try {
-        child.kill();
-      } catch {
-        // 終了時エラーは無視
-      }
-    }
+    this.stopProcessRef('mirror');
+    const updated = await this.refreshStatus();
+    this.onStatusChanged?.(updated);
+    return updated;
+  }
+
+  async stopSeamlessCursor(): Promise<ScrcpyStatus> {
+    this.stopProcessRef('cursor');
     const updated = await this.refreshStatus();
     this.onStatusChanged?.(updated);
     return updated;
   }
 
   shutdown(): void {
-    const child = this.child;
-    this.child = null;
-    if (child && !child.killed) {
-      try {
-        child.kill();
-      } catch {
-        // 終了時エラーは無視
-      }
-    }
+    this.stopProcessRef('mirror');
+    this.stopProcessRef('cursor');
     this.cachedStatus = {
       ...this.cachedStatus,
-      running: false
+      running: false,
+      cursorRunning: false
     };
   }
 }

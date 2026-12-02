@@ -4,7 +4,7 @@ import {
   type SeamlessCursorSide,
   type SeamlessCursorTriggerMode
 } from './protocol';
-import type { SeamlessCursorStatus } from './types';
+import type { SeamlessCursorBackend, SeamlessCursorStatus } from './types';
 
 export interface DisplayBounds {
   x: number;
@@ -24,6 +24,7 @@ export interface SeamlessCursorControllerOptions {
   triggerMode?: SeamlessCursorTriggerMode;
   side?: SeamlessCursorSide;
   hotkey?: string;
+  backend?: SeamlessCursorBackend;
   dwellMs?: number;
   overlayAdapter?: SeamlessCursorOverlayAdapter | null;
   preloadPath?: string;
@@ -31,6 +32,7 @@ export interface SeamlessCursorControllerOptions {
   distHtmlPath?: string;
   onStateChange?: (status: SeamlessCursorStatus, reason?: string) => void;
   onEvent?: (command: SeamlessCursorEventCommand) => void;
+  onExternalTrigger?: () => void;
 }
 
 export const DEFAULT_EDGE_DWELL_MS = 400;
@@ -199,10 +201,12 @@ export class SeamlessCursorController {
   private triggerMode: SeamlessCursorTriggerMode;
   private side: SeamlessCursorSide;
   private hotkey: string;
+  private backend: SeamlessCursorBackend;
   private readonly dwellMs: number;
   private readonly overlayAdapter: SeamlessCursorOverlayAdapter | null;
   private readonly onStateChange?: (status: SeamlessCursorStatus, reason?: string) => void;
   private readonly onEvent?: (command: SeamlessCursorEventCommand) => void;
+  private readonly onExternalTrigger?: () => void;
 
   private active = false;
   private edgeDwellStartedAt: number | null = null;
@@ -213,9 +217,11 @@ export class SeamlessCursorController {
     this.triggerMode = options.triggerMode ?? 'hotkey_only';
     this.side = options.side ?? 'right';
     this.hotkey = options.hotkey ?? 'CommandOrControl+Alt+Right';
+    this.backend = options.backend ?? 'accessibility';
     this.dwellMs = options.dwellMs ?? DEFAULT_EDGE_DWELL_MS;
     this.onStateChange = options.onStateChange;
     this.onEvent = options.onEvent;
+    this.onExternalTrigger = options.onExternalTrigger;
 
     if (options.overlayAdapter !== undefined) {
       this.overlayAdapter = options.overlayAdapter;
@@ -243,7 +249,8 @@ export class SeamlessCursorController {
       active: this.active,
       triggerMode: this.triggerMode,
       side: this.side,
-      hotkey: this.hotkey
+      hotkey: this.hotkey,
+      backend: this.backend
     };
   }
 
@@ -254,8 +261,12 @@ export class SeamlessCursorController {
     if (!this.enabled || this.active) {
       return false;
     }
-    this.active = true;
     this.edgeDwellStartedAt = null;
+    if (this.backend === 'scrcpy_uhid' && this.onExternalTrigger) {
+      this.onExternalTrigger();
+      return true;
+    }
+    this.active = true;
     this.overlayAdapter?.show(this.side);
     this.onStateChange?.(this.getStatus(), 'enter');
     return true;
@@ -295,6 +306,7 @@ export class SeamlessCursorController {
       triggerMode: SeamlessCursorTriggerMode;
       side: SeamlessCursorSide;
       hotkey: string;
+      backend: SeamlessCursorBackend;
     }>
   ): SeamlessCursorStatus {
     if (partial.enabled !== undefined) {
@@ -310,6 +322,12 @@ export class SeamlessCursorController {
     }
     if (partial.hotkey !== undefined) {
       this.hotkey = partial.hotkey.trim() || this.hotkey;
+    }
+    if (partial.backend !== undefined) {
+      this.backend = partial.backend;
+      if (this.backend === 'scrcpy_uhid' && this.active) {
+        this.exit('backend_changed');
+      }
     }
 
     if (!this.enabled && this.active) {

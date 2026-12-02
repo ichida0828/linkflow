@@ -4,6 +4,7 @@ import type {
   AppSettings,
   ConnectionDiagnosticsResult,
   MeteredSyncMode,
+  SeamlessCursorBackend,
   SeamlessCursorStatus
 } from '../electron/types';
 
@@ -433,11 +434,30 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           style={{
             width: '100%',
             display: 'grid',
-            gridTemplateColumns: '1fr 160px',
+            gridTemplateColumns: '1fr 1fr 140px',
             gap: 10,
             marginTop: 8
           }}
         >
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="muted" style={{ fontSize: 12 }}>操作方式</span>
+            <select
+              className="select"
+              disabled={!settings.seamlessCursorEnabled}
+              value={settings.seamlessCursorBackend}
+              onChange={(e) =>
+                void patch({
+                  seamlessCursorBackend: (e.target.value === 'accessibility'
+                    ? 'accessibility'
+                    : 'scrcpy_uhid') as SeamlessCursorBackend
+                })
+              }
+            >
+              <option value="scrcpy_uhid">ワイヤレス ADB / scrcpy（PayPay両立・推奨）</option>
+              <option value="accessibility">ユーザー補助（PayPay 等で制限あり）</option>
+            </select>
+          </label>
+
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <span className="muted" style={{ fontSize: 12 }}>発動方式</span>
             <select

@@ -62,6 +62,8 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     seamlessCursorTriggerMode: 'hotkey_only',
     seamlessCursorHotkey: 'CommandOrControl+Alt+Right',
     seamlessCursorSide: 'right',
+    seamlessCursorBackend: 'scrcpy_uhid',
+    wirelessAdbAddress: '',
     ...overrides
   };
 }

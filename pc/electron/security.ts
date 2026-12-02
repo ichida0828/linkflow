@@ -8,7 +8,12 @@ import {
   type SeamlessCursorSide,
   type SeamlessCursorTriggerMode
 } from './protocol';
-import type { AppSettings, PairedDeviceInfo, PublicPairedDevice } from './types';
+import type {
+  AppSettings,
+  PairedDeviceInfo,
+  PublicPairedDevice,
+  SeamlessCursorBackend
+} from './types';
 
 export const DEFAULT_SEAMLESS_CURSOR_HOTKEY = 'CommandOrControl+Alt+Right';
 
@@ -39,7 +44,9 @@ export function createDefaultAppSettings(): AppSettings {
     seamlessCursorEnabled: true,
     seamlessCursorTriggerMode: 'hotkey_only',
     seamlessCursorHotkey: DEFAULT_SEAMLESS_CURSOR_HOTKEY,
-    seamlessCursorSide: 'right'
+    seamlessCursorSide: 'right',
+    seamlessCursorBackend: 'scrcpy_uhid',
+    wirelessAdbAddress: ''
   };
 }
 
@@ -54,6 +61,10 @@ function normalizeSeamlessCursorTriggerMode(value: unknown): SeamlessCursorTrigg
 
 function normalizeSeamlessCursorSide(value: unknown): SeamlessCursorSide {
   return value === 'left' ? 'left' : 'right';
+}
+
+function normalizeSeamlessCursorBackend(value: unknown): SeamlessCursorBackend {
+  return value === 'accessibility' ? 'accessibility' : 'scrcpy_uhid';
 }
 
 function normalizeAppSettings(candidate: AppSettings): AppSettings {
@@ -72,6 +83,11 @@ function normalizeAppSettings(candidate: AppSettings): AppSettings {
       ? normalized.seamlessCursorHotkey.trim()
       : '';
   normalized.seamlessCursorHotkey = rawHotkey || DEFAULT_SEAMLESS_CURSOR_HOTKEY;
+  normalized.seamlessCursorBackend = normalizeSeamlessCursorBackend(
+    normalized.seamlessCursorBackend
+  );
+  normalized.wirelessAdbAddress =
+    typeof normalized.wirelessAdbAddress === 'string' ? normalized.wirelessAdbAddress.trim() : '';
   return normalized;
 }
 
