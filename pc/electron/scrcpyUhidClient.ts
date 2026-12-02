@@ -654,6 +654,59 @@ function allocateEphemeralPort(): Promise<number> {
   });
 }
 
+/** scrcpy-server → PC の DeviceMessage 種別（scrcpy 5.x の DeviceMessageWriter と同じ並び） */
+export const DEVICE_MSG_TYPE_CLIPBOARD = 0;
+export const DEVICE_MSG_TYPE_ACK_CLIPBOARD = 1;
+export const DEVICE_MSG_TYPE_UHID_OUTPUT = 2;
+/** 壊れたデータで巨大なバッファを抱えないための上限（scrcpy のクリップボード上限 256KiB より余裕を持たせる） */
+const DEVICE_MSG_MAX_BYTES = 1 << 20;
+
+/**
+ * scrcpy-server の制御ソケットから届く DeviceMessage を切り出し、クリップボード変化だけを取り出す。
+ * 形式: CLIPBOARD = [type u8][len u32 BE][UTF-8 本文] / ACK_CLIPBOARD = [type][seq u64] / UHID_OUTPUT = [type][id u16][size u16][data]
+ */
+export class ScrcpyDeviceMessageParser {
+  private buf: Buffer = Buffer.alloc(0);
+
+  constructor(private readonly onClipboard: (text: string) => void) {}
+
+  push(chunk: Buffer): void {
+    if (chunk.length === 0) return;
+    this.buf = this.buf.length > 0 ? Buffer.concat([this.buf, chunk]) : Buffer.from(chunk);
+    for (;;) {
+      if (this.buf.length < 1) return;
+      const type = this.buf[0];
+      let need: number;
+      if (type === DEVICE_MSG_TYPE_CLIPBOARD) {
+        if (this.buf.length < 5) return;
+        const len = this.buf.readUInt32BE(1);
+        if (len > DEVICE_MSG_MAX_BYTES) {
+          this.buf = Buffer.alloc(0);
+          return;
+        }
+        need = 5 + len;
+        if (this.buf.length < need) return;
+        const text = this.buf.toString('utf8', 5, need);
+        this.buf = this.buf.subarray(need);
+        if (text.length > 0) this.onClipboard(text);
+        continue;
+      }
+      if (type === DEVICE_MSG_TYPE_ACK_CLIPBOARD) {
+        need = 9;
+      } else if (type === DEVICE_MSG_TYPE_UHID_OUTPUT) {
+        if (this.buf.length < 5) return;
+        need = 5 + this.buf.readUInt16BE(3);
+      } else {
+        // 未知の種別は区切りが分からないので捨てて次のメッセージから読み直す
+        this.buf = Buffer.alloc(0);
+        return;
+      }
+      if (this.buf.length < need) return;
+      this.buf = this.buf.subarray(need);
+    }
+  }
+}
+
 export interface ScrcpyUhidSessionOptions {
   adbCommand: string;
   scrcpyServerPath: string;
@@ -663,6 +716,14 @@ export interface ScrcpyUhidSessionOptions {
   socketFactory?: UhidSocketFactory;
   portAllocator?: () => Promise<number>;
   onDisconnected?: (reason: string) => void;
+  /** 仮想マウス・キーボードを登録するか（既定 true。クリップボード監視だけなら false） */
+  createUhidDevices?: boolean;
+  /** 起動時に画面を点けるか（既定 true） */
+  powerOn?: boolean;
+  /** 終了時に scrcpy の後片付けプロセスを動かすか（既定 true） */
+  cleanup?: boolean;
+  /** スマホでコピーされた文字列を受け取る（scrcpy の clipboard_autosync） */
+  onDeviceClipboard?: (text: string) => void;
 }
 
 /**
@@ -678,6 +739,12 @@ export class ScrcpyUhidSession {
   private readonly socketFactory: UhidSocketFactory;
   private readonly portAllocator: () => Promise<number>;
   private readonly onDisconnected?: (reason: string) => void;
+  private readonly createUhidDevices: boolean;
+  private readonly powerOn: boolean;
+  private readonly cleanup: boolean;
+  private readonly onDeviceClipboard?: (text: string) => void;
+  /** ハンドシェイクの最初の受信で dummy byte の後ろに続いていたデータ */
+  private initialRemainder: Buffer | null = null;
 
   private serverProcess: UhidChildProcessLike | null = null;
   private controlSocket: UhidSocketLike | null = null;
@@ -698,6 +765,10 @@ export class ScrcpyUhidSession {
       options.socketFactory ?? ((port, host) => net.createConnection({ port, host }));
     this.portAllocator = options.portAllocator ?? allocateEphemeralPort;
     this.onDisconnected = options.onDisconnected;
+    this.createUhidDevices = options.createUhidDevices ?? true;
+    this.powerOn = options.powerOn ?? true;
+    this.cleanup = options.cleanup ?? true;
+    this.onDeviceClipboard = options.onDeviceClipboard;
   }
 
   isConnected(): boolean {
@@ -789,8 +860,8 @@ export class ScrcpyUhidSession {
         'control=true',
         'send_dummy_byte=true',
         'send_device_meta=false',
-        'cleanup=true',
-        'power_on=true'
+        `cleanup=${this.cleanup}`,
+        `power_on=${this.powerOn}`
       ];
 
       const stderrChunks: string[] = [];
@@ -827,8 +898,25 @@ export class ScrcpyUhidSession {
       this.controlSocket = socket;
       socket.setNoDelay?.(true);
 
-      // サーバーからの DeviceMessage (clipboard 等) で受信バッファが詰まらないようドレイン
-      socket.on('data', () => undefined);
+      // サーバーからの DeviceMessage (clipboard 等) を読み続ける（読まないと受信バッファが詰まる）。
+      // onDeviceClipboard があればスマホのコピーを取り出して渡す。
+      const onClipboard = this.onDeviceClipboard;
+      if (onClipboard) {
+        const parser = new ScrcpyDeviceMessageParser((text) => {
+          try {
+            onClipboard(text);
+          } catch {
+            // 受け取り側の失敗で接続を落とさない
+          }
+        });
+        const rest = this.initialRemainder;
+        this.initialRemainder = null;
+        if (rest && rest.length > 0) parser.push(rest);
+        socket.on('data', (chunk: Buffer) => parser.push(chunk));
+      } else {
+        this.initialRemainder = null;
+        socket.on('data', () => undefined);
+      }
       socket.on('close', () => {
         if (this.connected && !this.disconnecting) {
           this.handleUnexpectedDisconnect('UHID 制御ソケットが切断されました');
@@ -840,22 +928,24 @@ export class ScrcpyUhidSession {
         }
       });
 
-      // 6. UHID 仮想マウス & キーボードを登録
-      this.writePacket(
-        encodeUhidCreate(UHID_MOUSE_ID, 0x046d, 0xc001, 'LinkFlow Mouse', HID_MOUSE_REPORT_DESC)
-      );
-      this.writePacket(
-        encodeUhidCreate(
-          UHID_KEYBOARD_ID,
-          0x046d,
-          0xc002,
-          'LinkFlow Keyboard',
-          HID_KEYBOARD_REPORT_DESC
-        )
-      );
+      // 6. UHID 仮想マウス & キーボードを登録（クリップボード監視だけのときは登録しない）
+      if (this.createUhidDevices) {
+        this.writePacket(
+          encodeUhidCreate(UHID_MOUSE_ID, 0x046d, 0xc001, 'LinkFlow Mouse', HID_MOUSE_REPORT_DESC)
+        );
+        this.writePacket(
+          encodeUhidCreate(
+            UHID_KEYBOARD_ID,
+            0x046d,
+            0xc002,
+            'LinkFlow Keyboard',
+            HID_KEYBOARD_REPORT_DESC
+          )
+        );
 
-      // Android InputReader に仮想 HID デバイスが登録完了するまで軽く待機
-      await new Promise((resolve) => setTimeout(resolve, 250));
+        // Android InputReader に仮想 HID デバイスが登録完了するまで軽く待機
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
 
       this.buttonsMask = 0;
       this.keyboardState.reset();
@@ -925,8 +1015,10 @@ export class ScrcpyUhidSession {
       const timer = setTimeout(() => finish(null), timeoutMs);
 
       const onInitialData = (chunk: Buffer) => {
+        if (settled) return;
         if (chunk.length >= 1) {
-          socket.on('data', () => undefined);
+          // dummy byte (先頭 1 バイト) の後ろに DeviceMessage が続いていたら取っておく
+          this.initialRemainder = chunk.length > 1 ? Buffer.from(chunk.subarray(1)) : null;
           finish(socket);
         }
       };
@@ -1017,7 +1109,7 @@ export class ScrcpyUhidSession {
 
   async disconnect(): Promise<void> {
     this.disconnecting = true;
-    if (this.connected && this.controlSocket && this.controlSocket.writable) {
+    if (this.createUhidDevices && this.connected && this.controlSocket && this.controlSocket.writable) {
       this.releaseAllInputs();
       this.writePacket(encodeUhidDestroy(UHID_MOUSE_ID));
       this.writePacket(encodeUhidDestroy(UHID_KEYBOARD_ID));

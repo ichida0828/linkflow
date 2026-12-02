@@ -24,6 +24,10 @@ import kotlin.math.roundToInt
 class ClipboardLoopGuard(
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val timeProvider: () -> Long = { System.currentTimeMillis() },
+    /** 前回までに PC と同じだと分かっている内容のハッシュ（アプリが終了されても覚えておくため保存先から渡す） */
+    initialSentHash: String? = null,
+    /** lastSentHash が変わったときに保存先へ書き出す */
+    private val onSentHashChanged: (String) -> Unit = {},
 ) {
     companion object {
         const val DEFAULT_COOLDOWN_MS = 3_000L
@@ -36,7 +40,7 @@ class ClipboardLoopGuard(
     private var lastAppliedAtMs: Long = 0L
 
     @Volatile
-    private var lastSentHash: String? = null
+    private var lastSentHash: String? = initialSentHash?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
     @Synchronized
     fun recordAppliedFromRemote(hash: String) {
@@ -45,7 +49,13 @@ class ClipboardLoopGuard(
         lastAppliedHash = normalized
         lastAppliedAtMs = timeProvider()
         // 受信した内容をそのまま自動再送しないよう lastSentHash にも保持
+        updateSentHash(normalized)
+    }
+
+    private fun updateSentHash(normalized: String) {
+        if (lastSentHash == normalized) return
         lastSentHash = normalized
+        runCatching { onSentHashChanged(normalized) }
     }
 
     @Synchronized
@@ -70,7 +80,7 @@ class ClipboardLoopGuard(
     fun recordSent(hash: String) {
         val normalized = hash.trim().lowercase()
         if (normalized.isNotEmpty()) {
-            lastSentHash = normalized
+            updateSentHash(normalized)
         }
     }
 }

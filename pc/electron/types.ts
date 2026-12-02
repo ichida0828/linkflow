@@ -225,6 +225,8 @@ export interface LinkFlowStateSnapshot {
   deviceStatus: DeviceStatusSnapshot | null;
   notifications: MirroredNotificationItem[];
   clipboardHistory: ClipboardHistoryItem[];
+  /** ADB（scrcpy-server）経由でスマホのコピーをすぐ受け取れている間 true */
+  phoneClipboardLive: boolean;
   findPhoneActive: boolean;
   // Phase 3 状態
   phoneScreenState: PhoneScreenStateSnapshot;

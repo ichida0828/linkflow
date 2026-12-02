@@ -83,9 +83,15 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
       <Card
         title="クリップボード"
         right={
-          <Pill tone={state.settings.clipboardSyncEnabled ? 'ok' : 'mute'}>
-            自動同期 {state.settings.clipboardSyncEnabled ? 'ON' : 'OFF'}
-          </Pill>
+          state.settings.clipboardSyncEnabled && state.phoneClipboardLive ? (
+            <span title="ADB でつながっている間は、スマホでコピーした文字がすぐ PC に届きます">
+              <Pill tone="ok">自動同期 ON・スマホから即時</Pill>
+            </span>
+          ) : (
+            <Pill tone={state.settings.clipboardSyncEnabled ? 'ok' : 'mute'}>
+              自動同期 {state.settings.clipboardSyncEnabled ? 'ON' : 'OFF'}
+            </Pill>
+          )
         }
       >
         <form className="input-row" onSubmit={(e) => void handleSendClipboard(e)}>
