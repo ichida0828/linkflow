@@ -14,6 +14,20 @@ export interface ClipboardAdapter {
   writeText(text: string): void;
   readImagePng(): Buffer | null;
   writeImagePng(pngBuffer: Buffer): void;
+  /**
+   * 画像が載っているかの軽量判定（任意）。
+   * false のときだけ画像なしと見なし、PNG 変換とハッシュ計算を省く。
+   */
+  hasImage?(): boolean;
+}
+
+/**
+ * clipboard.availableFormats() の結果から画像の有無を判定する。
+ * 形式一覧が空（判定不能）の場合は安全側で true を返し、従来どおり readImagePng に委ねる。
+ */
+export function formatsIndicateImage(formats: readonly string[]): boolean {
+  if (formats.length === 0) return true;
+  return formats.some((f) => f.startsWith('image/'));
 }
 
 interface ElectronClipboardModules {
@@ -22,6 +36,7 @@ interface ElectronClipboardModules {
     writeText(text: string): void;
     readImage(): { isEmpty(): boolean; toPNG(): Buffer };
     writeImage(img: unknown): void;
+    availableFormats(): string[];
   };
   nativeImage: {
     createFromBuffer(buf: Buffer): {
@@ -56,6 +71,17 @@ export class ElectronClipboardAdapter implements ClipboardAdapter {
     const mod = resolveElectronClipboard();
     if (!mod) return;
     mod.clipboard.writeText(text);
+  }
+
+  hasImage(): boolean {
+    const mod = resolveElectronClipboard();
+    if (!mod) return true;
+    try {
+      return formatsIndicateImage(mod.clipboard.availableFormats());
+    } catch {
+      // 判定に失敗したら従来どおり読み取りに進む
+      return true;
+    }
   }
 
   readImagePng(): Buffer | null {
@@ -221,7 +247,16 @@ export class ClipboardSyncManager {
         this.lastTextHash = null;
       }
 
-      const png = this.adapter.readImagePng();
+      // 画像形式が無いと分かれば高コストな PNG 変換を省く
+      let hasImage = true;
+      if (this.adapter.hasImage) {
+        try {
+          hasImage = this.adapter.hasImage();
+        } catch {
+          hasImage = true;
+        }
+      }
+      const png = hasImage ? this.adapter.readImagePng() : null;
       if (png && png.length > 0) {
         if (png.length <= CLIPBOARD_IMAGE_MAX_BYTES) {
           const hash = hashClipboardBuffer(png);

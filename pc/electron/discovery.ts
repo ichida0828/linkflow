@@ -225,6 +225,37 @@ export function buildAndroidHostCandidates(input: CandidateResolutionInput): Hos
   return candidates;
 }
 
+/** ゲートウェイ検出結果のキャッシュ有効期間（5分） */
+export const GATEWAY_CACHE_TTL_MS = 5 * 60 * 1000;
+/** 通常時のノック間隔 */
+export const KNOCK_INTERVAL_MS = 15000;
+/** スマホと WebSocket 接続中のノック間隔 */
+export const KNOCK_INTERVAL_WS_CONNECTED_MS = 60000;
+
+/**
+ * ゲートウェイを再検出すべきか判定する純粋関数。
+ * ローカル IPv4 の集合が変わった、キャッシュが未取得、または TTL を超えたときに true。
+ */
+export function shouldRedetectGateway(input: {
+  lastDetectedAt: number | null;
+  lastIpKey: string | null;
+  currentIpKey: string;
+  now: number;
+  ttlMs?: number;
+}): boolean {
+  if (input.lastDetectedAt === null || input.lastIpKey === null) return true;
+  if (input.lastIpKey !== input.currentIpKey) return true;
+  return input.now - input.lastDetectedAt >= (input.ttlMs ?? GATEWAY_CACHE_TTL_MS);
+}
+
+export interface DiscoveryOptions {
+  /** スマホと WebSocket 接続中か（接続中はノック間隔を延ばす） */
+  isWsConnected?: () => boolean;
+  /** テスト用: ゲートウェイ検出関数の差し替え */
+  gatewayDetector?: () => Promise<string | null>;
+  now?: () => number;
+}
+
 export interface DiscoveryEvents {
   onStatusChanged?: (status: {
     pcHosts: string[];
@@ -248,6 +279,11 @@ export class DiscoveryManager {
   private bonjour: Bonjour | null = null;
   private publishedService: Service | null = null;
   private knockTimer: NodeJS.Timeout | null = null;
+  private running = false;
+  private knockPort = PC_SERVER_PORT;
+  private readonly options: DiscoveryOptions;
+  private gatewayDetectedAt: number | null = null;
+  private gatewayIpKey: string | null = null;
 
   private pcHosts: string[] = [];
   private pcTailscaleIp: string | null = null;
@@ -260,8 +296,10 @@ export class DiscoveryManager {
   constructor(
     security: SecurityManager,
     getClient: () => AndroidHttpsClient | null,
-    events: DiscoveryEvents = {}
+    events: DiscoveryEvents = {},
+    options: DiscoveryOptions = {}
   ) {
+    this.options = options;
     this.security = security;
     this.getClient = getClient;
     this.events = events;
@@ -304,7 +342,7 @@ export class DiscoveryManager {
    */
   async start(pcPort = PC_SERVER_PORT): Promise<void> {
     this.refreshLocalHosts();
-    this.tetheringGatewayIp = await detectWifiGatewayIp();
+    await this.refreshGateway(true);
 
     const identity = this.security.getOrCreateIdentity();
     try {
@@ -324,16 +362,62 @@ export class DiscoveryManager {
     }
 
     this.emitStatus();
+    this.running = true;
+    this.knockPort = pcPort;
     void this.knockOnce(pcPort);
+    this.scheduleNextKnock();
+  }
 
-    this.knockTimer = setInterval(() => {
-      void this.knockOnce(pcPort);
-    }, 15000);
+  /**
+   * ゲートウェイをキャッシュ付きで更新する。
+   * ローカル IPv4 集合の変化または 5 分経過時のみ PowerShell/ipconfig を起動する。
+   */
+  private async refreshGateway(force = false): Promise<void> {
+    const now = (this.options.now ?? Date.now)();
+    const ipKey = [...this.pcHosts].sort().join(',');
+    if (
+      !force &&
+      !shouldRedetectGateway({
+        lastDetectedAt: this.gatewayDetectedAt,
+        lastIpKey: this.gatewayIpKey,
+        currentIpKey: ipKey,
+        now
+      })
+    ) {
+      return;
+    }
+    this.tetheringGatewayIp = await (this.options.gatewayDetector ?? detectWifiGatewayIp)();
+    this.gatewayDetectedAt = now;
+    this.gatewayIpKey = ipKey;
+  }
+
+  /** 接続状態に応じた間隔で次回ノックを予約する（自己再スケジュール） */
+  private scheduleNextKnock(): void {
+    if (!this.running) return;
+    if (this.knockTimer) clearTimeout(this.knockTimer);
+    const interval = this.options.isWsConnected?.()
+      ? KNOCK_INTERVAL_WS_CONNECTED_MS
+      : KNOCK_INTERVAL_MS;
+    this.knockTimer = setTimeout(() => {
+      this.knockTimer = null;
+      void this.knockOnce(this.knockPort).finally(() => this.scheduleNextKnock());
+    }, interval);
+  }
+
+  /** WS 切断時などに即座にノックして、以降の予約を引き直す */
+  kick(): void {
+    if (!this.running) return;
+    if (this.knockTimer) {
+      clearTimeout(this.knockTimer);
+      this.knockTimer = null;
+    }
+    void this.knockOnce(this.knockPort).finally(() => this.scheduleNextKnock());
   }
 
   stop(): void {
+    this.running = false;
     if (this.knockTimer) {
-      clearInterval(this.knockTimer);
+      clearTimeout(this.knockTimer);
       this.knockTimer = null;
     }
     try {
@@ -355,7 +439,7 @@ export class DiscoveryManager {
    */
   async knockOnce(pcPort = PC_SERVER_PORT): Promise<boolean> {
     const { pcHosts } = this.refreshLocalHosts();
-    this.tetheringGatewayIp = await detectWifiGatewayIp();
+    await this.refreshGateway();
 
     const paired = this.security.getPairedDevice();
     const client = this.getClient();

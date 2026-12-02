@@ -36,6 +36,19 @@ import java.util.concurrent.TimeUnit
 /**
  * PC 側サーバー（ポート 51820）へのペアリング、WebSocket 自動再接続、REST 送受信を担うクライアント。
  */
+/** 再接続待機の上限（ミリ秒）。接続失敗が続いても 60 秒間隔まで間引く。 */
+internal const val RECONNECT_BACKOFF_MAX_MS = 60_000L
+
+/**
+ * 接続失敗が続いたときの次の待機時間。1→2→4→8→15→30→60 秒（以降 60 秒固定）。
+ * 成功時は呼び出し側で 1 秒に戻す。
+ */
+internal fun nextReconnectBackoffMs(currentMs: Long): Long = when {
+    currentMs < 8_000L -> currentMs * 2
+    currentMs < 15_000L -> 15_000L
+    else -> (currentMs * 2).coerceAtMost(RECONNECT_BACKOFF_MAX_MS)
+}
+
 class PcClient(
     private val authStore: AuthStore,
     private val networkMonitor: NetworkMonitor,
@@ -235,7 +248,7 @@ class PcClient(
                         lastError = "PC を探索中（LAN / テザリング / Tailscale）",
                     )
                     withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
-                    backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+                    backoffMs = nextReconnectBackoffMs(backoffMs)
                 }
             }
         }

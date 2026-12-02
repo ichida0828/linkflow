@@ -797,27 +797,6 @@ export class SeamlessCursorController {
     return false;
   }
 
-  startEdgePolling(intervalMs = 100): void {
-    if (this.pollingTimer) return;
-    const electron = resolveElectronModule();
-    if (!electron) return;
-
-    this.pollingTimer = setInterval(() => {
-      if (!this.enabled || this.triggerMode === 'hotkey_only' || this.active) {
-        this.edgeDwellStartedAt = null;
-        return;
-      }
-      try {
-        const pt = electron.screen.getCursorScreenPoint();
-        const display = electron.screen.getDisplayNearestPoint(pt);
-        const bounds = display?.bounds ?? electron.screen.getPrimaryDisplay().bounds;
-        this.handlePointerSample(pt.x, pt.y, bounds, Date.now());
-      } catch {
-        // 画面取得不可時はスキップ
-      }
-    }, intervalMs);
-  }
-
   stopEdgePolling(): void {
     if (this.pollingTimer) {
       clearInterval(this.pollingTimer);

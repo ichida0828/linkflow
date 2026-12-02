@@ -25,13 +25,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * LinkFlow のバックグラウンド常駐 Foreground Service（dataSync）。
+ * LinkFlow のバックグラウンド常駐 Foreground Service（connectedDevice）。
  * - HTTPS サーバー（:51821）の維持
  * - mDNS (_linkflow._tcp) による PC 発見
  * - WebSocket 接続維持（LAN / テザリング / Tailscale）
@@ -100,15 +102,28 @@ class LinkFlowService : Service() {
     private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
     private val isResolving = AtomicBoolean(false)
 
+    // NSD / MulticastLock の開始・停止を直列化し、二重 acquire/release を防ぐ
+    private val nsdLock = Any()
+
+    // HTTPS サーバーはバックグラウンドで起動するため、起動前に onDestroy が来た場合に備える
+    private val serverLock = Any()
+    private var serverStopped = false
+
+    // 通知は表示内容（タイトル・本文）が変わったときだけ再投稿する
+    private data class NotificationContent(val title: String, val detail: String)
+
     override fun onCreate() {
         super.onCreate()
         app = application as LinkFlowApp
 
         ensureNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildStatusNotification(app.pcClient.connectionState.value))
+        startForeground(
+            NOTIFICATION_ID,
+            buildStatusNotification(buildNotificationContent(app.pcClient.connectionState.value)),
+        )
 
-        startLocalHttpServer()
-        startNsdDiscovery()
+        // 初回は TLS 鍵（RSA-2048）生成で時間がかかるため、メインスレッドを塞がないよう IO で起動する
+        serviceScope.launch { startLocalHttpServer() }
 
         app.networkMonitor.start {
             app.pcClient.notifyNetworkStatus()
@@ -130,11 +145,25 @@ class LinkFlowService : Service() {
 
         app.pcClient.start()
 
+        // 通知: 表示内容が実際に変わったときだけ再投稿（再接続ループでの無駄な更新を防ぐ）
         serviceScope.launch {
-            app.pcClient.connectionState.collect { state ->
-                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                manager.notify(NOTIFICATION_ID, buildStatusNotification(state))
-            }
+            app.pcClient.connectionState
+                .map { buildNotificationContent(it) }
+                .distinctUntilChanged()
+                .collect { content ->
+                    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    manager.notify(NOTIFICATION_ID, buildStatusNotification(content))
+                }
+        }
+
+        // 接続中は mDNS 探索と MulticastLock が不要なので止め、切れたら再開する
+        serviceScope.launch {
+            app.pcClient.connectionState
+                .map { it.status == PcClient.ConnectionStatus.CONNECTED }
+                .distinctUntilChanged()
+                .collect { connected ->
+                    if (connected) stopNsdDiscovery() else startNsdDiscovery()
+                }
         }
     }
 
@@ -144,10 +173,21 @@ class LinkFlowService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * Android 15 以降、FGS のタイムアウト時に呼ばれる。クラッシュを避けるため必ず自分で止める。
+     * connectedDevice 種別には dataSync のような累計時間上限は無いが、念のための防御。
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
+    }
+
     override fun onDestroy() {
         stopNsdDiscovery()
-        runCatching { localServer?.stop() }
-        localServer = null
+        synchronized(serverLock) {
+            serverStopped = true
+            runCatching { localServer?.stop() }
+            localServer = null
+        }
         app.networkMonitor.stop()
         app.mediaRepository.stopObservingNewPhotos()
         app.batteryMonitor.stop()
@@ -157,6 +197,8 @@ class LinkFlowService : Service() {
     }
 
     private fun startLocalHttpServer() {
+        // tlsIdentity の初回アクセス（鍵生成）はここで発生する。呼び出し元は IO ディスパッチャ
+        if (synchronized(serverLock) { serverStopped }) return
         val server = LocalHttpServer(
             port = Protocol.ANDROID_PORT,
             sslServerSocketFactory = TlsHelper.createServerSslSocketFactory(app.tlsIdentity),
@@ -225,18 +267,33 @@ class LinkFlowService : Service() {
                 app.handleCameraScanRequest(request)
             },
         )
-        runCatching {
-            server.startServer()
-            localServer = server
+        synchronized(serverLock) {
+            // 起動準備中にサービスが破棄されていたら起動しない
+            if (serverStopped) return
+            runCatching {
+                server.startServer()
+                localServer = server
+            }
         }
     }
 
     private fun startNsdDiscovery() {
+        synchronized(nsdLock) {
+            startNsdDiscoveryLocked()
+        }
+    }
+
+    private fun startNsdDiscoveryLocked() {
+        // すでに探索中なら何もしない（二重開始の防止）
+        if (discoveryListener != null) return
+
         runCatching {
-            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            multicastLock = wifiManager?.createMulticastLock("linkflow_mdns")?.apply {
-                setReferenceCounted(false)
-                acquire()
+            if (multicastLock?.isHeld != true) {
+                val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = wifiManager?.createMulticastLock("linkflow_mdns")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
             }
         }
 
@@ -258,16 +315,22 @@ class LinkFlowService : Service() {
             override fun onDiscoveryStopped(serviceType: String) = Unit
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                runCatching { manager.stopServiceDiscovery(this) }
+                // 開始に失敗した listener は破棄し、次回の開始で作り直せるようにする
+                synchronized(nsdLock) {
+                    if (discoveryListener === this) discoveryListener = null
+                }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
                 runCatching { manager.stopServiceDiscovery(this) }
             }
         }
+        // 開始のたびに新しい listener を作る（停止済みの listener は再利用できない）
         discoveryListener = listener
         runCatching {
             manager.discoverServices(Protocol.MDNS_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure {
+            discoveryListener = null
         }
     }
 
@@ -312,16 +375,19 @@ class LinkFlowService : Service() {
     }
 
     private fun stopNsdDiscovery() {
-        discoveryListener?.let { listener ->
-            runCatching { nsdManager?.stopServiceDiscovery(listener) }
-        }
-        discoveryListener = null
-        runCatching {
-            if (multicastLock?.isHeld == true) {
-                multicastLock?.release()
+        synchronized(nsdLock) {
+            discoveryListener?.let { listener ->
+                runCatching { nsdManager?.stopServiceDiscovery(listener) }
             }
+            discoveryListener = null
+            runCatching {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock?.release()
+                }
+            }
+            multicastLock = null
+            resolveQueue.clear()
         }
-        multicastLock = null
     }
 
     private fun ensureNotificationChannel() {
@@ -338,7 +404,23 @@ class LinkFlowService : Service() {
         }
     }
 
-    private fun buildStatusNotification(state: PcClient.ConnectionState): Notification {
+    private fun buildNotificationContent(state: PcClient.ConnectionState): NotificationContent {
+        val statusTitle = when (state.status) {
+            PcClient.ConnectionStatus.CONNECTED -> {
+                val target = state.pcName ?: "PC"
+                "接続中: ${state.transport.displayLabel}（$target）"
+            }
+            PcClient.ConnectionStatus.CONNECTING -> "PC へ接続中..."
+            PcClient.ConnectionStatus.DISCONNECTED -> {
+                if (app.authStore.isPaired()) "未接続・PC を探索中" else "未ペアリング（待機中）"
+            }
+        }
+        val detail = state.connectedHost?.let { "接続先: $it / HTTPS :${Protocol.ANDROID_PORT}" }
+            ?: "HTTPS :${Protocol.ANDROID_PORT} で待機中"
+        return NotificationContent(statusTitle, detail)
+    }
+
+    private fun buildStatusNotification(content: NotificationContent): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
@@ -355,24 +437,10 @@ class LinkFlowService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val statusTitle = when (state.status) {
-            PcClient.ConnectionStatus.CONNECTED -> {
-                val target = state.pcName ?: "PC"
-                "接続中: ${state.transport.displayLabel}（$target）"
-            }
-            PcClient.ConnectionStatus.CONNECTING -> "PC へ接続中..."
-            PcClient.ConnectionStatus.DISCONNECTED -> {
-                if (app.authStore.isPaired()) "未接続・PC を探索中" else "未ペアリング（待機中）"
-            }
-        }
-
-        val detail = state.connectedHost?.let { "接続先: $it / HTTPS :${Protocol.ANDROID_PORT}" }
-            ?: "HTTPS :${Protocol.ANDROID_PORT} で待機中"
-
         return NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(statusTitle)
-            .setContentText(detail)
+            .setContentTitle(content.title)
+            .setContentText(content.detail)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)

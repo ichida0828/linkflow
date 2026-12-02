@@ -1,10 +1,7 @@
 import type {
   CameraScanMode,
   ClipboardOrigin,
-  PhoneControlCommand,
   PhotoItem,
-  ScreenQuality,
-  SeamlessCursorEventCommand,
   SeamlessCursorSide,
   SeamlessCursorTriggerMode,
   TransferKind,
@@ -169,13 +166,6 @@ export interface ScrcpyStatus {
   lastError: string | null;
 }
 
-/** Phase 3: Renderer へ配信するスマホ画面フレーム */
-export interface PhoneScreenFramePayload {
-  width: number;
-  height: number;
-  data: Uint8Array;
-}
-
 /** Phase 4: シームレスカーソル状態スナップショット */
 export interface SeamlessCursorStatus {
   enabled: boolean;
@@ -262,10 +252,6 @@ export interface LinkFlowBridgeApi {
   toggleFindPhone(action?: 'start' | 'stop'): Promise<boolean>;
   togglePrivacyMode(): Promise<AppSettings>;
   // Phase 3 IPC & イベント
-  onPhoneScreenFrame(cb: (frame: PhoneScreenFramePayload) => void): () => void;
-  startPhoneScreenMirror(quality?: ScreenQuality): Promise<{ active: boolean }>;
-  stopPhoneScreenMirror(): Promise<{ active: boolean }>;
-  sendPhoneControl(command: PhoneControlCommand): Promise<boolean>;
   launchScrcpy(): Promise<ScrcpyStatus>;
   stopScrcpy(): Promise<ScrcpyStatus>;
   getScrcpyStatus(): Promise<ScrcpyStatus>;
@@ -282,8 +268,6 @@ export interface LinkFlowBridgeApi {
   stopScrcpyCursor(): Promise<ScrcpyStatus>;
   // Phase 4 IPC
   toggleSeamlessCursor(): Promise<SeamlessCursorStatus>;
-  exitSeamlessCursor(): Promise<SeamlessCursorStatus>;
-  sendSeamlessCursorEvent(command: SeamlessCursorEventCommand): void;
   requestCameraScan(mode: CameraScanMode): Promise<{ ok: boolean; requestId: string; via: 'ws' | 'http' }>;
   runConnectionDiagnostics(): Promise<ConnectionDiagnosticsResult>;
 }

@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -277,7 +278,10 @@ fun GallerySwipeScreen(
         }
     }
 
-    val isInSendZone = draggingPhoto != null && dragPointerInRoot.y <= zoneBottomPx
+    // ドラッグ座標は毎フレーム変わるため、真偽が切り替わったときだけ再コンポーズさせる
+    val isInSendZone by remember {
+        derivedStateOf { draggingPhoto != null && dragPointerInRoot.y <= zoneBottomPx }
+    }
 
     Box(
         modifier = Modifier
