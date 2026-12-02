@@ -364,22 +364,22 @@ public static class LinkFlowEdgeHook {
 
             if (!_captured) {
                 if (msg == WM_MOUSEMOVE && _enabled && _triggerMode != "hotkey_only") {
-                    if (unchecked(Environment.TickCount - _releasedAtTick) >= 350 &&
+                    if (unchecked(Environment.TickCount - _releasedAtTick) >= 500 &&
                         (GetAsyncKeyState(0x01) & 0x8000) == 0) {
                         int vLeft, vTop, vWidth, vHeight;
                         GetVirtualScreenBounds(out vLeft, out vTop, out vWidth, out vHeight);
                         bool inDeadCorner = (info.pt.Y <= vTop + 32) || (info.pt.Y >= vTop + vHeight - 48);
                         bool atEdge = !inDeadCorner && (
                             (_side == "right")
-                                ? (info.pt.X >= vLeft + vWidth - 1)
-                                : (info.pt.X <= vLeft)
+                                ? (info.pt.X >= vLeft + vWidth - 2)
+                                : (info.pt.X <= vLeft + 1)
                         );
 
                         if (atEdge) {
                             long nowMs = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
                             if (_triggerMode == "edge_instant") {
                                 _edgeHitCount++;
-                                if (_edgeHitCount >= 2) {
+                                if (_edgeHitCount >= 1) {
                                     EnterCaptured(info.pt, "edge_enter");
                                     return new IntPtr(1);
                                 }

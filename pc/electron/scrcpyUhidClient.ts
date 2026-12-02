@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import type { SeamlessCursorSide } from './protocol';
 
@@ -732,12 +733,31 @@ export class ScrcpyUhidSession {
       // 既定値を維持
     }
 
-    // 2. scrcpy-server 5.0.1 を端末へ配置
-    await this.execRunner(
-      this.adbCommand,
-      ['-s', this.serial, 'push', this.scrcpyServerPath, SCRCPY_DEVICE_SERVER_PATH],
-      15000
-    );
+    // 2. scrcpy-server 5.0.1 を端末へ配置（サイズ一致時は転送スキップして Tailscale 接続を高速化）
+    let needPush = true;
+    try {
+      const localSize = fs.statSync(this.scrcpyServerPath).size;
+      if (localSize > 0) {
+        const { stdout } = await this.execRunner(
+          this.adbCommand,
+          ['-s', this.serial, 'shell', 'stat', '-c', '%s', SCRCPY_DEVICE_SERVER_PATH],
+          5000
+        );
+        if (stdout.trim() === String(localSize)) {
+          needPush = false;
+        }
+      }
+    } catch {
+      needPush = true;
+    }
+
+    if (needPush) {
+      await this.execRunner(
+        this.adbCommand,
+        ['-s', this.serial, 'push', this.scrcpyServerPath, SCRCPY_DEVICE_SERVER_PATH],
+        25000
+      );
+    }
 
     // 3. 空きポート確保 & SCID (31-bit 正整数 hex8)
     const localPort = await this.portAllocator();
@@ -833,6 +853,9 @@ export class ScrcpyUhidSession {
           HID_KEYBOARD_REPORT_DESC
         )
       );
+
+      // Android InputReader に仮想 HID デバイスが登録完了するまで軽く待機
+      await new Promise((resolve) => setTimeout(resolve, 250));
 
       this.buttonsMask = 0;
       this.keyboardState.reset();
