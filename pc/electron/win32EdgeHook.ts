@@ -1,4 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 import type { SeamlessCursorSide, SeamlessCursorTriggerMode } from './protocol';
 import type { UhidMouseButton } from './scrcpyUhidClient';
@@ -564,59 +567,96 @@ public static class LinkFlowEdgeHook {
             }
         }
     }
+
+    private static string ExtractJsonString(string json, string key) {
+        var m = System.Text.RegularExpressions.Regex.Match(
+            json,
+            "\\"" + key + "\\"\\\\s*:\\\\s*\\"([^\\"]*)\\""
+        );
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    private static int ExtractJsonInt(string json, string key, int fallback) {
+        var m = System.Text.RegularExpressions.Regex.Match(
+            json,
+            "\\"" + key + "\\"\\\\s*:\\\\s*(-?\\\\d+)"
+        );
+        int val;
+        return (m.Success && int.TryParse(m.Groups[1].Value, out val)) ? val : fallback;
+    }
+
+    private static bool ExtractJsonBool(string json, string key, bool fallback) {
+        var m = System.Text.RegularExpressions.Regex.Match(
+            json,
+            "\\"" + key + "\\"\\\\s*:\\\\s*(true|false)"
+        );
+        if (!m.Success) return fallback;
+        return m.Groups[1].Value == "true";
+    }
+
+    private static void WriterLoop() {
+        try {
+            foreach (string line in _outQueue.GetConsumingEnumerable()) {
+                Console.Out.WriteLine(line);
+                Console.Out.Flush();
+            }
+        } catch {
+            // Queue completed or stdout closed
+        }
+    }
+
+    private static void ReaderLoop() {
+        try {
+            while (true) {
+                string line = Console.In.ReadLine();
+                if (line == null) break;
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                string cmd = ExtractJsonString(line, "cmd");
+                if (cmd == "configure") {
+                    bool en = ExtractJsonBool(line, "enabled", true);
+                    string sd = ExtractJsonString(line, "side") ?? "right";
+                    string tm = ExtractJsonString(line, "triggerMode") ?? "edge_instant";
+                    int dwell = ExtractJsonInt(line, "dwellMs", 400);
+                    Configure(en, sd, tm, dwell);
+                } else if (cmd == "capture") {
+                    CaptureNow();
+                } else if (cmd == "release") {
+                    int rx = ExtractJsonInt(line, "x", 0);
+                    int ry = ExtractJsonInt(line, "y", 0);
+                    ReleaseToPoint(rx, ry);
+                } else if (cmd == "exit") {
+                    StopLoop();
+                    return;
+                }
+            }
+        } catch {
+            // Ignore stream close
+        } finally {
+            StopLoop();
+        }
+    }
+
+    public static void Run() {
+        InitDpi();
+        Thread writerThread = new Thread(new ThreadStart(WriterLoop));
+        writerThread.IsBackground = true;
+        writerThread.Start();
+
+        Thread readerThread = new Thread(new ThreadStart(ReaderLoop));
+        readerThread.IsBackground = true;
+        readerThread.Start();
+
+        RunMessageLoop();
+        try {
+            writerThread.Join(500);
+        } catch {
+            // Ignore join interruption
+        }
+    }
 }
 '@
 
-[LinkFlowEdgeHook]::InitDpi()
-
-$writerTask = [System.Threading.Tasks.Task]::Run([Action]{
-    try {
-        while ($true) {
-            $line = [LinkFlowEdgeHook]::TakeOutputLine()
-            [Console]::Out.WriteLine($line)
-            [Console]::Out.Flush()
-        }
-    } catch [System.InvalidOperationException] {
-        # BlockingCollection completed
-    }
-})
-
-$readerTask = [System.Threading.Tasks.Task]::Run([Action]{
-    try {
-        while ($true) {
-            $line = [Console]::In.ReadLine()
-            if ($null -eq $line) { break }
-            if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            try {
-                $cmd = $line | ConvertFrom-Json
-                switch ([string]$cmd.cmd) {
-                    'configure' {
-                        $dwell = 400
-                        if ($null -ne $cmd.dwellMs) { $dwell = [int]$cmd.dwellMs }
-                        [LinkFlowEdgeHook]::Configure([bool]$cmd.enabled, [string]$cmd.side, [string]$cmd.triggerMode, $dwell)
-                    }
-                    'capture' {
-                        [LinkFlowEdgeHook]::CaptureNow()
-                    }
-                    'release' {
-                        [LinkFlowEdgeHook]::ReleaseToPoint([int]$cmd.x, [int]$cmd.y)
-                    }
-                    'exit' {
-                        [LinkFlowEdgeHook]::StopLoop()
-                        return
-                    }
-                }
-            } catch {
-                # Ignore malformed JSON commands
-            }
-        }
-    } finally {
-        [LinkFlowEdgeHook]::StopLoop()
-    }
-})
-
-[LinkFlowEdgeHook]::RunMessageLoop()
-try { $writerTask.Wait(500) | Out-Null } catch {}
+[LinkFlowEdgeHook]::Run()
 `.trim();
 }
 
@@ -712,15 +752,36 @@ export function parseWin32HookEventLine(line: string): Win32HookEvent | null {
 }
 
 function defaultSpawnEdgeHook(): EdgeHookChildProcessLike {
-  const encodedScript = Buffer.from(buildWin32EdgeHookScript(), 'utf16le').toString('base64');
-  return spawn(
+  const scriptPath = path.join(
+    os.tmpdir(),
+    `linkflow-edge-hook-${process.pid}-${Date.now()}.ps1`
+  );
+  // Windows PowerShell 5.1 で UTF-8 として確実に解釈されるよう BOM 付きで書き出す
+  fs.writeFileSync(scriptPath, `\uFEFF${buildWin32EdgeHookScript()}`, 'utf8');
+
+  const cleanupScriptFile = () => {
+    try {
+      if (fs.existsSync(scriptPath)) {
+        fs.unlinkSync(scriptPath);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const child = spawn(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedScript],
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
     {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     }
   ) as unknown as ChildProcessWithoutNullStreams;
+
+  child.once('exit', cleanupScriptFile);
+  child.once('error', cleanupScriptFile);
+
+  return child;
 }
 
 export interface Win32EdgeHookManagerOptions {
