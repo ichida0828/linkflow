@@ -19,6 +19,7 @@ import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.TlsHelper
 import app.linkflow.android.ui.ClipboardSyncActivity
+import app.linkflow.android.ui.DocumentScannerActivity
 import app.linkflow.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +41,53 @@ class LinkFlowService : Service() {
 
     companion object {
         const val SERVICE_CHANNEL_ID = "linkflow_service"
+        const val CAMERA_SCAN_CHANNEL_ID = "linkflow_camera_scan"
         private const val NOTIFICATION_ID = 1001
+        private const val CAMERA_SCAN_NOTIFICATION_ID = 1006
+
+        /**
+         * PC からの書類スキャン要求時に、タップで DocumentScannerActivity を開く高優先度通知を表示する。
+         */
+        fun showCameraScanNotification(context: Context, request: Protocol.CameraScanRequest) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.getNotificationChannel(CAMERA_SCAN_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CAMERA_SCAN_CHANNEL_ID,
+                    context.getString(R.string.notification_channel_camera_scan_name),
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = context.getString(R.string.notification_channel_camera_scan_desc)
+                }
+                manager.createNotificationChannel(channel)
+            }
+
+            val scanIntent = DocumentScannerActivity.createLaunchIntent(
+                context = context,
+                requestId = request.requestId,
+                initialMode = request.mode,
+            )
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                CAMERA_SCAN_NOTIFICATION_ID,
+                scanIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val modeLabel = when (request.mode) {
+                Protocol.SCAN_MODE_DOCUMENT_BW -> "白黒書類"
+                Protocol.SCAN_MODE_DOCUMENT_PDF -> "PDF書類"
+                else -> "通常写真"
+            }
+            val notification = NotificationCompat.Builder(context, CAMERA_SCAN_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("PC から書類スキャンが要求されました")
+                .setContentText("モード: $modeLabel（タップして撮影を開始）")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .setFullScreenIntent(pendingIntent, true)
+                .build()
+            manager.notify(CAMERA_SCAN_NOTIFICATION_ID, notification)
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -98,6 +145,7 @@ class LinkFlowService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        LinkFlowAccessibilityService.instance?.hideSeamlessCursor()
         stopNsdDiscovery()
         runCatching { localServer?.stop() }
         localServer = null
@@ -179,6 +227,9 @@ class LinkFlowService : Service() {
             },
             onPhoneControlInput = { command ->
                 app.handlePhoneControlCommand(command)
+            },
+            onCameraScanRequest = { request ->
+                app.handleCameraScanRequest(request)
             },
         )
         runCatching {

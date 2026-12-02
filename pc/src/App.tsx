@@ -181,6 +181,7 @@ export const App: React.FC = () => {
         {activeTab === 'settings' && (
           <SettingsPanel
             settings={state.settings}
+            seamlessCursor={state.seamlessCursor}
             onUpdated={(next) => setState((prev) => (prev ? { ...prev, settings: next } : prev))}
           />
         )}

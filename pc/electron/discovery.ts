@@ -2,8 +2,19 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import Bonjour, { type Service } from 'bonjour-service';
 import type { AndroidHttpsClient } from './client';
-import { MDNS_SERVICE_TYPE, PC_SERVER_PORT, PROTOCOL_VERSION, type TransportType } from './protocol';
+import {
+  MDNS_SERVICE_TYPE,
+  PC_SERVER_PORT,
+  PROTOCOL_VERSION,
+  type HealthResponse,
+  type TransportType
+} from './protocol';
 import type { SecurityManager } from './security';
+import type {
+  ConnectionDiagnosticsResult,
+  DiagnosticCheckItem,
+  PairedDeviceInfo
+} from './types';
 
 export interface HostCandidate {
   host: string;
@@ -408,4 +419,262 @@ export class DiscoveryManager {
   private emitStatus(): void {
     this.events.onStatusChanged?.(this.getNetworkSnapshot());
   }
+}
+
+export interface TailscalePeerSummary {
+  hostName: string;
+  ip: string;
+  os?: string;
+  online: boolean;
+}
+
+export interface TailscaleStatusSummary {
+  available: boolean;
+  selfIp: string | null;
+  onlinePeers: TailscalePeerSummary[];
+  error?: string;
+}
+
+function pickFirstTailscaleIpv4(ips: unknown): string | null {
+  if (!Array.isArray(ips)) return null;
+  const ipv4Candidates = ips.filter(
+    (entry): entry is string => typeof entry === 'string' && parseIpv4Octets(entry) !== null
+  );
+  const cgnat = ipv4Candidates.find((ip) => isTailscaleIp(ip));
+  return cgnat ?? ipv4Candidates[0] ?? null;
+}
+
+/**
+ * `tailscale status --json` の生 JSON 文字列をパースして自端末 IP とオンラインピア一覧を抽出する。
+ */
+export function parseTailscaleStatusJson(rawJson: string): TailscaleStatusSummary {
+  if (typeof rawJson !== 'string' || !rawJson.trim()) {
+    return {
+      available: false,
+      selfIp: null,
+      onlinePeers: [],
+      error: 'Tailscale status の出力が空です。'
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    return {
+      available: false,
+      selfIp: null,
+      onlinePeers: [],
+      error: `Tailscale status JSON の解析に失敗しました: ${err instanceof Error ? err.message : String(err)}`
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      available: false,
+      selfIp: null,
+      onlinePeers: [],
+      error: 'Tailscale status JSON の形式が不正です。'
+    };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const selfObj =
+    obj.Self && typeof obj.Self === 'object' && !Array.isArray(obj.Self)
+      ? (obj.Self as Record<string, unknown>)
+      : null;
+  const selfIp = selfObj ? pickFirstTailscaleIpv4(selfObj.TailscaleIPs) : null;
+
+  const backendState = typeof obj.BackendState === 'string' ? obj.BackendState : null;
+  if (backendState && backendState !== 'Running') {
+    return {
+      available: false,
+      selfIp,
+      onlinePeers: [],
+      error: `Tailscale が稼働中ではありません (状態: ${backendState})`
+    };
+  }
+
+  const onlinePeers: TailscalePeerSummary[] = [];
+  if (obj.Peer && typeof obj.Peer === 'object' && !Array.isArray(obj.Peer)) {
+    for (const rawPeer of Object.values(obj.Peer as Record<string, unknown>)) {
+      if (!rawPeer || typeof rawPeer !== 'object' || Array.isArray(rawPeer)) continue;
+      const peer = rawPeer as Record<string, unknown>;
+      const online = peer.Online === true;
+      if (!online) continue;
+
+      const ip = pickFirstTailscaleIpv4(peer.TailscaleIPs);
+      if (!ip) continue;
+
+      const hostNameRaw =
+        typeof peer.HostName === 'string' && peer.HostName.trim()
+          ? peer.HostName.trim()
+          : typeof peer.DNSName === 'string' && peer.DNSName.trim()
+            ? peer.DNSName.trim().split('.')[0]
+            : ip;
+
+      const peerSummary: TailscalePeerSummary = {
+        hostName: hostNameRaw,
+        ip,
+        online: true
+      };
+      if (typeof peer.OS === 'string' && peer.OS.trim()) {
+        peerSummary.os = peer.OS.trim();
+      }
+      onlinePeers.push(peerSummary);
+    }
+  }
+
+  return {
+    available: true,
+    selfIp,
+    onlinePeers
+  };
+}
+
+export interface ConnectionDiagnosticsOptions {
+  interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+  wifiGatewayResolver?: () => Promise<string | null>;
+  tailscaleStatusRunner?: () => Promise<string>;
+  pairedDevice?: PairedDeviceInfo | null;
+  manualTailscaleIp?: string;
+  serverListening?: boolean;
+  pcPort?: number;
+  healthChecker?: (host: string, port: number) => Promise<HealthResponse>;
+  client?: Pick<AndroidHttpsClient, 'health'> | null;
+  now?: () => number;
+}
+
+/**
+ * Phase 4: ローカル LAN・テザリングゲートウェイ・Tailscale・PC サーバー・Android 到達性を一括診断する。
+ */
+export async function runConnectionDiagnostics(
+  options: ConnectionDiagnosticsOptions = {}
+): Promise<ConnectionDiagnosticsResult> {
+  const testedAt = (options.now ?? Date.now)();
+  const checks: DiagnosticCheckItem[] = [];
+
+  // 1. ローカル LAN IP 列挙
+  const localInfo = extractLocalNetworkInfo(options.interfaces);
+  checks.push({
+    name: 'ローカル LAN IP',
+    ok: localInfo.lanIps.length > 0,
+    detail:
+      localInfo.lanIps.length > 0
+        ? `検出された LAN IP: ${localInfo.lanIps.join(', ')}`
+        : '有効な LAN IPv4 アドレスが検出されませんでした'
+  });
+
+  // 2. テザリングゲートウェイ検出
+  const gatewayResolver = options.wifiGatewayResolver ?? detectWifiGatewayIp;
+  const gatewayIp = await gatewayResolver().catch(() => null);
+  checks.push({
+    name: 'テザリングゲートウェイ',
+    ok: Boolean(gatewayIp),
+    detail: gatewayIp
+      ? `Wi-Fi デフォルトゲートウェイを検出しました: ${gatewayIp}`
+      : 'Wi-Fi デフォルトゲートウェイ未検出（テザリング未使用時は問題ありません）'
+  });
+
+  // 3. Tailscale CLI 状態確認
+  const tsRunner =
+    options.tailscaleStatusRunner ?? (() => execFileText('tailscale', ['status', '--json'], 4000));
+  let tailscaleCheck: DiagnosticCheckItem;
+  try {
+    const rawTs = await tsRunner();
+    const parsedTs = parseTailscaleStatusJson(rawTs);
+    if (parsedTs.available) {
+      const effectiveSelfIp = parsedTs.selfIp ?? localInfo.tailscaleIp;
+      tailscaleCheck = {
+        name: 'Tailscale 接続状態',
+        ok: true,
+        detail: `稼働中（自端末 IP: ${effectiveSelfIp ?? '未割当'} / オンラインピア: ${parsedTs.onlinePeers.length} 台）`
+      };
+    } else {
+      tailscaleCheck = {
+        name: 'Tailscale 接続状態',
+        ok: false,
+        detail: parsedTs.error ?? 'Tailscale が利用できません'
+      };
+    }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    tailscaleCheck = {
+      name: 'Tailscale 接続状態',
+      ok: false,
+      detail: `Tailscale CLI 実行失敗（未導入または未起動）: ${reason}${localInfo.tailscaleIp ? ` / 検出 IP: ${localInfo.tailscaleIp}` : ''}`
+    };
+  }
+  checks.push(tailscaleCheck);
+
+  // 4. PC 側ポート 51820 リスニングヒント
+  const pcPort = options.pcPort ?? PC_SERVER_PORT;
+  const serverListening = options.serverListening ?? true;
+  checks.push({
+    name: `PC サーバー待機 (ポート ${pcPort})`,
+    ok: serverListening,
+    detail: serverListening
+      ? `ポート ${pcPort} で待機中です（接続できない場合は Windows ファイアウォールで TCP ${pcPort} の受信許可を確認してください）`
+      : `ポート ${pcPort} のサーバーが起動していません`
+  });
+
+  // 5. Android /api/health 到達性確認
+  const paired = options.pairedDevice ?? null;
+  const healthChecker =
+    options.healthChecker ??
+    (options.client ? (host: string, port: number) => options.client!.health(host, port) : null);
+
+  let androidReachableOk = false;
+  let androidDetail = '';
+
+  if (!paired) {
+    androidDetail = 'ペアリング済みの Android 端末がありません';
+  } else if (!healthChecker) {
+    androidDetail = 'Android ヘルスチェッククライアントが初期化されていません';
+  } else {
+    const candidates = buildAndroidHostCandidates({
+      lastLanIp: paired.lastLanIp,
+      tetheringGatewayIp: gatewayIp,
+      deviceTailscaleIp: paired.tailscaleIp,
+      manualTailscaleIp: options.manualTailscaleIp
+    });
+
+    if (candidates.length === 0) {
+      androidDetail = '試行可能な Android 接続先 IP（LAN / テザリング / Tailscale）がありません';
+    } else {
+      const errors: string[] = [];
+      for (const candidate of candidates) {
+        try {
+          const health = await healthChecker(candidate.host, paired.androidPort);
+          androidReachableOk = true;
+          androidDetail = `到達成功: ${candidate.host}:${paired.androidPort} (${candidate.transport}, 端末: ${health.deviceName})`;
+          break;
+        } catch (err) {
+          errors.push(
+            `${candidate.host}: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+      if (!androidReachableOk) {
+        androidDetail = `すべての接続候補へ到達できませんでした（${errors.join(' / ')}）`;
+      }
+    }
+  }
+
+  checks.push({
+    name: 'Android /api/health 到達性',
+    ok: androidReachableOk,
+    detail: androidDetail
+  });
+
+  const okCount = checks.filter((c) => c.ok).length;
+  const summary = androidReachableOk
+    ? `診断完了 (${okCount}/${checks.length} 項目正常): Android 端末へ到達可能です。`
+    : `診断完了 (${okCount}/${checks.length} 項目正常): Android 端末へ到達できません。ネットワークまたはファイアウォール設定を確認してください。`;
+
+  return {
+    testedAt,
+    checks,
+    summary
+  };
 }

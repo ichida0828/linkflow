@@ -9,6 +9,8 @@
     <string name="notification_channel_find_phone_desc">PC からの呼び出しで端末を鳴動させる通知です</string>
     <string name="notification_channel_screen_capture_name">スマホ画面共有</string>
     <string name="notification_channel_screen_capture_desc">PC への画面ミラーリング中に表示される通知および開始リクエスト通知です</string>
+    <string name="notification_channel_camera_scan_name">書類スキャン撮影リクエスト</string>
+    <string name="notification_channel_camera_scan_desc">PC から書類スキャンが要求された際にカメラ画面を開く通知です</string>
     <string name="tile_clipboard_sync_label">PCへクリップボード送信</string>
     <string name="accessibility_service_label">LinkFlow リモート操作</string>
     <string name="accessibility_service_description">PC からスマホ画面のタップ・スワイプ・文字入力を代行するためのユーザー補助機能です</string>

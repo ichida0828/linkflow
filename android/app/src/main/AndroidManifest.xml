@@ -87,6 +87,12 @@
             android:taskAffinity=""
             android:theme="@style/Theme.LinkFlow.Transparent" />
 
+        <activity
+            android:name=".ui.DocumentScannerActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.LinkFlow" />
+
         <service
             android:name=".service.LinkFlowService"
             android:exported="false"

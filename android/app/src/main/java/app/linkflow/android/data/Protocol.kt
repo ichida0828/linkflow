@@ -11,7 +11,7 @@ import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * LinkFlow 共通通信プロトコル（Phase 1 / Phase 2 / Phase 3 拡張）の定数・モデル・パーサ定義。
+ * LinkFlow 共通通信プロトコル（Phase 1 / Phase 2 / Phase 3 / Phase 4 拡張）の定数・モデル・パーサ定義。
  * 仕様の正は linkflow/docs/protocol.md。
  */
 object Protocol {
@@ -39,6 +39,14 @@ object Protocol {
     const val SCREEN_CONTROL_STOP = "stop"
     const val SCREEN_FRAME_HEADER_BYTES = 8
     const val MAX_SCREEN_DIMENSION = 16384
+
+    // Phase 4 定数（シームレスカーソル・書類スキャナ）
+    const val HEADER_SCAN_REQUEST_ID = "X-Scan-Request-Id"
+    const val SCAN_MODE_PHOTO = "photo"
+    const val SCAN_MODE_DOCUMENT_BW = "document_bw"
+    const val SCAN_MODE_DOCUMENT_PDF = "document_pdf"
+    const val CURSOR_SIDE_RIGHT = "right"
+    const val CURSOR_SIDE_LEFT = "left"
 
     private val FINGERPRINT_REGEX = Regex("^[0-9a-f]{64}$")
 
@@ -601,6 +609,84 @@ object Protocol {
         }
     }
 
+    // Phase 4 データモデル（シームレスカーソル・書類スキャナ）
+
+    data class SeamlessCursorState(
+        val active: Boolean,
+        val side: String = CURSOR_SIDE_RIGHT,
+    ) {
+        companion object {
+            fun fromJson(json: JSONObject): SeamlessCursorState = SeamlessCursorState(
+                active = json.optBoolean("active", false),
+                side = normalizeCursorSide(json.optString("side", CURSOR_SIDE_RIGHT)),
+            )
+        }
+    }
+
+    sealed interface SeamlessCursorEvent {
+        data class Move(val dx: Int, val dy: Int) : SeamlessCursorEvent
+        data class Click(val button: String = "left") : SeamlessCursorEvent
+        data class Scroll(val dy: Int) : SeamlessCursorEvent
+        data class TextInput(val text: String) : SeamlessCursorEvent
+        data class Key(val key: String) : SeamlessCursorEvent
+
+        companion object {
+            private val ALLOWED_KEYS = setOf(
+                "back",
+                "home",
+                "recents",
+                "enter",
+                "backspace",
+            )
+
+            fun fromJson(json: JSONObject): SeamlessCursorEvent? {
+                val action = json.optString("action").trim().lowercase()
+                return when (action) {
+                    "move" -> {
+                        val dx = json.optInt("dx", 0)
+                        val dy = json.optInt("dy", 0)
+                        Move(dx = dx, dy = dy)
+                    }
+                    "click" -> {
+                        val rawButton = json.optString("button", "left").trim().lowercase()
+                        val button = if (rawButton == "right") "right" else "left"
+                        Click(button = button)
+                    }
+                    "scroll" -> {
+                        val dy = json.optInt("dy", 0)
+                        Scroll(dy = dy)
+                    }
+                    "text_input" -> {
+                        if (!json.has("text") || json.isNull("text")) return null
+                        val text = json.optString("text")
+                        if (text.isEmpty()) return null
+                        TextInput(text = text)
+                    }
+                    "key" -> {
+                        val key = json.optString("key").trim().lowercase()
+                        if (key !in ALLOWED_KEYS) return null
+                        Key(key = key)
+                    }
+                    else -> null
+                }
+            }
+        }
+    }
+
+    data class CameraScanRequest(
+        val requestId: String,
+        val mode: String = SCAN_MODE_PHOTO,
+    ) {
+        companion object {
+            fun fromJson(json: JSONObject): CameraScanRequest? {
+                val requestId = json.optString("requestId").trim()
+                if (requestId.isEmpty()) return null
+                val mode = normalizeScanMode(json.optString("mode", SCAN_MODE_PHOTO))
+                return CameraScanRequest(requestId = requestId, mode = mode)
+            }
+        }
+    }
+
     sealed interface WsInboundEvent {
         data class OpenUrl(val url: String) : WsInboundEvent
         data class Ping(val ts: Long) : WsInboundEvent
@@ -616,6 +702,9 @@ object Protocol {
         data class FindPhone(val action: String) : WsInboundEvent
         data class PhoneScreenControlEvent(val control: PhoneScreenControl) : WsInboundEvent
         data class PhoneControlEvent(val command: PhoneControlCommand) : WsInboundEvent
+        data class SeamlessCursorStateEvent(val state: SeamlessCursorState) : WsInboundEvent
+        data class SeamlessCursorEventInbound(val event: SeamlessCursorEvent) : WsInboundEvent
+        data class CameraScanRequestEvent(val request: CameraScanRequest) : WsInboundEvent
         data class Unknown(val type: String) : WsInboundEvent
     }
 
@@ -879,6 +968,19 @@ object Protocol {
     fun buildPcScreenQualityJson(quality: String): String =
         PcScreenQuality(quality = normalizeScreenQuality(quality)).toJson().toString()
 
+    fun normalizeScanMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        SCAN_MODE_DOCUMENT_BW -> SCAN_MODE_DOCUMENT_BW
+        SCAN_MODE_DOCUMENT_PDF -> SCAN_MODE_DOCUMENT_PDF
+        else -> SCAN_MODE_PHOTO
+    }
+
+    fun normalizeCursorSide(raw: String?): String =
+        if (raw?.trim().equals(CURSOR_SIDE_LEFT, ignoreCase = true)) {
+            CURSOR_SIDE_LEFT
+        } else {
+            CURSOR_SIDE_RIGHT
+        }
+
     fun parseWsInboundEvent(rawText: String): WsInboundEvent? {
         val json = runCatching { JSONObject(rawText) }.getOrNull() ?: return null
         return when (val type = json.optString("type")) {
@@ -913,6 +1015,17 @@ object Protocol {
             "phone_control" -> {
                 val cmd = PhoneControlCommand.fromJson(json)
                 if (cmd != null) WsInboundEvent.PhoneControlEvent(cmd) else WsInboundEvent.Unknown(type)
+            }
+            "seamless_cursor_state" -> WsInboundEvent.SeamlessCursorStateEvent(
+                state = SeamlessCursorState.fromJson(json),
+            )
+            "seamless_cursor_event" -> {
+                val ev = SeamlessCursorEvent.fromJson(json)
+                if (ev != null) WsInboundEvent.SeamlessCursorEventInbound(ev) else WsInboundEvent.Unknown(type)
+            }
+            "camera_scan_request" -> {
+                val req = CameraScanRequest.fromJson(json)
+                if (req != null) WsInboundEvent.CameraScanRequestEvent(req) else WsInboundEvent.Unknown(type)
             }
             else -> WsInboundEvent.Unknown(type)
         }

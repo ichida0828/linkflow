@@ -217,4 +217,38 @@ class PcClientTest {
         assertEquals("key_press", remoteBody.getString("action"))
         assertEquals("enter", remoteBody.getString("key"))
     }
+
+    @Test
+    fun uploadBytes_setsScanRequestIdHeaderWhenProvided() = runBlocking {
+        authStore.savePairing(
+            pcId = "pc-uuid",
+            pcName = "WORK-PC",
+            authToken = "bearer-secret",
+            pcCertFingerprint = pcIdentity.fingerprint,
+            hosts = listOf("127.0.0.1"),
+            pcPort = mockServer.port,
+        )
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"transferId":"tx-scan-1","savedPath":"C:\\scans\\doc.pdf"}"""),
+        )
+
+        val payload = "%PDF-1.4\n...".toByteArray(StandardCharsets.UTF_8)
+        val res = pcClient.uploadBytes(
+            bytes = payload,
+            fileName = "20261202_090000_scan.pdf",
+            mimeType = "application/pdf",
+            kind = Protocol.TransferKind.FILE,
+            transferId = "tx-scan-1",
+            scanRequestId = "scan-req-999",
+        )
+        assertTrue(res.isSuccess)
+
+        val recorded = mockServer.takeRequest()
+        assertEquals("/api/upload", recorded.path)
+        assertEquals("scan-req-999", recorded.getHeader(Protocol.HEADER_SCAN_REQUEST_ID))
+        assertEquals("application/pdf", recorded.getHeader("X-Mime-Type"))
+        assertEquals("file", recorded.getHeader("X-Transfer-Kind"))
+    }
 }

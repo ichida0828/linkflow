@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import type { CameraScanMode } from '../electron/protocol';
 import type { LinkFlowStateSnapshot } from '../electron/types';
 
 interface TransferPanelProps {
@@ -8,9 +9,25 @@ interface TransferPanelProps {
 export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
+  const [scanRequesting, setScanRequesting] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleRequestScan = async (mode: CameraScanMode) => {
+    setScanRequesting(true);
+    setScanFeedback(null);
+    try {
+      const res = await window.linkflow.requestCameraScan(mode);
+      const viaLabel = res.via === 'ws' ? 'WebSocket' : 'HTTPS';
+      setScanFeedback(`撮影リクエストを送信しました（${viaLabel} / 待機中...）`);
+    } catch (e) {
+      setScanFeedback(e instanceof Error ? e.message : 'スキャン要求の送信に失敗しました');
+    } finally {
+      setScanRequesting(false);
+    }
+  };
 
   const sendFileObjects = async (files: FileList | File[]) => {
     const arr = Array.from(files);
@@ -132,6 +149,70 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
         {feedback && (
           <div className="pill" style={{ marginTop: 12, borderRadius: 8 }}>
             {feedback}
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+          <h2 className="card-title" style={{ margin: 0 }}>Xperia で書類スキャン</h2>
+          {state.pendingScanRequestId && (
+            <span className="pill" style={{ borderColor: 'var(--warn)', color: '#fcd34d' }}>
+              <span className="pill-dot warn" />
+              スマホで撮影・送信待機中...
+            </span>
+          )}
+        </div>
+        <div className="muted" style={{ marginBottom: 12 }}>
+          Xperia のカメラを起動し、撮影した書類 PDF や画像をそのまま PC へ自動保存します
+        </div>
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-primary"
+            disabled={scanRequesting || !state.pairedDevice}
+            onClick={() => void handleRequestScan('document_pdf')}
+          >
+            書類PDFスキャン
+          </button>
+          <button
+            className="btn"
+            disabled={scanRequesting || !state.pairedDevice}
+            onClick={() => void handleRequestScan('document_bw')}
+          >
+            白黒くっきり
+          </button>
+          <button
+            className="btn"
+            disabled={scanRequesting || !state.pairedDevice}
+            onClick={() => void handleRequestScan('photo')}
+          >
+            そのまま撮影
+          </button>
+        </div>
+
+        {scanFeedback && (
+          <div className="pill" style={{ marginTop: 12, borderRadius: 8 }}>
+            {scanFeedback}
+          </div>
+        )}
+
+        {state.latestScanResult && (
+          <div className="history-item" style={{ marginTop: 12 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontWeight: 600 }}>
+                最新スキャン受信: {state.latestScanResult.fileName}
+              </div>
+              <div className="mono muted" style={{ marginTop: 4 }}>
+                {state.latestScanResult.savedPath}（
+                {new Date(state.latestScanResult.receivedAt).toLocaleTimeString('ja-JP')}）
+              </div>
+            </div>
+            <button
+              className="btn"
+              onClick={() => void window.linkflow.openSavedPath(state.latestScanResult!.savedPath)}
+            >
+              保存先を開く
+            </button>
           </div>
         )}
       </div>

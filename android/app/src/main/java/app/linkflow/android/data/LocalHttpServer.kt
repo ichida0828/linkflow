@@ -7,6 +7,7 @@ import java.io.InputStream
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.UUID
 import javax.net.ssl.SSLServerSocketFactory
 
 /**
@@ -38,6 +39,7 @@ class LocalHttpServer(
     private val onFindPhone: ((action: String) -> Boolean)? = null,
     private val onPhoneScreenControl: ((Protocol.PhoneScreenControl) -> Boolean)? = null,
     private val onPhoneControlInput: ((Protocol.PhoneControlCommand) -> PhoneControlOutcome)? = null,
+    private val onCameraScanRequest: ((Protocol.CameraScanRequest) -> Unit)? = null,
 ) : NanoHTTPD("0.0.0.0", port) {
 
     enum class NotificationReplyOutcome {
@@ -98,6 +100,7 @@ class LocalHttpServer(
                 method == Method.POST && uri == "/api/find-phone" -> handleFindPhone(session)
                 method == Method.POST && uri == "/api/screen/phone/control" -> handlePhoneScreenControl(session)
                 method == Method.POST && uri == "/api/screen/phone/control-input" -> handlePhoneControlInput(session)
+                method == Method.POST && uri == "/api/camera/scan" -> handleCameraScan(session)
                 method == Method.GET && uri == "/api/photos/recent" -> handleRecentPhotos(session)
                 method == Method.GET && PHOTO_THUMB_REGEX.matches(uri) -> {
                     val rawId = PHOTO_THUMB_REGEX.matchEntire(uri)!!.groupValues[1]
@@ -297,6 +300,25 @@ class LocalHttpServer(
             PhoneControlOutcome.ACCESSIBILITY_DISABLED -> jsonError(Response.Status.CONFLICT, "accessibility_disabled")
             PhoneControlOutcome.FAILED -> jsonError(Response.Status.BAD_REQUEST, "phone_control_failed")
         }
+    }
+
+    private fun handleCameraScan(session: IHTTPSession): Response {
+        val bodyText = readBodyText(session)
+        val json = if (bodyText.isBlank()) {
+            JSONObject()
+        } else {
+            runCatching { JSONObject(bodyText) }.getOrNull()
+                ?: return jsonError(Response.Status.BAD_REQUEST, "invalid_json")
+        }
+        val requestId = json.optString("requestId").trim().ifEmpty { UUID.randomUUID().toString() }
+        val mode = Protocol.normalizeScanMode(json.optString("mode", Protocol.SCAN_MODE_PHOTO))
+        val request = Protocol.CameraScanRequest(requestId = requestId, mode = mode)
+        onCameraScanRequest?.invoke(request)
+        return jsonOk(
+            JSONObject()
+                .put("ok", true)
+                .put("requestId", request.requestId),
+        )
     }
 
     private fun handleRecentPhotos(session: IHTTPSession): Response {

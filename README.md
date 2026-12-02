@@ -1,30 +1,49 @@
 # LinkFlow
 
-Windows PC と Android（Xperia 1 VI）をワイヤレスでシームレスに連携させる個人用システムです。
+Windows PC と Android（Sony Xperia 1 VI 等）をワイヤレスでシームレスに連携させる個人用アプリケーションです。
+同一 Wi-Fi / スマホテザリング / Tailscale の 3 段階自動接続で、ファイル・写真・クリップボード・通知・画面ミラーリング・カーソル共有・書類スキャンまで一括で連携できます。
 
-## 構成
+## リポジトリ構成
 
-- `docs/protocol.md` — PC・Android 共通の通信プロトコル仕様
+- `docs/protocol.md` — PC・Android 共通の通信プロトコル仕様（Phase 1〜4）
 - `pc/` — Windows 向け Electron（TypeScript + React）常駐アプリ
 - `android/` — Android 向け Kotlin + Jetpack Compose アプリ
 
-## 主な機能（Phase 1）
+## 主な機能（Phase 1〜4）
 
-- QRコード／コード貼り付けによる初回ペアリング（自己署名TLS + 証明書ピンニング + Bearer認証）
-- 3段階自動接続（同一Wi-Fi mDNS → スマホテザリング直結 → Tailscale経由）
-- スマホ→PC：ギャラリー上スワイプ送信／共有メニュー送信／PC受信時の自動クリップボードコピー（設定でON/OFF切替可）
-- PC→スマホ：画面端エッジドロップゾーン（ON/OFF・左右位置変更可）／ホットキー（ON/OFF・キー変更可）／ファイル・写真ドロップ送信
-- 最新写真トレイ（5G従量回線時の同期モードを「サムネイルのみ／通常通り自動同期／手動のみ」から設定変更可）
-- URL ワンタップ引き継ぎ
-- APK ワンクリックワイヤレス転送（ADB サイレント導入切替対応）
+### Phase 1: 基盤・ペアリング・ファイル／写真／URL／APK 転送
+- **初回ペアリング**: QR コード／コード貼り付けによるペアリング（自己署名 TLS + SHA-256 証明書ピンニング + 256bit Bearer トークン認証）
+- **3 段階自動接続**: 同一 Wi-Fi（mDNS `_linkflow._tcp`）→ スマホテザリング（自動検出）→ Tailscale（`100.64.0.0/10`）を自動選択・切替
+- **スマホ → PC**: ギャラリー一覧からの長押し＋上部スワイプ送信／システム共有メニューからのファイル送信／受信画像の自動クリップボードコピー（設定で ON/OFF 可）
+- **PC → スマホ**: 画面端エッジドロップゾーン（ON/OFF・左右位置・上下位置・高さ調節可）／クイック送信ホットキー／ドラッグ＆ドロップ送信
+- **最新写真トレイ・URL 引き継ぎ・APK 転送**: 5G 従量回線時の同期モード 3 択（サムネイルのみ／通常通り自動同期／手動のみ）、URL ワンタップ起動、APK 転送＆ADB サイレントインストール対応
 
-## 設定カスタマイズ方針（今後のPhase含む）
+### Phase 2: クリップボード・通知・スマホで PC 操作
+- **双方向クリップボード同期**: テキスト（PC ↔ Android）／画像 PNG（Android → PC）、Android Quick Settings タイル対応
+- **Android 通知ミラーリング＆クイック返信**: PC 側での通知表示・返信・通知消去、許可アプリ限定／全アプリ選択、OTP 自動コピー、プライバシーモード対応
+- **スマホで PC リモコン**: タッチパッド・左右クリック・スクロール・キーボード入力・メディア操作・電源操作（安全ロック付き）、「スマホを鳴らす」（Find Phone）、「バッテリー低下通知」
 
-- **Phase 1**：受信画像の自動クリップボードコピー、エッジドロップゾーンの有無・左右位置、クイック送信ホットキーの有無・キー割り当て、5G従量回線時の同期モード（3択）、Windows自動起動、ADBサイレント導入をすべて設定画面から変更可能。
-- **Phase 2（予定）**：通知ミラーリングの対象範囲（全アプリ／許可アプリ限定）およびプライバシーモードのON/OFFを設定可能にする。
-- **Phase 4（予定）**：シームレスカーソル共有の切替方法（ホットキーのみ／画面端押し当て／画面端即移動）およびスマホ配置（左右）を設定可能にする。
+### Phase 3: 双方向リモート画面操作・`scrcpy` 連携
+- **PC → スマホ操作（ADB 不要の標準モード）**: Android `MediaProjection` + `AccessibilityService` による低遅延ミラーリング・タップ・長押し・スワイプ・システムキー・文字入力
+- **PC → スマホ操作（ADB/`scrcpy` モード）**: `scrcpy.exe` が導入済みの場合の高速ミラーリング起動・停止・音声転送切替
+- **スマホ → PC 画面操作**: PC 画面ストリーミング（`desktopCapturer`、画質標準／節約切替）＋スマホ側ピンチズーム＆絶対座標操作
 
-## 開発・実行手順
+### Phase 4: シームレスカーソル・書類スキャナ・接続診断
+- **シームレスカーソル**: PC のマウス・キーボードをそのまま Android 側へ移動・クリック・スクロール・文字入力・戻る/ホーム操作（発動方式を `ホットキーのみ` [既定] / `画面端滞在(400ms)` / `画面端即移動`、左右配置、ホットキー変更可能、WS 切断や `Esc` で安全解除）
+- **Xperia カメラ書類スキャン**: PC 画面または Android 側からカメラ撮影を起動し、`そのまま撮影`（JPEG）／`白黒くっきり`（高コントラスト補正 JPEG）／`書類 PDF`（A4 単一ページ PDF）で PC へ送信
+- **ネットワーク接続診断**: LAN IP・テザリングゲートウェイ・Tailscale CLI 状態・ポート 51820 ヒント・Android 到達性を一括診断表示
+
+## Android 側で必要な権限・設定
+
+初回セットアップ時または「設定」タブから、使う機能に応じて許可してください：
+1. **通知の送信（Android 13+）・写真/メディアアクセス**: 常駐通知やギャラリー送信に必要
+2. **カメラ権限**: QR コードペアリング・書類スキャン撮影に必要
+3. **通知へのアクセス（`NotificationListenerService`）**: 通知ミラーリング・OTP 同期に必要
+4. **ユーザー補助サービス（`LinkFlowAccessibilityService`）**: PC からのスマホ操作（標準モード）およびシームレスカーソルに必要
+5. **画面共有の許可（`MediaProjection`）**: PC からスマホ画面を見るときに必要（開始時に確認ダイアログが表示されます）
+6. **Quick Settings タイル（任意）**: ステータスバーからクリップボード送信や設定を素早く開けます
+
+## 開発・ビルド・テスト手順
 
 ### PC 側 (`linkflow/pc/`)
 ```powershell
@@ -34,8 +53,9 @@ npm run typecheck
 npm run build
 npm test
 npm run dev   # 開発起動（Vite + Electron）
-# またはビルド後に npm start
+# または npm run build 後に npm start
 ```
+- `scrcpy` 連携を使う場合は、Windows 版 `scrcpy.exe` を `linkflow/pc/bin/scrcpy/scrcpy.exe` に配置するか、設定タブで実行ファイルパスを指定し、Android 側の USB デバッグを有効にして接続してください。
 
 ### Android 側 (`linkflow/android/`)
 ```powershell
@@ -48,11 +68,11 @@ $env:JAVA_HOME = "$env:USERPROFILE\.jdks\jbr-21.0.11"
 - ビルド成果物（`.gitignore` 対象）:
   - Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`
   - Release APK: `android/app/build/outputs/apk/release/app-release.apk`
-  - まとめ配布用: `android/dist/LinkFlow-phase1-debug.apk` / `android/dist/LinkFlow-phase1-release.apk`
+  - まとめ配布用フォルダ: `android/dist/`
 
 ## 初回ペアリングと接続の使い方
 
-1. PC 側を起動（`npm run dev` または `npm run build` 後の `npm start`）し、「ペアリング」タブで QR コード・ペアリングコードを表示します。
-2. Android 側に APK をインストールして起動し、必要な権限（通知・写真・ローカルネットワーク等）を許可した上で、QR コードをスキャン（またはコードを貼り付け）します。
+1. PC 側を起動（`npm run build` 後に `npm start`、または `npm run dev`）し、「ペアリング」タブで QR コード・ペアリングコードを表示します。
+2. Android 側に APK をインストールして起動し、必要な権限を許可した上で、QR コードをスキャン（またはコードを貼り付け）します。
 3. ペアリング後は、**同一 Wi-Fi（mDNS） → スマホテザリング（自動検出） → Tailscale（100.64.0.0/10）** の優先順で自動接続されます。
-4. 大学やカフェなどの公衆 Wi-Fi で端末間通信がブロックされる環境や、スマホ 5G ＋ PC 別 Wi-Fi で使う場合は、両端末に Tailscale を入れてサインインしておくと自動接続されます。
+4. 大学やカフェなどの公衆 Wi-Fi で端末間通信がブロックされる環境や、スマホ 5G ＋ PC 別 Wi-Fi で使う場合は、両端末に Tailscale を入れてサインインしておくと自動接続されます。つながらない場合は PC 側「設定」タブの「接続診断を実行」で確認できます。

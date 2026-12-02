@@ -1,8 +1,12 @@
 import type {
+  CameraScanMode,
   ClipboardOrigin,
   PhoneControlCommand,
   PhotoItem,
   ScreenQuality,
+  SeamlessCursorEventCommand,
+  SeamlessCursorSide,
+  SeamlessCursorTriggerMode,
   TransferKind,
   TransportType
 } from './protocol';
@@ -35,6 +39,11 @@ export interface AppSettings {
   // Phase 3 設定項目
   scrcpyPath: string;
   scrcpyAudioEnabled: boolean;
+  // Phase 4 設定項目
+  seamlessCursorEnabled: boolean;
+  seamlessCursorTriggerMode: SeamlessCursorTriggerMode;
+  seamlessCursorHotkey: string;
+  seamlessCursorSide: SeamlessCursorSide;
 }
 
 /** 永続化するペアリング済み Android 端末情報（内部用・authToken 含む） */
@@ -161,6 +170,38 @@ export interface PhoneScreenFramePayload {
   data: Uint8Array;
 }
 
+/** Phase 4: シームレスカーソル状態スナップショット */
+export interface SeamlessCursorStatus {
+  enabled: boolean;
+  active: boolean;
+  triggerMode: SeamlessCursorTriggerMode;
+  side: SeamlessCursorSide;
+  hotkey: string;
+}
+
+/** Phase 4: ネットワーク診断の個別チェック結果 */
+export interface DiagnosticCheckItem {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+/** Phase 4: ネットワーク接続診断の統合結果 */
+export interface ConnectionDiagnosticsResult {
+  testedAt: number;
+  checks: DiagnosticCheckItem[];
+  summary: string;
+}
+
+/** Phase 4: Xperia 書類スキャン最新受信結果 */
+export interface ScanResultInfo {
+  requestId: string;
+  mode?: CameraScanMode;
+  fileName: string;
+  savedPath: string;
+  receivedAt: number;
+}
+
 /** Renderer 側へ配信する統合状態スナップショット */
 export interface LinkFlowStateSnapshot {
   pcId: string;
@@ -178,6 +219,10 @@ export interface LinkFlowStateSnapshot {
   // Phase 3 状態
   phoneScreenState: PhoneScreenStateSnapshot;
   scrcpyStatus: ScrcpyStatus;
+  // Phase 4 状態
+  seamlessCursor: SeamlessCursorStatus;
+  pendingScanRequestId: string | null;
+  latestScanResult: ScanResultInfo | null;
 }
 
 /** Preload 経由で公開するブリッジ API 型 */
@@ -212,4 +257,10 @@ export interface LinkFlowBridgeApi {
   launchScrcpy(): Promise<ScrcpyStatus>;
   stopScrcpy(): Promise<ScrcpyStatus>;
   getScrcpyStatus(): Promise<ScrcpyStatus>;
+  // Phase 4 IPC
+  toggleSeamlessCursor(): Promise<SeamlessCursorStatus>;
+  exitSeamlessCursor(): Promise<SeamlessCursorStatus>;
+  sendSeamlessCursorEvent(command: SeamlessCursorEventCommand): void;
+  requestCameraScan(mode: CameraScanMode): Promise<{ ok: boolean; requestId: string; via: 'ws' | 'http' }>;
+  runConnectionDiagnostics(): Promise<ConnectionDiagnosticsResult>;
 }

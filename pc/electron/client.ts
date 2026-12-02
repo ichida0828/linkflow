@@ -8,9 +8,13 @@ import {
   CLIPBOARD_TEXT_MAX_BYTES,
   hashClipboardBuffer,
   hashClipboardText,
+  isValidCameraScanMode,
   isValidCertFingerprint,
   isValidHttpUrl,
   isValidPhoneControl,
+  type CameraScanMode,
+  type CameraScanRequest,
+  type CameraScanResponse,
   type ClipboardResponse,
   type ClipboardTextRequest,
   type FindPhoneAction,
@@ -449,6 +453,34 @@ export class AndroidHttpsClient {
       port,
       'POST',
       '/api/screen/phone/control-input',
+      payload,
+      true
+    );
+  }
+
+  /** Phase 4: POST /api/camera/scan */
+  async requestCameraScan(
+    host: string,
+    port: number,
+    requestId: string,
+    mode: CameraScanMode
+  ): Promise<CameraScanResponse> {
+    if (typeof requestId !== 'string' || !requestId.trim()) {
+      throw new Error('カメラ撮影リクエストの requestId が空です。');
+    }
+    if (!isValidCameraScanMode(mode)) {
+      throw new Error('カメラ撮影モードの指定が不正です。');
+    }
+    const payload: CameraScanRequest = {
+      type: 'camera_scan_request',
+      requestId: requestId.trim(),
+      mode
+    };
+    return this.requestJson<CameraScanResponse>(
+      host,
+      port,
+      'POST',
+      '/api/camera/scan',
       payload,
       true
     );

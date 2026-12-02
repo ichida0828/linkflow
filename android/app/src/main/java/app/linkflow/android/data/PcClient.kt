@@ -25,6 +25,7 @@ import okhttp3.WebSocketListener
 import okio.BufferedSink
 import okio.source
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
@@ -45,6 +46,10 @@ class PcClient(
     private val onFindPhoneFromPc: (action: String) -> Unit = { _ -> },
     private val onPhoneScreenControlFromPc: (Protocol.PhoneScreenControl) -> Unit = { _ -> },
     private val onPhoneControlFromPc: (Protocol.PhoneControlCommand) -> Unit = { _ -> },
+    private val onSeamlessCursorStateFromPc: (Protocol.SeamlessCursorState) -> Unit = { _ -> },
+    private val onSeamlessCursorEventFromPc: (Protocol.SeamlessCursorEvent) -> Unit = { _ -> },
+    private val onCameraScanRequestFromPc: (Protocol.CameraScanRequest) -> Unit = { _ -> },
+    private val onWebSocketDisconnected: () -> Unit = {},
     private val batteryStatusProvider: () -> BatteryMonitor.BatteryStatus? = { null },
     private val portOverride: Int? = null,
 ) {
@@ -234,6 +239,7 @@ class PcClient(
         connectionLoopJob = null
         activeWebSocket?.close(1000, "service_stopped")
         activeWebSocket = null
+        onWebSocketDisconnected()
         _connectionState.value = ConnectionState(
             status = ConnectionStatus.DISCONNECTED,
             transport = Protocol.TransportType.DISCONNECTED,
@@ -543,6 +549,7 @@ class PcClient(
         mimeType: String,
         kind: Protocol.TransferKind,
         size: Long,
+        scanRequestId: String? = null,
         streamProvider: () -> InputStream?,
     ): Result<Protocol.UploadResponse> = withContext(Dispatchers.IO) {
         val token = authStore.authToken
@@ -558,6 +565,7 @@ class PcClient(
         val port = portOverride ?: authStore.pcPort
         val encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8.name())
             .replace("+", "%20")
+        val normalizedScanRequestId = scanRequestId?.trim()?.takeIf { it.isNotEmpty() }
 
         var lastError: Throwable? = null
         for (host in hosts) {
@@ -582,6 +590,9 @@ class PcClient(
                 .header("X-Transfer-Kind", kind.wireValue)
                 .apply {
                     if (size >= 0L) header("X-File-Size", size.toString())
+                    if (normalizedScanRequestId != null) {
+                        header(Protocol.HEADER_SCAN_REQUEST_ID, normalizedScanRequestId)
+                    }
                 }
                 .post(requestBody)
                 .build()
@@ -625,6 +636,26 @@ class PcClient(
         )
         Result.failure(lastError ?: IOException("PC へのファイル送信に失敗しました"))
     }
+
+    /**
+     * メモリ上のバイト列（スキャン画像や単一ページ PDF 等）を PC の /api/upload へ送信する。
+     */
+    suspend fun uploadBytes(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String,
+        kind: Protocol.TransferKind,
+        transferId: String = UUID.randomUUID().toString(),
+        scanRequestId: String? = null,
+    ): Result<Protocol.UploadResponse> = uploadToPc(
+        transferId = transferId,
+        fileName = fileName,
+        mimeType = mimeType,
+        kind = kind,
+        size = bytes.size.toLong(),
+        scanRequestId = scanRequestId,
+        streamProvider = { ByteArrayInputStream(bytes) },
+    )
 
     /**
      * URL を PC の /api/open-url へ送信して PC 側ブラウザで開く。
@@ -811,6 +842,15 @@ class PcClient(
                         is Protocol.WsInboundEvent.PhoneControlEvent -> {
                             onPhoneControlFromPc(event.command)
                         }
+                        is Protocol.WsInboundEvent.SeamlessCursorStateEvent -> {
+                            onSeamlessCursorStateFromPc(event.state)
+                        }
+                        is Protocol.WsInboundEvent.SeamlessCursorEventInbound -> {
+                            onSeamlessCursorEventFromPc(event.event)
+                        }
+                        is Protocol.WsInboundEvent.CameraScanRequestEvent -> {
+                            onCameraScanRequestFromPc(event.request)
+                        }
                         is Protocol.WsInboundEvent.Pong,
                         is Protocol.WsInboundEvent.Unknown,
                         null,
@@ -845,6 +885,7 @@ class PcClient(
         }
 
         closedDeferred.await()
+        onWebSocketDisconnected()
         return true
     }
 
