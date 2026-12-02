@@ -353,6 +353,18 @@ object Protocol {
             }
         }
 
+        data class MouseButton(
+            val button: String = "left",
+            val down: Boolean,
+        ) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "mouse_button")
+                put("button", if (button == "right" || button == "middle") button else "left")
+                put("down", down)
+            }
+        }
+
         data class MouseScroll(val dx: Int = 0, val dy: Int) : RemoteInputCommand {
             override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
                 if (includeType) put("type", "remote_input")
@@ -705,6 +717,7 @@ object Protocol {
         data class SeamlessCursorStateEvent(val state: SeamlessCursorState) : WsInboundEvent
         data class SeamlessCursorEventInbound(val event: SeamlessCursorEvent) : WsInboundEvent
         data class CameraScanRequestEvent(val request: CameraScanRequest) : WsInboundEvent
+        data class RemoteInputError(val message: String) : WsInboundEvent
         data class Unknown(val type: String) : WsInboundEvent
     }
 
@@ -1026,6 +1039,10 @@ object Protocol {
             "camera_scan_request" -> {
                 val req = CameraScanRequest.fromJson(json)
                 if (req != null) WsInboundEvent.CameraScanRequestEvent(req) else WsInboundEvent.Unknown(type)
+            }
+            "remote_input_error" -> {
+                val msg = json.optString("message").trim().ifEmpty { "PC 側でリモコン入力を実行できませんでした" }
+                WsInboundEvent.RemoteInputError(message = msg)
             }
             else -> WsInboundEvent.Unknown(type)
         }

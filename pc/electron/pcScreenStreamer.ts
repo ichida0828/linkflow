@@ -28,13 +28,13 @@ export const SCREEN_QUALITY_PRESETS: Record<ScreenQuality, ScreenQualityPreset> 
     maxWidth: 1280,
     maxHeight: 720,
     jpegQuality: 75,
-    intervalMs: 120
+    intervalMs: 100
   },
   low: {
     maxWidth: 720,
     maxHeight: 405,
     jpegQuality: 55,
-    intervalMs: 220
+    intervalMs: 180
   }
 };
 
@@ -224,6 +224,7 @@ export class PcScreenStreamer {
     }
 
     this.captureInFlight = true;
+    const startedAt = Date.now();
     const currentQuality = this.quality;
     const preset = SCREEN_QUALITY_PRESETS[currentQuality];
 
@@ -246,7 +247,9 @@ export class PcScreenStreamer {
     } finally {
       this.captureInFlight = false;
       if (this.running && this.subscriberCount > 0 && myGen === this.generation) {
-        this.scheduleNext(SCREEN_QUALITY_PRESETS[this.quality].intervalMs);
+        const elapsed = Date.now() - startedAt;
+        const delayMs = Math.max(16, SCREEN_QUALITY_PRESETS[this.quality].intervalMs - elapsed);
+        this.scheduleNext(delayMs);
       }
     }
   }

@@ -30,9 +30,11 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
@@ -51,6 +53,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,6 +89,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.linkflow.android.data.ClipboardHelper
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.PcScreenViewerClient
@@ -101,6 +107,15 @@ private enum class PendingPowerAction(
     LOCK("lock", "PC をロックしますか？", "接続中の PC をロック画面に切り替えます。"),
     SLEEP("sleep", "PC をスリープしますか？", "接続中の PC をスリープ状態に移行します。"),
 }
+
+private const val TOUCHPAD_MOVE_SLOP_PX = 12f
+private const val MIRROR_TAP_SLOP_PX = 28f
+private const val DOUBLE_TAP_WINDOW_MS = 320L
+private const val DOUBLE_TAP_DISTANCE_PX = 48f
+private const val POINTER_BATCH_INTERVAL_MS = 16L
+private const val SCROLL_VERTICAL_GAIN = 3.2f
+private const val SCROLL_HORIZONTAL_GAIN = -2.5f
+private const val SCROLL_SEND_THRESHOLD = 24
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -120,12 +135,46 @@ fun RemoteControlScreen(
     var textInput by remember { mutableStateOf("") }
     var isSendingClipboard by remember { mutableStateOf(false) }
     var isSendingText by remember { mutableStateOf(false) }
+    var isDragLocked by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var pendingPowerAction by remember { mutableStateOf<PendingPowerAction?>(null) }
 
     var isPointerBusy by remember { mutableStateOf(false) }
 
     val currentSensitivity by rememberUpdatedState(sensitivity)
+    val latestDragLocked by rememberUpdatedState(isDragLocked)
+    val latestRemoteInputError by pcClient.lastRemoteInputError.collectAsState()
+
+    LaunchedEffect(latestRemoteInputError) {
+        val err = latestRemoteInputError
+        if (err != null) {
+            feedbackMessage = false to "PC 操作エラー: ${err.second}"
+        }
+    }
+
+    fun releaseDragLockIfNeeded() {
+        if (latestDragLocked) {
+            isDragLocked = false
+            if (isPaired) {
+                pcClient.sendRemoteInputAsync(
+                    Protocol.RemoteInputCommand.MouseButton(button = "left", down = false),
+                )
+            }
+        }
+    }
+
+    DisposableEffect(selectedSubTab) {
+        if (selectedSubTab != 0) {
+            releaseDragLockIfNeeded()
+        }
+        onDispose {}
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            releaseDragLockIfNeeded()
+        }
+    }
 
     fun sendCommand(command: Protocol.RemoteInputCommand, feedbackOnError: Boolean = true) {
         if (!isPaired) {
@@ -290,7 +339,10 @@ fun RemoteControlScreen(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = Color(0xFF0F172A),
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                    border = BorderStroke(
+                        width = if (isDragLocked) 2.5.dp else 1.5.dp,
+                        color = if (isDragLocked) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(210.dp)
@@ -301,12 +353,16 @@ fun RemoteControlScreen(
                                 isPointerBusy = true
                                 try {
                                     val downTime = System.currentTimeMillis()
+                                    val startPos = firstDown.position
                                     var maxPointers = 1
                                     var totalDistance = 0f
+                                    var movedBeyondSlop = false
                                     var accumMoveX = 0f
                                     var accumMoveY = 0f
                                     var accumScrollX = 0f
                                     var accumScrollY = 0f
+                                    var lastMoveSentAt = 0L
+                                    var lastScrollSentAt = 0L
                                     var prevPositions = mapOf(firstDown.id to firstDown.position)
                                     var prevCentroid = firstDown.position
 
@@ -319,6 +375,7 @@ fun RemoteControlScreen(
                                             maxPointers = pressed.size
                                         }
 
+                                        val now = System.currentTimeMillis()
                                         if (pressed.size == 1 && maxPointers == 1) {
                                             val p = pressed[0]
                                             val prev = prevPositions[p.id] ?: p.position
@@ -326,14 +383,20 @@ fun RemoteControlScreen(
                                             totalDistance += delta.getDistance()
                                             p.consume()
 
-                                            if (isPaired) {
-                                                accumMoveX += delta.x * currentSensitivity
-                                                accumMoveY += delta.y * currentSensitivity
+                                            accumMoveX += delta.x * currentSensitivity
+                                            accumMoveY += delta.y * currentSensitivity
+
+                                            if (!movedBeyondSlop && (p.position - startPos).getDistance() >= TOUCHPAD_MOVE_SLOP_PX) {
+                                                movedBeyondSlop = true
+                                            }
+
+                                            if (isPaired && movedBeyondSlop && now - lastMoveSentAt >= POINTER_BATCH_INTERVAL_MS) {
                                                 val dx = accumMoveX.roundToInt()
                                                 val dy = accumMoveY.roundToInt()
                                                 if (dx != 0 || dy != 0) {
                                                     accumMoveX -= dx
                                                     accumMoveY -= dy
+                                                    lastMoveSentAt = now
                                                     pcClient.sendRemoteInputAsync(
                                                         Protocol.RemoteInputCommand.MouseMove(dx = dx, dy = dy),
                                                     )
@@ -348,14 +411,16 @@ fun RemoteControlScreen(
                                                 totalDistance += delta.getDistance()
                                                 pressed.forEach { it.consume() }
 
-                                                if (isPaired) {
-                                                    accumScrollX += delta.x * 1.6f
-                                                    accumScrollY += delta.y * 1.6f
+                                                accumScrollX += delta.x * SCROLL_HORIZONTAL_GAIN
+                                                accumScrollY += delta.y * SCROLL_VERTICAL_GAIN
+
+                                                if (isPaired && now - lastScrollSentAt >= POINTER_BATCH_INTERVAL_MS) {
                                                     val sx = accumScrollX.roundToInt()
                                                     val sy = accumScrollY.roundToInt()
-                                                    if (abs(sx) >= 2 || abs(sy) >= 2) {
+                                                    if (abs(sx) >= SCROLL_SEND_THRESHOLD || abs(sy) >= SCROLL_SEND_THRESHOLD) {
                                                         accumScrollX -= sx
                                                         accumScrollY -= sy
+                                                        lastScrollSentAt = now
                                                         pcClient.sendRemoteInputAsync(
                                                             Protocol.RemoteInputCommand.MouseScroll(dx = sx, dy = sy),
                                                         )
@@ -368,8 +433,27 @@ fun RemoteControlScreen(
                                         prevPositions = pressed.associate { it.id to it.position }
                                     }
 
+                                    // 終了時に残った移動量・スクロール量をフラッシュ
+                                    if (isPaired && movedBeyondSlop && maxPointers == 1) {
+                                        val remX = accumMoveX.roundToInt()
+                                        val remY = accumMoveY.roundToInt()
+                                        if (remX != 0 || remY != 0) {
+                                            pcClient.sendRemoteInputAsync(
+                                                Protocol.RemoteInputCommand.MouseMove(dx = remX, dy = remY),
+                                            )
+                                        }
+                                    } else if (isPaired && maxPointers >= 2 && totalDistance >= TOUCHPAD_MOVE_SLOP_PX) {
+                                        val remSx = accumScrollX.roundToInt()
+                                        val remSy = accumScrollY.roundToInt()
+                                        if (abs(remSx) >= 8 || abs(remSy) >= 8) {
+                                            pcClient.sendRemoteInputAsync(
+                                                Protocol.RemoteInputCommand.MouseScroll(dx = remSx, dy = remSy),
+                                            )
+                                        }
+                                    }
+
                                     val elapsed = System.currentTimeMillis() - downTime
-                                    if (totalDistance < 18f && elapsed < 350L) {
+                                    if (!movedBeyondSlop && totalDistance < 24f && elapsed < 350L) {
                                         if (maxPointers >= 2) {
                                             sendCommand(
                                                 Protocol.RemoteInputCommand.MouseClick(
@@ -405,11 +489,11 @@ fun RemoteControlScreen(
                             Icon(
                                 imageVector = Icons.Default.TouchApp,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.7f),
+                                tint = if (isDragLocked) Color(0xFFFCD34D) else Color.White.copy(alpha = 0.7f),
                                 modifier = Modifier.size(32.dp),
                             )
                             Text(
-                                text = "タッチパッド",
+                                text = if (isDragLocked) "タッチパッド（ドラッグ固定中）" else "タッチパッド",
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -430,6 +514,7 @@ fun RemoteControlScreen(
                 ) {
                     FilledTonalButton(
                         onClick = {
+                            if (isDragLocked) isDragLocked = false
                             sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left"))
                         },
                         modifier = Modifier.weight(1f),
@@ -443,6 +528,50 @@ fun RemoteControlScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("右クリック")
+                    }
+                }
+
+                // ダブルクリック・ドラッグ固定ボタン
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (isDragLocked) isDragLocked = false
+                            sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left", doubleClick = true))
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("ダブルクリック")
+                    }
+                    if (isDragLocked) {
+                        Button(
+                            onClick = {
+                                isDragLocked = false
+                                sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = false))
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD97706),
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("ドラッグ解除（左離す）")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                if (!isPaired) {
+                                    feedbackMessage = false to "先に PC とペアリングしてください"
+                                    return@OutlinedButton
+                                }
+                                isDragLocked = true
+                                sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = true))
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("ドラッグ固定（左押し）")
+                        }
                     }
                 }
 
@@ -718,13 +847,9 @@ private fun PcScreenMirrorSection(
     onPointerInteractionChanged: (Boolean) -> Unit,
     onOpenPairing: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
     val viewerStatus by pcScreenViewerClient.status.collectAsState()
     val currentFrame by pcScreenViewerClient.currentFrame.collectAsState()
-
-    val latestFrame by rememberUpdatedState(currentFrame)
-    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var isFullscreenMirror by remember { mutableStateOf(false) }
 
     // タブ選択中のみ /ws/pc-screen へ接続し、タブ切替や画面離脱時は確実に切断して PC キャプチャを停止する
     DisposableEffect(isPaired) {
@@ -736,7 +861,7 @@ private fun PcScreenMirrorSection(
         }
     }
 
-    // 制御バー（接続状態・画質切替・停止/再接続）
+    // 制御バー（接続状態・画質切替・拡大表示・停止/再接続）
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -792,7 +917,7 @@ private fun PcScreenMirrorSection(
                 }
             }
 
-            // 画質切替（標準 / 省データ）
+            // 画質切替（標準 / 省データ）＋ 拡大表示ボタン
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -809,7 +934,7 @@ private fun PcScreenMirrorSection(
                         onClick = { pcScreenViewerClient.setQuality(Protocol.SCREEN_QUALITY_LOW) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("省データ（低遅延）")
+                        Text("省データ")
                     }
                 } else {
                     OutlinedButton(
@@ -822,21 +947,157 @@ private fun PcScreenMirrorSection(
                         onClick = { pcScreenViewerClient.setQuality(Protocol.SCREEN_QUALITY_LOW) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("省データ（低遅延）")
+                        Text("省データ")
                     }
+                }
+                FilledTonalButton(
+                    onClick = { isFullscreenMirror = true },
+                    enabled = currentFrame != null,
+                ) {
+                    Icon(Icons.Default.Fullscreen, contentDescription = "拡大表示", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("拡大")
                 }
             }
         }
     }
 
     // ライブ PC 画面表示＋絶対座標タッチ領域
+    PcMirrorCanvas(
+        isPaired = isPaired,
+        pcClient = pcClient,
+        viewerStatus = viewerStatus,
+        currentFrame = currentFrame,
+        onSendCommand = onSendCommand,
+        onPointerInteractionChanged = onPointerInteractionChanged,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(340.dp),
+    )
+
+    Text(
+        text = "操作ヒント: タップ=左クリック・ダブルタップ=ダブルクリック・長押し=右クリック・ドラッグ=移動/選択・2本指=スクロール",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    // クイックキー＋文字入力バー
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("enter")) },
+            modifier = Modifier.weight(1f),
+        ) {
+            Text("Enter")
+        }
+        OutlinedButton(
+            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("backspace")) },
+            modifier = Modifier.weight(1f),
+        ) {
+            Text("BS")
+        }
+        OutlinedButton(
+            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("escape")) },
+            modifier = Modifier.weight(1f),
+        ) {
+            Text("Esc")
+        }
+    }
+
+    TextInputCard(
+        textInput = textInput,
+        onTextInputChange = onTextInputChange,
+        isSendingText = isSendingText,
+        onSend = onSendText,
+    )
+
+    if (isFullscreenMirror) {
+        Dialog(
+            onDismissRequest = { isFullscreenMirror = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = Color(0xFF020617),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("enter")) },
+                            ) {
+                                Text("Enter", color = Color.White)
+                            }
+                            OutlinedButton(
+                                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("backspace")) },
+                            ) {
+                                Text("BS", color = Color.White)
+                            }
+                            OutlinedButton(
+                                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("escape")) },
+                            ) {
+                                Text("Esc", color = Color.White)
+                            }
+                        }
+                        IconButton(onClick = { isFullscreenMirror = false }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "閉じる",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
+                    PcMirrorCanvas(
+                        isPaired = isPaired,
+                        pcClient = pcClient,
+                        viewerStatus = viewerStatus,
+                        currentFrame = currentFrame,
+                        onSendCommand = onSendCommand,
+                        onPointerInteractionChanged = {},
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcMirrorCanvas(
+    isPaired: Boolean,
+    pcClient: PcClient,
+    viewerStatus: PcScreenViewerClient.ViewerStatus,
+    currentFrame: PcScreenViewerClient.PcScreenFrame?,
+    onSendCommand: (Protocol.RemoteInputCommand) -> Unit,
+    onPointerInteractionChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val latestFrame by rememberUpdatedState(currentFrame)
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var lastTapTimeMs by remember { mutableStateOf(0L) }
+    var lastTapOffset by remember { mutableStateOf<Offset?>(null) }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFF0B1120),
         border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(340.dp)
+        modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .onSizeChanged { canvasSize = it }
             .pointerInput(isPaired) {
@@ -848,10 +1109,12 @@ private fun PcScreenMirrorSection(
                     var maxPointers = 1
                     var movedBeyondSlop = false
                     var longPressTriggered = false
+                    var scrollPositioned = false
                     var prevPositions = mapOf(firstDown.id to firstDown.position)
                     var prevCentroid = firstDown.position
                     var accumScrollX = 0f
                     var accumScrollY = 0f
+                    var lastScrollSentAt = 0L
 
                     val longPressJob = scope.launch {
                         kotlinx.coroutines.delay(450L)
@@ -892,7 +1155,7 @@ private fun PcScreenMirrorSection(
                                 val p = pressed[0]
                                 p.consume()
                                 lastPos = p.position
-                                if ((p.position - startPos).getDistance() >= 18f) {
+                                if ((p.position - startPos).getDistance() >= MIRROR_TAP_SLOP_PX) {
                                     movedBeyondSlop = true
                                     longPressJob.cancel()
                                 }
@@ -902,17 +1165,36 @@ private fun PcScreenMirrorSection(
                                 movedBeyondSlop = true
                                 val centroid = pressed.fold(Offset.Zero) { acc, c -> acc + c.position } /
                                     pressed.size.toFloat()
+                                val now = System.currentTimeMillis()
                                 if (prevPositions.size >= 2) {
+                                    if (!scrollPositioned && isPaired) {
+                                        scrollPositioned = true
+                                        val f = latestFrame
+                                        val ratio = if (f != null) {
+                                            mapOffsetToScreenRatio(centroid, canvasSize, f.width, f.height)
+                                        } else {
+                                            null
+                                        }
+                                        if (ratio != null) {
+                                            pcClient.sendRemoteInputAsync(
+                                                Protocol.RemoteInputCommand.MouseAbsMove(
+                                                    xRatio = ratio.first,
+                                                    yRatio = ratio.second,
+                                                ),
+                                            )
+                                        }
+                                    }
                                     val delta = centroid - prevCentroid
                                     pressed.forEach { it.consume() }
-                                    if (isPaired) {
-                                        accumScrollX += delta.x * 1.6f
-                                        accumScrollY += delta.y * 1.6f
+                                    accumScrollX += delta.x * SCROLL_HORIZONTAL_GAIN
+                                    accumScrollY += delta.y * SCROLL_VERTICAL_GAIN
+                                    if (isPaired && now - lastScrollSentAt >= POINTER_BATCH_INTERVAL_MS) {
                                         val sx = accumScrollX.roundToInt()
                                         val sy = accumScrollY.roundToInt()
-                                        if (abs(sx) >= 2 || abs(sy) >= 2) {
+                                        if (abs(sx) >= SCROLL_SEND_THRESHOLD || abs(sy) >= SCROLL_SEND_THRESHOLD) {
                                             accumScrollX -= sx
                                             accumScrollY -= sy
+                                            lastScrollSentAt = now
                                             pcClient.sendRemoteInputAsync(
                                                 Protocol.RemoteInputCommand.MouseScroll(dx = sx, dy = sy),
                                             )
@@ -932,15 +1214,29 @@ private fun PcScreenMirrorSection(
                                 val endRatio = mapOffsetToScreenRatio(lastPos, canvasSize, f.width, f.height)
                                 if (startRatio != null && endRatio != null) {
                                     if (!movedBeyondSlop) {
+                                        val now = System.currentTimeMillis()
+                                        val prevOffset = lastTapOffset
+                                        val isDoubleTap = prevOffset != null &&
+                                            (now - lastTapTimeMs) <= DOUBLE_TAP_WINDOW_MS &&
+                                            (startPos - prevOffset).getDistance() <= DOUBLE_TAP_DISTANCE_PX
+                                        if (isDoubleTap) {
+                                            lastTapTimeMs = 0L
+                                            lastTapOffset = null
+                                        } else {
+                                            lastTapTimeMs = now
+                                            lastTapOffset = startPos
+                                        }
                                         onSendCommand(
                                             Protocol.RemoteInputCommand.MouseAbsClick(
                                                 xRatio = startRatio.first,
                                                 yRatio = startRatio.second,
                                                 button = "left",
-                                                doubleClick = false,
+                                                doubleClick = isDoubleTap,
                                             ),
                                         )
                                     } else {
+                                        lastTapTimeMs = 0L
+                                        lastTapOffset = null
                                         onSendCommand(
                                             Protocol.RemoteInputCommand.MouseDrag(
                                                 startXRatio = startRatio.first,
@@ -999,7 +1295,7 @@ private fun PcScreenMirrorSection(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        text = "タップ: 左クリック / 長押し: 右クリック / ドラッグ: 範囲選択・移動 / 2本指: スクロール",
+                        text = "タップ: 左クリック / ダブルタップ: ダブルクリック / 長押し: 右クリック / 2本指: スクロール",
                         color = Color.White.copy(alpha = 0.72f),
                         style = MaterialTheme.typography.labelSmall,
                     )
@@ -1007,44 +1303,6 @@ private fun PcScreenMirrorSection(
             }
         }
     }
-
-    Text(
-        text = "操作ヒント: タップ=左クリック・長押し=右クリック・ドラッグ=ドラッグ・2本指=スクロール",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-
-    // クイックキー＋文字入力バー
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedButton(
-            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("enter")) },
-            modifier = Modifier.weight(1f),
-        ) {
-            Text("Enter")
-        }
-        OutlinedButton(
-            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("backspace")) },
-            modifier = Modifier.weight(1f),
-        ) {
-            Text("BS")
-        }
-        OutlinedButton(
-            onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress("escape")) },
-            modifier = Modifier.weight(1f),
-        ) {
-            Text("Esc")
-        }
-    }
-
-    TextInputCard(
-        textInput = textInput,
-        onTextInputChange = onTextInputChange,
-        isSendingText = isSendingText,
-        onSend = onSendText,
-    )
 }
 
 @Composable

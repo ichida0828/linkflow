@@ -311,6 +311,7 @@ class LinkFlowAppController {
         onWsConnected: () => {
           this.wsConnected = true;
           this.lastSeenAt = Date.now();
+          void this.remoteControl.warmup().catch(() => undefined);
           this.broadcastState();
         },
         onWsDisconnected: () => {
@@ -391,6 +392,7 @@ class LinkFlowAppController {
     });
 
     await this.server.start();
+    void this.remoteControl.warmup().catch(() => undefined);
     await this.discovery.start(this.server.listeningPort);
     this.clipboardSync.start();
 
