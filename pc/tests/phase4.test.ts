@@ -35,6 +35,7 @@ import {
   UHID_MOUSE_ID
 } from '../electron/scrcpyUhidClient';
 import {
+  resolveSeamlessHotkeyAction,
   SeamlessCursorController,
   SeamlessUhidCursorService,
   type CursorShieldAdapter,
@@ -815,5 +816,34 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
 
     await service.stopStandby();
     expect(service.getStatus().standby).toBe(false);
+  });
+
+  it('resolveSeamlessHotkeyAction はトリガー方式・待機・アクティブ状態に応じてホットキー動作を決定する', () => {
+    expect(resolveSeamlessHotkeyAction({ standby: false, active: false }, 'edge_instant')).toBe(
+      'start_standby'
+    );
+    expect(resolveSeamlessHotkeyAction({ standby: true, active: false }, 'edge_instant')).toBe(
+      'stop_standby'
+    );
+    expect(resolveSeamlessHotkeyAction({ standby: true, active: true }, 'edge_instant')).toBe(
+      'exit_to_pc'
+    );
+
+    expect(resolveSeamlessHotkeyAction({ standby: false, active: false }, 'edge_dwell')).toBe(
+      'start_standby'
+    );
+    expect(resolveSeamlessHotkeyAction({ standby: true, active: false }, 'edge_dwell')).toBe(
+      'stop_standby'
+    );
+
+    expect(resolveSeamlessHotkeyAction({ standby: false, active: false }, 'hotkey_only')).toBe(
+      'start_and_enter'
+    );
+    expect(resolveSeamlessHotkeyAction({ standby: true, active: false }, 'hotkey_only')).toBe(
+      'enter_now'
+    );
+    expect(resolveSeamlessHotkeyAction({ standby: true, active: true }, 'hotkey_only')).toBe(
+      'exit_to_pc'
+    );
   });
 });
