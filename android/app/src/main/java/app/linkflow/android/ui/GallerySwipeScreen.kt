@@ -5,15 +5,15 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +24,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,20 +37,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,8 +59,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,25 +72,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.linkflow.android.data.LocalPhoto
 import app.linkflow.android.data.MediaRepository
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
+import app.linkflow.android.ui.theme.LinkFlowTheme
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,27 +110,46 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private val ZoneEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+
+/** 点線の角丸枠を描く */
+private fun Modifier.dashedBorder(color: Color, radiusDp: Float = 16f): Modifier = drawBehind {
+    val strokeWidth = 1.5.dp.toPx()
+    val inset = strokeWidth / 2f
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(inset, inset),
+        size = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth),
+        cornerRadius = CornerRadius(radiusDp.dp.toPx()),
+        style = Stroke(
+            width = strokeWidth,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 7.dp.toPx())),
+        ),
+    )
+}
+
 @Composable
 fun GallerySwipeScreen(
     hasMediaPermission: Boolean,
     isPaired: Boolean,
-    connectionState: PcClient.ConnectionState,
     mediaRepository: MediaRepository,
     pcClient: PcClient,
     onRequestMediaPermission: () -> Unit,
     onOpenPairing: () -> Unit,
+    onDraggingChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val extra = LinkFlowTheme.extra
 
-    // 上部ドロップゾーン判定高さ（指が画面上部 175dp 以内に入ったら送信対象）
-    val sendZoneHeightDp = 152.dp
-    val sendZoneTriggerPx = with(density) { 175.dp.toPx() }
     val floatingThumbSizeDp = 112.dp
     val floatingThumbSizePx = with(density) { floatingThumbSizeDp.toPx() }
     val modalSwipeThresholdPx = with(density) { 115.dp.toPx() }
+    val bandHeightDp = 64.dp
+    val fallbackZoneHeightPx = with(density) { 150.dp.toPx() }
+    val zoneGapPx = with(density) { 6.dp.toPx() }
 
     var photos by remember { mutableStateOf<List<LocalPhoto>>(emptyList()) }
     var expandedPhoto by remember { mutableStateOf<LocalPhoto?>(null) }
@@ -129,7 +163,20 @@ fun GallerySwipeScreen(
     var dragPointerInRoot by remember { mutableStateOf(Offset.Zero) }
     var wasInSendZone by remember { mutableStateOf(false) }
 
+    // 見出し「写真」〜「最近の写真」行・点線エリアの位置（ウィンドウ座標。画面外にスクロールした間は null）
+    var titleBounds by remember { mutableStateOf<Rect?>(null) }
+    var recentBounds by remember { mutableStateOf<Rect?>(null) }
+    var bandBounds by remember { mutableStateOf<Rect?>(null) }
+
+    // ドラッグ開始時に決める「伸びた送信エリア」の範囲（ルート座標）と、点線エリア側の開始位置
+    var zoneTopPx by remember { mutableFloatStateOf(0f) }
+    var zoneBottomPx by remember { mutableFloatStateOf(0f) }
+    var bandTopPx by remember { mutableFloatStateOf(0f) }
+    var bandHeightPx by remember { mutableFloatStateOf(0f) }
+    var zoneExpanded by remember { mutableStateOf(false) }
+
     val modalCardOffsetY = remember { Animatable(0f) }
+    val gridState = rememberLazyGridState()
 
     fun reloadPhotos() {
         if (!hasMediaPermission) return
@@ -143,6 +190,26 @@ fun GallerySwipeScreen(
 
     LaunchedEffect(hasMediaPermission) {
         if (hasMediaPermission) reloadPhotos()
+    }
+
+    // 親（ページャー）に、ドラッグ中は左右スワイプを止めてもらうため状態を伝える
+    LaunchedEffect(draggingPhoto != null) {
+        onDraggingChange(draggingPhoto != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onDraggingChange(false) }
+    }
+
+    // ドラッグ開始 → 点線エリアの位置から、見出し上端〜「最近の写真」行の下端まで伸ばす
+    LaunchedEffect(draggingPhoto != null) {
+        if (draggingPhoto != null) {
+            zoneExpanded = false
+            androidx.compose.runtime.withFrameNanos { }
+            androidx.compose.runtime.withFrameNanos { }
+            zoneExpanded = true
+        } else {
+            zoneExpanded = false
+        }
     }
 
     fun sendPhoto(photo: LocalPhoto, closeExpandedModal: Boolean = false) {
@@ -183,7 +250,32 @@ fun GallerySwipeScreen(
         }
     }
 
-    val isInSendZone = draggingPhoto != null && dragPointerInRoot.y <= sendZoneTriggerPx
+    // 点線エリアのタップで選んだファイルを PC へ送信（共有受信と同じ処理）
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (!isPaired) {
+            feedbackMessage = false to "先に PC とペアリングしてください"
+            return@rememberLauncherForActivityResult
+        }
+        if (isSending) return@rememberLauncherForActivityResult
+        scope.launch {
+            isSending = true
+            feedbackMessage = null
+            val summary = uploadUrisToPc(context, pcClient, uris, null)
+            feedbackMessage = if (summary.okCount == summary.total) {
+                if (summary.total == 1) {
+                    true to "「${summary.firstFileName}」を PC へ送信しました"
+                } else {
+                    true to "${summary.okCount} 件のファイルを PC へ送信しました"
+                }
+            } else {
+                false to "送信結果: 成功 ${summary.okCount}/${summary.total} 件（${summary.lastError ?: "エラー"}）"
+            }
+            isSending = false
+        }
+    }
+
+    val isInSendZone = draggingPhoto != null && dragPointerInRoot.y <= zoneBottomPx
 
     Box(
         modifier = Modifier
@@ -192,310 +284,385 @@ fun GallerySwipeScreen(
                 rootOriginInWindow = coords.positionInWindow()
             },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            state = gridState,
+            userScrollEnabled = draggingPhoto == null,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 80.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            // 見出し行: 写真 / スキャン / 再読み込み
+            item(key = "h_title", span = { GridItemSpan(maxLineSpan) }) {
+                DisposableEffect(Unit) { onDispose { titleBounds = null } }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .onGloballyPositioned { titleBounds = it.boundsInWindow() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
-                        text = "写真スワイプ送信",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "写真",
+                        fontSize = 30.sp,
+                        lineHeight = 33.sp,
                         fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        text = when (connectionState.status) {
-                            PcClient.ConnectionStatus.CONNECTED ->
-                                "接続中: ${connectionState.pcName ?: "PC"}（${connectionState.transport.displayLabel}）"
-                            PcClient.ConnectionStatus.CONNECTING -> "PC へ接続中..."
-                            PcClient.ConnectionStatus.DISCONNECTED ->
-                                if (isPaired) "PC 未接続（送信時に自動探索します）" else "未ペアリング"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (hasMediaPermission) {
-                    IconButton(onClick = { reloadPhotos() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "写真を再読み込み")
+                    LfButton(
+                        onClick = { DocumentScannerActivity.launch(context) },
+                        height = 44.dp,
+                        radius = 14.dp,
+                        container = extra.priSoft,
+                        content = extra.priText,
+                        border = null,
+                        description = "書類をスキャンして PC へ送信",
+                        horizontalPadding = 12.dp,
+                        // LfButton の中身は fillMaxSize なので、幅を中身に合わせないと見出し行を占領してしまう
+                        modifier = Modifier.width(IntrinsicSize.Max),
+                    ) {
+                        LfButtonIcon(LinkFlowIcons.Scan, size = 22.dp)
+                        LfButtonLabel("スキャン", size = 13)
+                    }
+                    if (hasMediaPermission) {
+                        LfButton(
+                            onClick = { reloadPhotos() },
+                            height = 44.dp,
+                            radius = 14.dp,
+                            description = "写真を再読み込み",
+                            horizontalPadding = 0.dp,
+                            modifier = Modifier.width(44.dp),
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
 
             if (!isPaired) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "PC とペアリングすると写真を送れます",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Button(onClick = onOpenPairing) {
-                            Text("ペアリング")
+                item(key = "h_pair", span = { GridItemSpan(maxLineSpan) }) {
+                    Card(modifier = Modifier.padding(bottom = 8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "PC とペアリングすると写真を送れます",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Button(onClick = onOpenPairing) {
+                                Text("ペアリング")
+                            }
                         }
                     }
                 }
             }
 
-            AnimatedVisibility(visible = feedbackMessage != null || isSending) {
-                if (isSending && feedbackMessage == null) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("PC へ写真を送信しています...", style = MaterialTheme.typography.bodyMedium)
+            // 「PC へ送る」点線エリア（タップでファイルを選んで送信）
+            item(key = "h_band", span = { GridItemSpan(maxLineSpan) }) {
+                DisposableEffect(Unit) { onDispose { bandBounds = null } }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .height(bandHeightDp)
+                        .onGloballyPositioned { bandBounds = it.boundsInWindow() }
+                        .alpha(if (draggingPhoto != null) 0f else 1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(extra.zoneRest)
+                        .dashedBorder(MaterialTheme.colorScheme.primary)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "写真やファイルを選んで PC へ送信"
                         }
-                    }
-                } else if (feedbackMessage != null) {
-                    val (ok, msg) = feedbackMessage!!
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (ok) Color(0xFFDCFCE7) else MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = if (ok) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (ok) Color(0xFF14532D) else MaterialTheme.colorScheme.onErrorContainer,
-                            )
+                        .clickable(enabled = draggingPhoto == null) {
+                            filePicker.launch(arrayOf("*/*"))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = LinkFlowIcons.SendToPc,
+                        contentDescription = null,
+                        tint = extra.priText,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+
+            if (feedbackMessage != null || isSending) {
+                item(key = "h_feedback", span = { GridItemSpan(maxLineSpan) }) {
+                    Box(modifier = Modifier.padding(bottom = 8.dp)) {
+                        if (isSending && feedbackMessage == null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("PC へ送信しています...", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        } else if (feedbackMessage != null) {
+                            val (ok, msg) = feedbackMessage!!
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (ok) extra.okSoft else MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = if (ok) Icons.Default.Check else Icons.Default.Close,
+                                        contentDescription = null,
+                                        tint = if (ok) extra.okText else MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = msg,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (ok) extra.okText else MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
             if (!hasMediaPermission) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PhotoLibrary,
-                            contentDescription = null,
-                            modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "写真の一覧表示には端末内メディアへのアクセス権限が必要です。",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Button(onClick = onRequestMediaPermission) {
-                            Text("写真アクセスを許可する")
+                item(key = "h_permission", span = { GridItemSpan(maxLineSpan) }) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "写真の一覧表示には端末内メディアへのアクセス権限が必要です。",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Button(onClick = onRequestMediaPermission) {
+                                Text("写真アクセスを許可する")
+                            }
                         }
                     }
                 }
-                return@Column
-            }
-
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowUpward,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "写真を長押しして画面上部へスワイプで PC へ即送信（タップで拡大）",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-
-            if (isLoadingPhotos && photos.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else if (photos.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "端末内に表示できる写真がありません",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    userScrollEnabled = draggingPhoto == null,
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(photos, key = { it.item.id }) { photo ->
-                        val isDraggingThis = draggingPhoto?.item?.id == photo.item.id
-                        var itemOriginInWindow by remember { mutableStateOf(Offset.Zero) }
-                        val currentPhoto by rememberUpdatedState(photo)
-                        val currentRootOrigin by rememberUpdatedState(rootOriginInWindow)
-                        val currentIsSending by rememberUpdatedState(isSending)
+                // 「最近の写真」行
+                item(key = "h_recent", span = { GridItemSpan(maxLineSpan) }) {
+                    DisposableEffect(Unit) { onDispose { recentBounds = null } }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { recentBounds = it.boundsInWindow() },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Text(text = "最近の写真", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(text = "${photos.size} 枚", fontSize = 13.sp, color = extra.mute)
+                    }
+                }
 
+                if (isLoadingPhotos && photos.isEmpty()) {
+                    item(key = "h_loading", span = { GridItemSpan(maxLineSpan) }) {
                         Box(
                             modifier = Modifier
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .alpha(if (isDraggingThis) 0.28f else 1f)
-                                .onGloballyPositioned { coords ->
-                                    itemOriginInWindow = coords.positionInWindow()
-                                }
-                                .pointerInput(photo.item.id) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { localOffset ->
-                                            if (currentIsSending) return@detectDragGesturesAfterLongPress
-                                            feedbackMessage = null
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            vibrateShort(context)
-                                            val originInRoot = itemOriginInWindow - currentRootOrigin
-                                            draggingPhoto = currentPhoto
-                                            dragPointerInRoot = originInRoot + localOffset
-                                            wasInSendZone = dragPointerInRoot.y <= sendZoneTriggerPx
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            if (draggingPhoto?.item?.id != currentPhoto.item.id) return@detectDragGesturesAfterLongPress
-                                            change.consume()
-                                            dragPointerInRoot += dragAmount
-                                            val nowInZone = dragPointerInRoot.y <= sendZoneTriggerPx
-                                            if (nowInZone && !wasInSendZone) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                vibrateShort(context)
-                                            }
-                                            wasInSendZone = nowInZone
-                                        },
-                                        onDragEnd = {
-                                            if (draggingPhoto?.item?.id != currentPhoto.item.id) return@detectDragGesturesAfterLongPress
-                                            val shouldSend = dragPointerInRoot.y <= sendZoneTriggerPx
-                                            val target = draggingPhoto
-                                            draggingPhoto = null
-                                            wasInSendZone = false
-                                            if (shouldSend && target != null) {
-                                                sendPhoto(target, closeExpandedModal = false)
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            if (draggingPhoto?.item?.id == currentPhoto.item.id) {
-                                                draggingPhoto = null
-                                                wasInSendZone = false
-                                            }
-                                        },
-                                    )
-                                }
-                                .clickable(enabled = draggingPhoto == null) {
-                                    expandedPhoto = photo
-                                    feedbackMessage = null
-                                },
+                                .fillMaxWidth()
+                                .height(240.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            AsyncImage(
-                                model = photo.contentUri,
-                                contentDescription = photo.item.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
+                            CircularProgressIndicator()
+                        }
+                    }
+                } else if (photos.isEmpty()) {
+                    item(key = "h_empty", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(240.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "端末内に表示できる写真がありません",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+                }
+
+                items(photos, key = { it.item.id }) { photo ->
+                    val isDraggingThis = draggingPhoto?.item?.id == photo.item.id
+                    var itemOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+                    val currentPhoto by rememberUpdatedState(photo)
+                    val currentRootOrigin by rememberUpdatedState(rootOriginInWindow)
+                    val currentIsSending by rememberUpdatedState(isSending)
+
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .alpha(if (isDraggingThis) 0.28f else 1f)
+                            .onGloballyPositioned { coords ->
+                                itemOriginInWindow = coords.positionInWindow()
+                            }
+                            .pointerInput(photo.item.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { localOffset ->
+                                        if (currentIsSending) return@detectDragGesturesAfterLongPress
+                                        feedbackMessage = null
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        vibrateShort(context)
+
+                                        // 伸びる送信エリアの範囲を、いまの見出しの位置から決める
+                                        val rootTop = currentRootOrigin.y
+                                        val title = titleBounds
+                                        val recent = recentBounds
+                                        if (title != null && recent != null) {
+                                            zoneTopPx = (title.top - rootTop).coerceAtLeast(0f)
+                                            zoneBottomPx = recent.bottom - rootTop + zoneGapPx
+                                        } else {
+                                            // 見出しがスクロールで画面外のとき: 画面上端から一定の高さ
+                                            zoneTopPx = 0f
+                                            zoneBottomPx = fallbackZoneHeightPx
+                                        }
+                                        val band = bandBounds
+                                        if (band != null) {
+                                            bandTopPx = band.top - rootTop
+                                            bandHeightPx = band.height
+                                        } else {
+                                            bandTopPx = zoneTopPx
+                                            bandHeightPx = zoneBottomPx - zoneTopPx
+                                        }
+
+                                        val originInRoot = itemOriginInWindow - currentRootOrigin
+                                        draggingPhoto = currentPhoto
+                                        dragPointerInRoot = originInRoot + localOffset
+                                        wasInSendZone = dragPointerInRoot.y <= zoneBottomPx
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        if (draggingPhoto?.item?.id != currentPhoto.item.id) return@detectDragGesturesAfterLongPress
+                                        change.consume()
+                                        dragPointerInRoot += dragAmount
+                                        val nowInZone = dragPointerInRoot.y <= zoneBottomPx
+                                        if (nowInZone && !wasInSendZone) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            vibrateShort(context)
+                                        }
+                                        wasInSendZone = nowInZone
+                                    },
+                                    onDragEnd = {
+                                        if (draggingPhoto?.item?.id != currentPhoto.item.id) return@detectDragGesturesAfterLongPress
+                                        val shouldSend = dragPointerInRoot.y <= zoneBottomPx
+                                        val target = draggingPhoto
+                                        draggingPhoto = null
+                                        wasInSendZone = false
+                                        if (shouldSend && target != null) {
+                                            sendPhoto(target, closeExpandedModal = false)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        if (draggingPhoto?.item?.id == currentPhoto.item.id) {
+                                            draggingPhoto = null
+                                            wasInSendZone = false
+                                        }
+                                    },
+                                )
+                            }
+                            .clickable(enabled = draggingPhoto == null) {
+                                expandedPhoto = photo
+                                feedbackMessage = null
+                            },
+                    ) {
+                        AsyncImage(
+                            model = photo.contentUri,
+                            contentDescription = photo.item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
             }
         }
 
-        // 長押しドラッグ中の画面上部ドロップゾーン
-        AnimatedVisibility(
-            visible = draggingPhoto != null,
-            enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it },
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-            Surface(
-                color = if (isInSendZone) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    Color(0xFF0F172A).copy(alpha = 0.92f)
-                },
-                shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
-                shadowElevation = 10.dp,
-                border = BorderStroke(
-                    width = 2.dp,
-                    color = if (isInSendZone) Color.White else MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                ),
+        // 長押しドラッグ中: 点線エリアが見出し上端〜「最近の写真」行の下端まで伸びる
+        if (draggingPhoto != null) {
+            val animTop by animateFloatAsState(
+                targetValue = if (zoneExpanded) zoneTopPx else bandTopPx,
+                animationSpec = tween(300, easing = ZoneEasing),
+                label = "zoneTop",
+            )
+            val animHeight by animateFloatAsState(
+                targetValue = if (zoneExpanded) (zoneBottomPx - zoneTopPx) else bandHeightPx,
+                animationSpec = tween(300, easing = ZoneEasing),
+                label = "zoneHeight",
+            )
+            val iconScale by animateFloatAsState(
+                targetValue = if (isInSendZone) 1.25f else 1f,
+                animationSpec = tween(150),
+                label = "zoneIconScale",
+            )
+            val textAlpha by animateFloatAsState(
+                targetValue = if (zoneExpanded) 1f else 0f,
+                animationSpec = tween(200, delayMillis = 100),
+                label = "zoneTextAlpha",
+            )
+            Column(
                 modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .offset { IntOffset(0, animTop.roundToInt()) }
                     .fillMaxWidth()
-                    .height(sendZoneHeightDp),
+                    .height(with(density) { animHeight.toDp() })
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (isInSendZone) extra.zoneOver else extra.zoneRest)
+                    .dashedBorder(MaterialTheme.colorScheme.primary)
+                    .semantics { contentDescription = "写真をここへドラッグすると PC へ送信" },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             ) {
-                Column(
+                Icon(
+                    imageVector = LinkFlowIcons.SendToPc,
+                    contentDescription = null,
+                    tint = extra.priText,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isInSendZone) Icons.Default.CloudUpload else Icons.Default.ArrowUpward,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (isInSendZone) "ここで指を離すと PC へ送信！" else "画面上部までドラッグして PC へ送信",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    draggingPhoto?.let { active ->
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = active.item.name,
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                        .size(30.dp)
+                        .graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        },
+                )
+                Text(
+                    text = if (isInSendZone) "離すと PC へ送信" else "ここへドラッグで PC へ送信",
+                    color = extra.priText,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    modifier = Modifier.alpha(textAlpha),
+                )
             }
         }
 

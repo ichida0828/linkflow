@@ -6,30 +6,30 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
-import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,14 +38,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import app.linkflow.android.LinkFlowApp
-import app.linkflow.android.data.Protocol
+import app.linkflow.android.ui.theme.LinkFlowTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -62,14 +63,7 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
 
         setContent {
-            val scheme = lightColorScheme(
-                primary = Color(0xFF0284C7),
-                onPrimary = Color.White,
-                primaryContainer = Color(0xFFE0F2FE),
-                secondary = Color(0xFF0F766E),
-                secondaryContainer = Color(0xFFCCFBF1),
-            )
-            MaterialTheme(colorScheme = scheme) {
+            LinkFlowTheme {
                 LinkFlowMainScreen(
                     app = app,
                     shareNotice = incomingShareNotice.value,
@@ -121,30 +115,13 @@ class MainActivity : ComponentActivity() {
 
         if (sharedUris.isNotEmpty()) {
             // 共有されたファイル・画像・APK を順次 PC へ送信
-            app.applicationContext.let {
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    var okCount = 0
-                    var lastErr: String? = null
-                    for (uri in sharedUris) {
-                        val meta = queryShareMeta(uri, intent.type)
-                        val result = app.pcClient.uploadToPc(
-                            fileName = meta.fileName,
-                            mimeType = meta.mimeType,
-                            kind = meta.kind,
-                            size = meta.size,
-                            streamProvider = { contentResolver.openInputStream(uri) },
-                        )
-                        if (result.isSuccess) {
-                            okCount++
-                        } else {
-                            lastErr = result.exceptionOrNull()?.message
-                        }
-                    }
-                    incomingShareNotice.value = if (okCount == sharedUris.size) {
-                        "${okCount} 件のファイルを PC へ送信しました"
-                    } else {
-                        "共有送信結果: 成功 $okCount/${sharedUris.size} 件（${lastErr ?: "エラー"}）"
-                    }
+            val intentType = intent.type
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                val summary = uploadUrisToPc(applicationContext, app.pcClient, sharedUris, intentType)
+                incomingShareNotice.value = if (summary.okCount == summary.total) {
+                    "${summary.okCount} 件のファイルを PC へ送信しました"
+                } else {
+                    "共有送信結果: 成功 ${summary.okCount}/${summary.total} 件（${summary.lastError ?: "エラー"}）"
                 }
             }
             return
@@ -166,63 +143,13 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    private data class ShareMeta(
-        val fileName: String,
-        val mimeType: String,
-        val size: Long,
-        val kind: Protocol.TransferKind,
-    )
-
-    private fun queryShareMeta(uri: Uri, intentType: String?): ShareMeta {
-        var displayName: String? = null
-        var size = -1L
-        runCatching {
-            contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
-                }
-            }
-        }
-
-        val mime = contentResolver.getType(uri)
-            ?: intentType?.takeIf { it != "*/*" }
-            ?: "application/octet-stream"
-        val resolvedName = displayName?.takeIf { it.isNotBlank() } ?: run {
-            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
-            "shared_${System.currentTimeMillis()}.$ext"
-        }
-
-        val kind = when {
-            resolvedName.endsWith(".apk", ignoreCase = true) ||
-                mime == "application/vnd.android.package-archive" -> Protocol.TransferKind.APK
-            mime.startsWith("image/", ignoreCase = true) -> Protocol.TransferKind.PHOTO
-            else -> Protocol.TransferKind.FILE
-        }
-
-        return ShareMeta(
-            fileName = resolvedName,
-            mimeType = mime,
-            size = size,
-            kind = kind,
-        )
-    }
-
-    private fun extractFirstHttpUrl(text: String): String? {
-        val match = Regex("""https?://\S+""").find(text)?.value ?: return null
-        return Protocol.normalizeHttpUrl(match.trimEnd('.', ',', ')', ']', '"', '\''))
-    }
 }
 
+private const val PAGE_PHOTOS = 0
+private const val PAGE_REMOTE = 1
+private const val PAGE_SETTINGS = 2
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LinkFlowMainScreen(
     app: LinkFlowApp,
@@ -245,9 +172,15 @@ private fun LinkFlowMainScreen(
         )
     }
     var isPaired by remember { mutableStateOf(app.authStore.isPaired()) }
-    var meteredSyncMode by remember { mutableStateOf(app.authStore.meteredSyncMode) }
-    var selectedTab by remember { mutableIntStateOf(0) }
     var showPairingScreen by remember { mutableStateOf(false) }
+
+    // ペアリング画面を開いて戻っても同じページ・シート状態に戻れるよう、早期 return より前で保持する
+    var page by rememberSaveable { mutableIntStateOf(PAGE_PHOTOS) }
+    val pagerState = rememberPagerState(initialPage = page) { 3 }
+    var sheetExpanded by rememberSaveable { mutableStateOf(false) }
+    // タッチパッド・ミラー操作中、写真の長押しドラッグ中は左右スワイプでのページ移動を止める
+    var isPointerBusy by remember { mutableStateOf(false) }
+    var isPhotoDragging by remember { mutableStateOf(false) }
 
     val connectionState by app.pcClient.connectionState.collectAsState()
     val networkSnapshot by app.networkMonitor.snapshot.collectAsState()
@@ -289,6 +222,11 @@ private fun LinkFlowMainScreen(
         }
     }
 
+    // スワイプで止まったページ番号を保存する（ナビはペイジャーの現在位置に追従する）
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page = it }
+    }
+
     if (showPairingScreen) {
         PairingScreen(
             pcClient = app.pcClient,
@@ -302,34 +240,35 @@ private fun LinkFlowMainScreen(
         return
     }
 
+    val navItems = listOf(
+        "写真" to Icons.Outlined.PhotoLibrary,
+        "リモコン" to Icons.Outlined.TouchApp,
+        "設定" to Icons.Outlined.Settings,
+    )
+    val extra = LinkFlowTheme.extra
+
     Scaffold(
+        modifier = Modifier.imePadding(),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                    label = { Text("写真スワイプ") },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.TouchApp, contentDescription = null) },
-                    label = { Text("リモコン") },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.SwapVert, contentDescription = null) },
-                    label = { Text("接続・URL") },
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("設定") },
-                )
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                navItems.forEachIndexed { index, (label, icon) ->
+                    NavigationBarItem(
+                        selected = pagerState.currentPage == index,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = null,
+                        alwaysShowLabel = false,
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = extra.priText,
+                            unselectedIconColor = extra.mute,
+                            indicatorColor = extra.priSoft,
+                        ),
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -338,44 +277,52 @@ private fun LinkFlowMainScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when (selectedTab) {
-                0 -> GallerySwipeScreen(
-                    hasMediaPermission = hasMediaPermission,
-                    isPaired = isPaired,
-                    connectionState = connectionState,
-                    mediaRepository = app.mediaRepository,
-                    pcClient = app.pcClient,
-                    onRequestMediaPermission = { mediaPermLauncher.launch(mediaPermission) },
-                    onOpenPairing = { showPairingScreen = true },
-                )
-                1 -> RemoteControlScreen(
-                    isPaired = isPaired,
-                    connectionState = connectionState,
-                    clipboardHelper = app.clipboardHelper,
-                    pcClient = app.pcClient,
-                    pcScreenViewerClient = app.pcScreenViewerClient,
-                    onOpenPairing = { showPairingScreen = true },
-                )
-                2 -> SendReceiveScreen(
-                    isPaired = isPaired,
-                    connectionState = connectionState,
-                    networkSnapshot = networkSnapshot,
-                    meteredSyncMode = meteredSyncMode,
-                    history = history,
-                    pcClient = app.pcClient,
-                    onOpenPairing = { showPairingScreen = true },
-                )
-                else -> SettingsScreen(
-                    authStore = app.authStore,
-                    pcClient = app.pcClient,
-                    deviceFingerprint = app.tlsIdentity.fingerprint,
-                    isPaired = isPaired,
-                    onServiceToggle = { app.syncForegroundServiceState() },
-                    onMeteredSyncModeChanged = { meteredSyncMode = it },
-                    onOpenPairing = { showPairingScreen = true },
-                    onPairingCleared = { isPaired = false },
-                )
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !isPointerBusy && !isPhotoDragging && !sheetExpanded,
+                modifier = Modifier.fillMaxSize(),
+            ) { index ->
+                when (index) {
+                    PAGE_PHOTOS -> GallerySwipeScreen(
+                        hasMediaPermission = hasMediaPermission,
+                        isPaired = isPaired,
+                        mediaRepository = app.mediaRepository,
+                        pcClient = app.pcClient,
+                        onRequestMediaPermission = { mediaPermLauncher.launch(mediaPermission) },
+                        onOpenPairing = { showPairingScreen = true },
+                        onDraggingChange = { isPhotoDragging = it },
+                    )
+                    PAGE_REMOTE -> RemoteControlScreen(
+                        isPaired = isPaired,
+                        pcClient = app.pcClient,
+                        pcScreenViewerClient = app.pcScreenViewerClient,
+                        authStore = app.authStore,
+                        onOpenPairing = { showPairingScreen = true },
+                        onPointerBusyChange = { isPointerBusy = it },
+                    )
+                    else -> SettingsScreen(
+                        authStore = app.authStore,
+                        pcClient = app.pcClient,
+                        deviceFingerprint = app.tlsIdentity.fingerprint,
+                        isPaired = isPaired,
+                        history = history,
+                        onServiceToggle = { app.syncForegroundServiceState() },
+                        onOpenPairing = { showPairingScreen = true },
+                        onPairingCleared = { isPaired = false },
+                        backEnabled = !sheetExpanded,
+                    )
+                }
             }
+
+            QuickSheet(
+                expanded = sheetExpanded,
+                onExpandedChange = { sheetExpanded = it },
+                isPaired = isPaired,
+                connectionState = connectionState,
+                networkSnapshot = networkSnapshot,
+                pcClient = app.pcClient,
+                onOpenPairing = { showPairingScreen = true },
+            )
         }
     }
 }

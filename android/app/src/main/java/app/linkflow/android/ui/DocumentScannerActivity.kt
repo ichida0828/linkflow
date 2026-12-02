@@ -49,7 +49,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +69,7 @@ import androidx.core.content.FileProvider
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.data.DocumentImageProcessor
 import app.linkflow.android.data.Protocol
+import app.linkflow.android.ui.theme.LinkFlowTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -120,14 +120,7 @@ class DocumentScannerActivity : ComponentActivity() {
         applyIntentExtras(intent)
 
         setContent {
-            val scheme = lightColorScheme(
-                primary = Color(0xFF0284C7),
-                onPrimary = Color.White,
-                primaryContainer = Color(0xFFE0F2FE),
-                secondary = Color(0xFF0F766E),
-                secondaryContainer = Color(0xFFCCFBF1),
-            )
-            MaterialTheme(colorScheme = scheme) {
+            LinkFlowTheme {
                 DocumentScannerScreen(
                     app = app,
                     requestId = currentRequestId.value,
@@ -373,7 +366,7 @@ private fun DocumentScannerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF111827).copy(alpha = 0.06f)),
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     when {
