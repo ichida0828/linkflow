@@ -47,7 +47,7 @@ import {
 import { PcScreenStreamer } from './pcScreenStreamer';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
-import { SeamlessUhidCursorService } from './seamlessCursor';
+import { resolveSeamlessHotkeyAction, SeamlessUhidCursorService } from './seamlessCursor';
 import { SecurityManager, toPublicPairedDevice } from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
@@ -59,6 +59,7 @@ import type {
   PhoneScreenStateSnapshot,
   PhotoTrayItem,
   ScanResultInfo,
+  ScrcpyStatus,
   SeamlessCursorStatus,
   TransferRecord
 } from './types';
@@ -148,6 +149,7 @@ class LinkFlowAppController {
   private pendingScanMode: CameraScanMode | undefined = undefined;
   private latestScanResult: ScanResultInfo | null = null;
   private rebuildTrayMenu: (() => void) | null = null;
+  private seamlessStandbyPromise: Promise<ScrcpyStatus> | null = null;
   private photoCacheDir = '';
 
   private readonly devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -670,14 +672,17 @@ class LinkFlowAppController {
       const quickAcc = settings.hotkeyEnabled ? settings.hotkey.trim() : '';
       if (seamlessAcc !== quickAcc) {
         try {
-          globalShortcut.register(seamlessAcc, () => {
-            void this.performToggleSeamlessCursor().catch((err) => {
+          const registered = globalShortcut.register(seamlessAcc, () => {
+            void this.performSeamlessCursorHotkey().catch((err) => {
               notifySimple(
                 'LinkFlow シームレスカーソル',
                 err instanceof Error ? err.message : String(err)
               );
             });
           });
+          if (!registered) {
+            console.warn(`[LinkFlow] グローバルホットキーの登録に失敗しました: ${seamlessAcc}`);
+          }
         } catch {
           // 無効なキー指定時などは無視
         }
@@ -693,7 +698,20 @@ class LinkFlowAppController {
     }
   }
 
-  private async startSeamlessStandby() {
+  private startSeamlessStandby(): Promise<ScrcpyStatus> {
+    if (this.seamlessStandbyPromise) {
+      return this.seamlessStandbyPromise;
+    }
+    const task = this.runStartSeamlessStandby().finally(() => {
+      if (this.seamlessStandbyPromise === task) {
+        this.seamlessStandbyPromise = null;
+      }
+    });
+    this.seamlessStandbyPromise = task;
+    return task;
+  }
+
+  private async runStartSeamlessStandby(): Promise<ScrcpyStatus> {
     const settings = this.security.getSettings();
     let status = await this.scrcpyManager.getStatus();
 
@@ -726,6 +744,41 @@ class LinkFlowAppController {
       scrcpyServerPath
     });
     return this.getSnapshot().scrcpyStatus;
+  }
+
+  private async performSeamlessCursorHotkey(): Promise<SeamlessCursorStatus> {
+    const settings = this.security.getSettings();
+    const current = this.seamlessCursor.getStatus();
+    const action = resolveSeamlessHotkeyAction(current, settings.seamlessCursorTriggerMode);
+
+    switch (action) {
+      case 'exit_to_pc':
+        this.seamlessCursor.exitToPc('hotkey');
+        break;
+      case 'start_standby': {
+        await this.startSeamlessStandby();
+        const sideLabel = settings.seamlessCursorSide === 'left' ? '左端' : '右端';
+        notifySimple(
+          'LinkFlow シームレスカーソル',
+          `待機を開始しました（PC 画面の${sideLabel}を越えると Xperia へ移動します）`
+        );
+        break;
+      }
+      case 'stop_standby':
+        await this.seamlessCursor.stopStandby('hotkey_stop');
+        this.broadcastState();
+        notifySimple('LinkFlow シームレスカーソル', '待機を停止しました');
+        break;
+      case 'start_and_enter':
+        await this.startSeamlessStandby();
+        this.seamlessCursor.enterNow();
+        break;
+      case 'enter_now':
+        this.seamlessCursor.enterNow();
+        break;
+    }
+
+    return this.getSnapshot().seamlessCursor;
   }
 
   private async performToggleSeamlessCursor(): Promise<SeamlessCursorStatus> {
@@ -1496,14 +1549,21 @@ class LinkFlowAppController {
           }
         },
         {
-          label: this.seamlessCursor.getStatus().active
-            ? 'Xperia 操作を終了して PC へ戻る'
-            : this.seamlessCursor.getStatus().standby
-              ? '今すぐ Xperia へカーソル移動'
-              : 'シームレスカーソル待機を開始',
+          label: (() => {
+            const cursorStatus = this.seamlessCursor.getStatus();
+            if (cursorStatus.active) {
+              return 'Xperia 操作を終了して PC へ戻る';
+            }
+            if (cursorStatus.standby) {
+              return settings.seamlessCursorTriggerMode === 'hotkey_only'
+                ? '今すぐ Xperia へカーソル移動'
+                : 'シームレスカーソル待機を停止';
+            }
+            return 'シームレスカーソル待機を開始';
+          })(),
           enabled: settings.seamlessCursorEnabled,
           click: () => {
-            void this.performToggleSeamlessCursor().catch((err) => {
+            void this.performSeamlessCursorHotkey().catch((err) => {
               notifySimple(
                 'LinkFlow シームレスカーソル',
                 err instanceof Error ? err.message : String(err)

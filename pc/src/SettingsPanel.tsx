@@ -509,6 +509,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             今すぐ切替
           </button>
         </div>
+        <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
+          画面端モード時は待機の開始／停止、Xperia 操作中は PC へ復帰します（既定 CommandOrControl+Alt+Right）。
+        </div>
         {cursorStatusText && (
           <div className="muted" style={{ marginTop: 6 }}>{cursorStatusText}</div>
         )}

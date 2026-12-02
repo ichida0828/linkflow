@@ -831,3 +831,26 @@ export class SeamlessCursorController {
     this.overlayAdapter?.destroy?.();
   }
 }
+
+export type SeamlessHotkeyAction =
+  | 'exit_to_pc'
+  | 'start_standby'
+  | 'stop_standby'
+  | 'enter_now'
+  | 'start_and_enter';
+
+/**
+ * 現在の待機／アクティブ状態とトリガー設定から、シームレスカーソル用ホットキー押下時の動作を決定する。
+ */
+export function resolveSeamlessHotkeyAction(
+  status: Pick<SeamlessCursorStatus, 'standby' | 'active'>,
+  triggerMode: SeamlessCursorTriggerMode
+): SeamlessHotkeyAction {
+  if (status.active) {
+    return 'exit_to_pc';
+  }
+  if (triggerMode === 'hotkey_only') {
+    return status.standby ? 'enter_now' : 'start_and_enter';
+  }
+  return status.standby ? 'stop_standby' : 'start_standby';
+}

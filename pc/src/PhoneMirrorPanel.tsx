@@ -241,7 +241,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
                 disabled={scrcpyBusy}
                 onClick={() => void handleStopSeamlessStandby()}
               >
-                シームレスカーソル待機を停止
+                {`シームレスカーソル待機を停止（${cursor.hotkey}）`}
               </button>
               <button
                 className="btn"
@@ -259,7 +259,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
               disabled={scrcpyBusy || !scrcpyStatus.installed}
               onClick={() => void handleStartSeamlessStandby()}
             >
-              {scrcpyBusy ? '準備中...' : 'シームレスカーソル待機を開始（左 Alt 不要）'}
+              {scrcpyBusy ? '準備中...' : `シームレスカーソル待機を開始（${cursor.hotkey}）`}
             </button>
           )}
 
@@ -348,7 +348,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
               <>
                 待機中に PC マウスを画面の <strong>{sideLabel}</strong> へそのまま動かすと Xperia 上へカーソルが移り、クリック・右クリック（戻る）・スクロール・文字入力ができます。
                 Xperia の <strong>{returnEdgeLabel}</strong> へ戻すか、<strong>Esc</strong>（または <strong>{cursor.hotkey}</strong>）を押すと PC の同じ高さへ復帰します。
-                （ファイルをドラッグ中のエッジドロップとは自動で干渉しないようになっています）
+                PC 操作中に <strong>{cursor.hotkey}</strong> を押すと待機の開始／停止を切り替えられます（ファイルをドラッグ中のエッジドロップとは自動で干渉しません）。
               </>
             )}
           </div>
