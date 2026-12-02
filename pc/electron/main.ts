@@ -47,7 +47,7 @@ import {
 import { PcScreenStreamer } from './pcScreenStreamer';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
-import { SeamlessCursorController } from './seamlessCursor';
+import { SeamlessUhidCursorService } from './seamlessCursor';
 import { SecurityManager, toPublicPairedDevice } from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
@@ -129,7 +129,7 @@ class LinkFlowAppController {
   private notificationMirror!: NotificationMirrorManager;
   private pcScreenStreamer!: PcScreenStreamer;
   private scrcpyManager!: ScrcpyManager;
-  private seamlessCursor!: SeamlessCursorController;
+  private seamlessCursor!: SeamlessUhidCursorService;
   private client: AndroidHttpsClient | null = null;
 
   private wsConnected = false;
@@ -232,31 +232,14 @@ class LinkFlowAppController {
       }
     });
 
-    const initialSettings = this.security.getSettings();
-    this.seamlessCursor = new SeamlessCursorController({
-      enabled: initialSettings.seamlessCursorEnabled,
-      triggerMode: initialSettings.seamlessCursorTriggerMode,
-      side: initialSettings.seamlessCursorSide,
-      hotkey: initialSettings.seamlessCursorHotkey,
-      backend: initialSettings.seamlessCursorBackend,
+    this.seamlessCursor = new SeamlessUhidCursorService({
+      getSettings: () => this.security.getSettings(),
       preloadPath: this.preloadPath,
       devServerUrl: this.devServerUrl,
       distHtmlPath: this.distHtmlPath,
-      onStateChange: (status) => {
-        this.server?.sendWsSeamlessCursorState(status.active, status.side);
+      onStatusChanged: () => {
         this.rebuildTrayMenu?.();
         this.broadcastState();
-      },
-      onEvent: (command) => {
-        this.server?.sendWsSeamlessCursorEvent(command);
-      },
-      onExternalTrigger: () => {
-        void this.performLaunchScrcpyCursor().catch((err) => {
-          notifySimple(
-            'LinkFlow シームレスカーソル',
-            err instanceof Error ? err.message : String(err)
-          );
-        });
       }
     });
 
@@ -336,7 +319,6 @@ class LinkFlowAppController {
             ...this.phoneScreenState,
             active: false
           };
-          this.seamlessCursor.exit('ws_disconnected');
           this.broadcastState();
         },
         onWsHello: (msg) => {
@@ -411,12 +393,17 @@ class LinkFlowAppController {
     await this.server.start();
     await this.discovery.start(this.server.listeningPort);
     this.clipboardSync.start();
-    void this.scrcpyManager.refreshStatus().then(() => this.broadcastState());
 
     const settings = this.security.getSettings();
     this.applyOpenAtLogin(settings.openAtLogin);
     this.syncGlobalHotkeys(settings);
-    this.seamlessCursor.startEdgePolling(100);
+
+    void this.scrcpyManager.refreshStatus().then((scrcpyStatus) => {
+      if (settings.seamlessCursorEnabled && scrcpyStatus.adbDevices.length > 0 && !scrcpyStatus.running) {
+        void this.tryAutoStartSeamlessStandby();
+      }
+      this.broadcastState();
+    });
 
     this.edgeDrop = new EdgeDropWindowManager({
       preloadPath: this.preloadPath,
@@ -497,10 +484,10 @@ class LinkFlowAppController {
 
     const cursorStatus = this.seamlessCursor.getStatus();
     const scrcpyCached = this.scrcpyManager.getCachedStatus();
-    const effectiveSeamlessCursor: SeamlessCursorStatus =
-      cursorStatus.backend === 'scrcpy_uhid'
-        ? { ...cursorStatus, active: scrcpyCached.cursorRunning }
-        : cursorStatus;
+    const effectiveScrcpyStatus = {
+      ...scrcpyCached,
+      cursorRunning: cursorStatus.standby || cursorStatus.active
+    };
 
     return {
       pcId: identity.pcId,
@@ -515,8 +502,8 @@ class LinkFlowAppController {
       clipboardHistory: this.clipboardSync.getHistory(),
       findPhoneActive: this.findPhoneActive,
       phoneScreenState: { ...this.phoneScreenState },
-      scrcpyStatus: scrcpyCached,
-      seamlessCursor: effectiveSeamlessCursor,
+      scrcpyStatus: effectiveScrcpyStatus,
+      seamlessCursor: cursorStatus,
       pendingScanRequestId: this.pendingScanRequestId,
       latestScanResult: this.latestScanResult ? { ...this.latestScanResult } : null
     };
@@ -696,41 +683,64 @@ class LinkFlowAppController {
     }
   }
 
-  private async performLaunchScrcpyCursor() {
-    const status = await this.scrcpyManager.getStatus();
-    const settings = this.security.getSettings();
-    if (status.adbDevices.length === 0 && settings.wirelessAdbAddress.trim()) {
-      await this.scrcpyManager.adbConnect(settings.wirelessAdbAddress.trim());
+  private async tryAutoStartSeamlessStandby(): Promise<void> {
+    try {
+      await this.startSeamlessStandby();
+    } catch {
+      // 自動待機開始の失敗時は状態に保持し起動自体は継続する
     }
-    return this.scrcpyManager.launchSeamlessCursor();
+  }
+
+  private async startSeamlessStandby() {
+    const settings = this.security.getSettings();
+    let status = await this.scrcpyManager.getStatus();
+
+    if (status.adbDevices.length === 0 && settings.wirelessAdbAddress.trim()) {
+      status = await this.scrcpyManager.adbConnect(settings.wirelessAdbAddress.trim());
+    }
+
+    if (status.running) {
+      await this.scrcpyManager.stop();
+    }
+
+    const serial = this.scrcpyManager.getPreferredAdbSerial(status);
+    if (!serial) {
+      throw new Error(
+        'ADB 接続された Xperia が見つかりません。「スマホ操作」タブからワイヤレス ADB 接続してください。'
+      );
+    }
+
+    const scrcpyServerPath = this.scrcpyManager.resolveScrcpyServerPath(status.executablePath);
+    if (!scrcpyServerPath) {
+      throw new Error(
+        'scrcpy-server が見つかりません。「linkflow/pc/bin/scrcpy/scrcpy-server」の配置を確認してください。'
+      );
+    }
+
+    const adbCommand = this.scrcpyManager.resolveAdbCommand(status.executablePath);
+    await this.seamlessCursor.startStandby({
+      serial,
+      adbCommand,
+      scrcpyServerPath
+    });
+    return this.getSnapshot().scrcpyStatus;
   }
 
   private async performToggleSeamlessCursor(): Promise<SeamlessCursorStatus> {
-    const settings = this.security.getSettings();
-    if (settings.seamlessCursorBackend === 'scrcpy_uhid') {
-      const current = this.scrcpyManager.getCachedStatus();
-      if (current.cursorRunning) {
-        await this.scrcpyManager.stopSeamlessCursor();
-      } else {
-        await this.performLaunchScrcpyCursor();
-      }
+    const current = this.seamlessCursor.getStatus();
+    if (current.active) {
+      this.seamlessCursor.exitToPc('toggle');
       return this.getSnapshot().seamlessCursor;
     }
-
-    if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
-      throw new Error(
-        'Android 端末と WebSocket 接続できていません。スマホで LinkFlow を開いて接続状態を確認してください。'
-      );
+    if (!current.standby) {
+      await this.startSeamlessStandby();
     }
-    this.seamlessCursor.toggle();
+    this.seamlessCursor.enterNow();
     return this.getSnapshot().seamlessCursor;
   }
 
   private async performExitSeamlessCursor(): Promise<SeamlessCursorStatus> {
-    if (this.scrcpyManager.getCachedStatus().cursorRunning) {
-      await this.scrcpyManager.stopSeamlessCursor();
-    }
-    this.seamlessCursor.exit('manual');
+    this.seamlessCursor.exitToPc('manual');
     return this.getSnapshot().seamlessCursor;
   }
 
@@ -1100,8 +1110,8 @@ class LinkFlowAppController {
       };
     });
 
-    ipcMain.handle('linkflow:unpair-device', () => {
-      this.seamlessCursor.exit('unpaired');
+    ipcMain.handle('linkflow:unpair-device', async () => {
+      await this.seamlessCursor.stopStandby('unpaired');
       this.security.clearPairedDevice();
       this.client = null;
       this.wsConnected = false;
@@ -1139,16 +1149,7 @@ class LinkFlowAppController {
         partial.seamlessCursorHotkey !== undefined ||
         partial.seamlessCursorBackend !== undefined
       ) {
-        this.seamlessCursor.updateSettings({
-          enabled: updated.seamlessCursorEnabled,
-          triggerMode: updated.seamlessCursorTriggerMode,
-          side: updated.seamlessCursorSide,
-          hotkey: updated.seamlessCursorHotkey,
-          backend: updated.seamlessCursorBackend
-        });
-        if (!updated.seamlessCursorEnabled && this.scrcpyManager.getCachedStatus().cursorRunning) {
-          void this.scrcpyManager.stopSeamlessCursor();
-        }
+        this.seamlessCursor.syncHookConfig();
       }
       if (
         partial.edgeDropEnabled !== undefined ||
@@ -1332,13 +1333,17 @@ class LinkFlowAppController {
     );
 
     ipcMain.handle('linkflow:launch-scrcpy', async () => {
+      await this.seamlessCursor.stopStandby('mirror_launched');
       const settings = this.security.getSettings();
       return this.scrcpyManager.launch({ audioEnabled: settings.scrcpyAudioEnabled });
     });
 
     ipcMain.handle('linkflow:stop-scrcpy', () => this.scrcpyManager.stop());
 
-    ipcMain.handle('linkflow:get-scrcpy-status', () => this.scrcpyManager.getStatus());
+    ipcMain.handle('linkflow:get-scrcpy-status', async () => {
+      await this.scrcpyManager.getStatus();
+      return this.getSnapshot().scrcpyStatus;
+    });
 
     ipcMain.handle('linkflow:adb-pair', (_event, hostPort: string, pairingCode: string) =>
       this.scrcpyManager.adbPair(hostPort, pairingCode)
@@ -1347,28 +1352,44 @@ class LinkFlowAppController {
     ipcMain.handle('linkflow:adb-connect', async (_event, hostPort: string) => {
       const status = await this.scrcpyManager.adbConnect(hostPort);
       this.security.updateSettings({ wirelessAdbAddress: hostPort.trim() });
+      const settings = this.security.getSettings();
+      if (settings.seamlessCursorEnabled && status.adbDevices.length > 0 && !status.running) {
+        await this.tryAutoStartSeamlessStandby();
+      }
       this.broadcastState();
-      return status;
+      return this.getSnapshot().scrcpyStatus;
     });
 
-    ipcMain.handle('linkflow:adb-disconnect', (_event, hostPort?: string) =>
-      this.scrcpyManager.adbDisconnect(hostPort)
-    );
+    ipcMain.handle('linkflow:adb-disconnect', async (_event, hostPort?: string) => {
+      await this.seamlessCursor.stopStandby('adb_disconnected');
+      await this.scrcpyManager.adbDisconnect(hostPort);
+      this.broadcastState();
+      return this.getSnapshot().scrcpyStatus;
+    });
 
     ipcMain.handle('linkflow:adb-enable-tcpip', async (_event, targetIp?: string) => {
       const res = await this.scrcpyManager.enableTcpip5555(targetIp);
       if (res.address) {
         this.security.updateSettings({ wirelessAdbAddress: res.address });
+        const settings = this.security.getSettings();
+        if (settings.seamlessCursorEnabled && res.status.adbDevices.length > 0 && !res.status.running) {
+          await this.tryAutoStartSeamlessStandby();
+        }
         this.broadcastState();
       }
-      return res;
+      return {
+        ...res,
+        status: this.getSnapshot().scrcpyStatus
+      };
     });
 
-    ipcMain.handle('linkflow:launch-scrcpy-cursor', () => this.performLaunchScrcpyCursor());
+    ipcMain.handle('linkflow:launch-scrcpy-cursor', () => this.startSeamlessStandby());
 
-    ipcMain.handle('linkflow:stop-scrcpy-cursor', () =>
-      this.scrcpyManager.stopSeamlessCursor()
-    );
+    ipcMain.handle('linkflow:stop-scrcpy-cursor', async () => {
+      await this.seamlessCursor.stopStandby('user_stop');
+      this.broadcastState();
+      return this.getSnapshot().scrcpyStatus;
+    });
 
     ipcMain.handle('linkflow:toggle-seamless-cursor', () =>
       this.performToggleSeamlessCursor()
@@ -1378,8 +1399,8 @@ class LinkFlowAppController {
 
     ipcMain.on(
       'linkflow:seamless-cursor-event',
-      (_event, command: SeamlessCursorEventCommand) => {
-        this.seamlessCursor.emitEvent(command);
+      (_event, _command: SeamlessCursorEventCommand) => {
+        // 旧 WS シームレスカーソル経路は廃止済み（UHID + Win32 フックで直接送信）
       }
     );
 
@@ -1473,9 +1494,11 @@ class LinkFlowAppController {
           }
         },
         {
-          label: this.getSnapshot().seamlessCursor.active
-            ? 'シームレスカーソルを終了'
-            : 'シームレスカーソルを開始',
+          label: this.seamlessCursor.getStatus().active
+            ? 'Xperia 操作を終了して PC へ戻る'
+            : this.seamlessCursor.getStatus().standby
+              ? '今すぐ Xperia へカーソル移動'
+              : 'シームレスカーソル待機を開始',
           enabled: settings.seamlessCursorEnabled,
           click: () => {
             void this.performToggleSeamlessCursor().catch((err) => {

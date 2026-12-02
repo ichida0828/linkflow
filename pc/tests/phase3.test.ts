@@ -318,12 +318,13 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
     expect((await manager.getStatus()).running).toBe(false);
   });
 
-  it('ScrcpyManager はワイヤレス ADB 操作と UHID シームレスカーソルを正しく管理する', async () => {
+  it('ScrcpyManager はワイヤレス ADB 操作と scrcpy-server パス解決を正しく管理する', async () => {
     const tempRoot = createTempDir('linkflow-scrcpy-uhid-');
     cleanups.push(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
 
     const fakeExecutable = path.join(tempRoot, 'scrcpy.exe');
-    const existingFiles = new Set<string>([fakeExecutable]);
+    const fakeServer = path.join(tempRoot, 'scrcpy-server');
+    const existingFiles = new Set<string>([fakeExecutable, fakeServer]);
     const security = new SecurityManager({
       storageDir: path.join(tempRoot, 'store'),
       pcName: 'TEST-PC',
@@ -376,6 +377,9 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
       platform: 'win32'
     });
 
+    expect(manager.resolveScrcpyServerPath(fakeExecutable)).toBe(fakeServer);
+    expect(manager.getPreferredAdbSerial()).toBeNull();
+
     const pairRes = await manager.adbPair('192.168.11.20:41234', '123456');
     expect(pairRes.ok).toBe(true);
     expect(execCalls.some((c) => c.args[0] === 'pair' && c.args[1] === '192.168.11.20:41234')).toBe(
@@ -384,19 +388,11 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
 
     const connStatus = await manager.adbConnect('192.168.11.20:38451');
     expect(connStatus.adbDevices).toEqual(['192.168.11.20:38451']);
+    expect(manager.getPreferredAdbSerial(connStatus)).toBe('192.168.11.20:38451');
 
-    const cursorStatus = await manager.launchSeamlessCursor();
-    expect(cursorStatus.cursorRunning).toBe(true);
-    expect(cursorStatus.running).toBe(false);
-    expect(spawnCalls[0].args).toContain('--no-video');
-    expect(spawnCalls[0].args).toContain('--no-audio');
-    expect(spawnCalls[0].args).toContain('--mouse=uhid');
-    expect(spawnCalls[0].args).toContain('--keyboard=uhid');
-
-    // 映像ミラーを起動すると UHID 専用カーソルは自動停止して排他切替される
     const mirrorStatus = await manager.launch();
     expect(mirrorStatus.running).toBe(true);
-    expect(mirrorStatus.cursorRunning).toBe(false);
+    expect(spawnCalls[0].args).toContain('--keyboard=uhid');
 
     const tcpRes = await manager.enableTcpip5555('192.168.11.20');
     expect(tcpRes.ok).toBe(true);

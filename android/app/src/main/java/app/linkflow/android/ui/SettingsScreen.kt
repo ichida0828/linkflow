@@ -50,7 +50,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.PcClient
-import app.linkflow.android.service.LinkFlowAccessibilityService
 import app.linkflow.android.service.LinkFlowNotificationListener
 
 @Composable
@@ -79,9 +78,6 @@ fun SettingsScreen(
     var hasNotificationAccess by remember {
         mutableStateOf(LinkFlowNotificationListener.isNotificationAccessEnabled(context))
     }
-    var hasAccessibilityAccess by remember {
-        mutableStateOf(LinkFlowAccessibilityService.isServiceEnabled(context))
-    }
     var savedMessage by remember { mutableStateOf<String?>(null) }
     var showUnpairDialog by remember { mutableStateOf(false) }
 
@@ -90,7 +86,6 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotificationAccess = LinkFlowNotificationListener.isNotificationAccessEnabled(context)
-                hasAccessibilityAccess = LinkFlowAccessibilityService.isServiceEnabled(context)
             }
         }
         owner?.lifecycle?.addObserver(observer)
@@ -483,7 +478,7 @@ fun SettingsScreen(
             }
         }
 
-        // PC からのスマホ画面操作（PayPay 両立・ワイヤレス ADB 案内＋ユーザー補助）
+        // PC からのスマホ画面操作（PayPay 両立・ワイヤレス ADB 案内）
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -495,7 +490,7 @@ fun SettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "※ PayPay や銀行アプリ等はユーザー補助が ON だと利用制限が出るため、通常は OFF のままにし、PC 側の「ワイヤレス ADB / scrcpy（UHID）」を使うのがおすすめです。",
+                    text = "ユーザー補助は使用せず（PayPay 等の金融アプリと完全両立）、ワイヤレスデバッグ（ADB / UHID）だけで PC からの画面操作・シームレスカーソルを行います。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -539,43 +534,6 @@ fun SettingsScreen(
                         },
                     ) {
                         Text("開発者オプション")
-                    }
-                }
-                HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ユーザー補助サービス（代替モード）",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = if (hasAccessibilityAccess) {
-                                "ON（PayPay 等で制限が出る場合は OFF にしてください）"
-                            } else {
-                                "OFF（PayPay 等の金融アプリを問題なく使える推奨状態です）"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hasAccessibilityAccess) MaterialTheme.colorScheme.error else Color(0xFF15803D),
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    },
-                                )
-                            }
-                        },
-                    ) {
-                        Text("ユーザー補助設定")
                     }
                 }
             }

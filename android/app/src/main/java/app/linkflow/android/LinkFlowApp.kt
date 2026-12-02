@@ -16,24 +16,14 @@ import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.PcScreenViewerClient
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.TlsHelper
-import app.linkflow.android.service.LinkFlowAccessibilityService
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.service.LinkFlowService
-import app.linkflow.android.service.ScreenCaptureService
 import app.linkflow.android.ui.DocumentScannerActivity
-import app.linkflow.android.ui.ScreenMirrorConsentActivity
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * アプリ全体の共有コンポーネントを保持する Application クラス。
  */
 class LinkFlowApp : Application() {
-
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     lateinit var authStore: AuthStore
         private set
@@ -83,23 +73,8 @@ class LinkFlowApp : Application() {
             onFindPhoneFromPc = { action ->
                 handleFindPhoneAction(action)
             },
-            onPhoneScreenControlFromPc = { control ->
-                handlePhoneScreenControl(control)
-            },
-            onPhoneControlFromPc = { command ->
-                handlePhoneControlCommand(command)
-            },
-            onSeamlessCursorStateFromPc = { state ->
-                handleSeamlessCursorState(state)
-            },
-            onSeamlessCursorEventFromPc = { event ->
-                handleSeamlessCursorEvent(event)
-            },
             onCameraScanRequestFromPc = { request ->
                 handleCameraScanRequest(request)
-            },
-            onWebSocketDisconnected = {
-                handleWebSocketDisconnected()
             },
             batteryStatusProvider = { batteryMonitor.status.value },
         )
@@ -128,60 +103,6 @@ class LinkFlowApp : Application() {
         Protocol.FIND_PHONE_START -> findPhoneRinger.startRinging()
         Protocol.FIND_PHONE_STOP -> findPhoneRinger.stopRinging()
         else -> findPhoneRinger.isActive()
-    }
-
-    fun handlePhoneScreenControl(control: Protocol.PhoneScreenControl): Boolean {
-        return when (control.action) {
-            Protocol.SCREEN_CONTROL_START -> {
-                if (ScreenCaptureService.isCapturing.value) {
-                    ScreenCaptureService.updateQuality(this, control.quality)
-                    true
-                } else {
-                    val launched = ScreenMirrorConsentActivity.launch(this, control.quality)
-                    appScope.launch {
-                        delay(350L)
-                        if (!ScreenMirrorConsentActivity.isConsentPromptActive &&
-                            !ScreenCaptureService.isCapturing.value
-                        ) {
-                            ScreenCaptureService.showConsentFallbackNotification(this@LinkFlowApp, control.quality)
-                        }
-                    }
-                    if (!launched) {
-                        ScreenCaptureService.showConsentFallbackNotification(this, control.quality)
-                    }
-                    ScreenCaptureService.isCapturing.value
-                }
-            }
-            Protocol.SCREEN_CONTROL_STOP -> {
-                ScreenCaptureService.cancelConsentNotification(this)
-                ScreenCaptureService.stopCapture(this)
-                false
-            }
-            else -> ScreenCaptureService.isCapturing.value
-        }
-    }
-
-    fun handlePhoneControlCommand(command: Protocol.PhoneControlCommand): LocalHttpServer.PhoneControlOutcome {
-        val service = LinkFlowAccessibilityService.instance
-            ?: return LocalHttpServer.PhoneControlOutcome.ACCESSIBILITY_DISABLED
-        val ok = service.executeCommand(command, clipboardHelper)
-        return if (ok) {
-            LocalHttpServer.PhoneControlOutcome.SUCCESS
-        } else {
-            LocalHttpServer.PhoneControlOutcome.FAILED
-        }
-    }
-
-    fun handleSeamlessCursorState(state: Protocol.SeamlessCursorState) {
-        LinkFlowAccessibilityService.instance?.updateSeamlessCursorState(state.active, state.side)
-    }
-
-    fun handleSeamlessCursorEvent(event: Protocol.SeamlessCursorEvent) {
-        LinkFlowAccessibilityService.instance?.handleSeamlessCursorEvent(event, clipboardHelper)
-    }
-
-    fun handleWebSocketDisconnected() {
-        LinkFlowAccessibilityService.instance?.hideSeamlessCursor()
     }
 
     fun handleCameraScanRequest(request: Protocol.CameraScanRequest) {

@@ -4,7 +4,6 @@ import type {
   AppSettings,
   ConnectionDiagnosticsResult,
   MeteredSyncMode,
-  SeamlessCursorBackend,
   SeamlessCursorStatus
 } from '../electron/types';
 
@@ -52,8 +51,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       const nextStatus = await window.linkflow.toggleSeamlessCursor();
       setCursorStatusText(
         nextStatus.active
-          ? 'シームレスカーソル: 操作中（Esc で解除）'
-          : 'シームレスカーソル: 待機中'
+          ? 'シームレスカーソル: Xperia 操作中（反対端または Esc で PC へ戻る）'
+          : nextStatus.standby
+            ? 'シームレスカーソル: 画面端で待機中'
+            : 'シームレスカーソル: 停止中'
       );
     } catch (err) {
       setCursorStatusText(err instanceof Error ? err.message : String(err));
@@ -412,15 +413,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       <div className="setting-row" style={{ alignItems: 'flex-start', flexDirection: 'column' }}>
         <div className="row" style={{ width: '100%', justifyContent: 'space-between' }}>
           <div>
-            <div style={{ fontWeight: 600 }}>シームレスカーソル（PC → Xperia 操作）</div>
+            <div style={{ fontWeight: 600 }}>シームレスカーソル（PC → Xperia 操作・PayPay 完全両立）</div>
             <div className="muted">
-              PC のマウス・キーボードをそのまま Xperia の仮想カーソルとして操作します（Esc で解除）
+              画面端を越えるだけで Xperia 上に標準カーソルが出現し、反対側の端へ戻すと PC へ復帰します（左 Alt 不要・Esc でも即復帰）
             </div>
           </div>
           <div className="row">
             <span className="pill">
-              <span className={`pill-dot ${seamlessCursor?.active ? 'ok' : ''}`} />
-              {seamlessCursor?.active ? '操作中' : '待機中'}
+              <span
+                className={`pill-dot ${
+                  seamlessCursor?.active || seamlessCursor?.standby ? 'ok' : ''
+                }`}
+              />
+              {seamlessCursor?.active
+                ? 'Xperia 操作中'
+                : seamlessCursor?.standby
+                  ? '画面端で待機中'
+                  : '停止中'}
             </span>
             <input
               type="checkbox"
@@ -434,30 +443,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           style={{
             width: '100%',
             display: 'grid',
-            gridTemplateColumns: '1fr 1fr 140px',
+            gridTemplateColumns: '1fr 160px',
             gap: 10,
             marginTop: 8
           }}
         >
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span className="muted" style={{ fontSize: 12 }}>操作方式</span>
-            <select
-              className="select"
-              disabled={!settings.seamlessCursorEnabled}
-              value={settings.seamlessCursorBackend}
-              onChange={(e) =>
-                void patch({
-                  seamlessCursorBackend: (e.target.value === 'accessibility'
-                    ? 'accessibility'
-                    : 'scrcpy_uhid') as SeamlessCursorBackend
-                })
-              }
-            >
-              <option value="scrcpy_uhid">ワイヤレス ADB / scrcpy（PayPay両立・推奨）</option>
-              <option value="accessibility">ユーザー補助（PayPay 等で制限あり）</option>
-            </select>
-          </label>
-
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <span className="muted" style={{ fontSize: 12 }}>発動方式</span>
             <select
@@ -470,9 +460,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 })
               }
             >
-              <option value="hotkey_only">ホットキーのみ（既定）</option>
+              <option value="edge_instant">画面端を越えたら即移動（推奨・既定）</option>
               <option value="edge_dwell">画面端で 400ms 滞在して発動</option>
-              <option value="edge_instant">画面端に到達したら即発動</option>
+              <option value="hotkey_only">ホットキーのみで切替</option>
             </select>
           </label>
 
