@@ -665,6 +665,13 @@ class LinkFlowAppController {
       if (seamlessAcc !== quickAcc) {
         try {
           globalShortcut.register(seamlessAcc, () => {
+            if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
+              notifySimple(
+                'LinkFlow',
+                'Android 端末と WebSocket 接続できていないためシームレスカーソルを開始できません'
+              );
+              return;
+            }
             this.seamlessCursor.toggle();
           });
         } catch {
@@ -1276,6 +1283,11 @@ class LinkFlowAppController {
     ipcMain.handle('linkflow:get-scrcpy-status', () => this.scrcpyManager.getStatus());
 
     ipcMain.handle('linkflow:toggle-seamless-cursor', () => {
+      if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
+        throw new Error(
+          'Android 端末と WebSocket 接続できていません。スマホで LinkFlow を開いて接続状態を確認してください。'
+        );
+      }
       this.seamlessCursor.toggle();
       return this.seamlessCursor.getStatus();
     });
@@ -1387,6 +1399,13 @@ class LinkFlowAppController {
             : 'シームレスカーソルを開始',
           enabled: settings.seamlessCursorEnabled,
           click: () => {
+            if (!this.seamlessCursor.isActive() && !this.server.hasActiveWsClient) {
+              notifySimple(
+                'LinkFlow',
+                'Android 端末と WebSocket 接続できていないためシームレスカーソルを開始できません'
+              );
+              return;
+            }
             this.seamlessCursor.toggle();
           }
         },

@@ -39,6 +39,7 @@ interface ElectronWindowLike {
   isDestroyed(): boolean;
   close(): void;
   show(): void;
+  moveTop?(): void;
   focus(): void;
   setAlwaysOnTop(flag: boolean, level?: string): void;
   setBounds(bounds: DisplayBounds, animate?: boolean): void;
@@ -79,6 +80,7 @@ function resolveElectronModule(): ElectronModuleLike | null {
  */
 class ElectronSeamlessCursorOverlayAdapter implements SeamlessCursorOverlayAdapter {
   private win: ElectronWindowLike | null = null;
+  private shownAt = 0;
   private readonly preloadPath: string;
   private readonly devServerUrl?: string;
   private readonly distHtmlPath: string;
@@ -100,6 +102,7 @@ class ElectronSeamlessCursorOverlayAdapter implements SeamlessCursorOverlayAdapt
     const electron = resolveElectronModule();
     if (!electron) return;
 
+    this.shownAt = Date.now();
     const cursor = electron.screen.getCursorScreenPoint();
     const display = electron.screen.getDisplayNearestPoint(cursor);
     const bounds = display?.bounds ?? electron.screen.getPrimaryDisplay().bounds;
@@ -107,6 +110,7 @@ class ElectronSeamlessCursorOverlayAdapter implements SeamlessCursorOverlayAdapt
     if (this.win && !this.win.isDestroyed()) {
       this.win.setBounds(bounds, false);
       this.win.show();
+      this.win.moveTop?.();
       this.win.focus();
       return;
     }
@@ -141,6 +145,9 @@ class ElectronSeamlessCursorOverlayAdapter implements SeamlessCursorOverlayAdapt
     });
 
     win.on('blur', () => {
+      if (Date.now() - this.shownAt < 800) {
+        return;
+      }
       this.onEscapeOrBlur('blur');
     });
 
@@ -161,7 +168,9 @@ class ElectronSeamlessCursorOverlayAdapter implements SeamlessCursorOverlayAdapt
 
     win.once('ready-to-show', () => {
       if (!win.isDestroyed()) {
+        this.shownAt = Date.now();
         win.show();
+        win.moveTop?.();
         win.focus();
       }
     });

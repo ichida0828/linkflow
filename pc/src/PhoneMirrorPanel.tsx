@@ -21,6 +21,31 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+function formatScreenStopReason(reason: string | null): string | null {
+  if (!reason) return null;
+  switch (reason) {
+    case 'user_denied':
+      return 'スマホ側で画面共有が拒否されました。開始時にもう一度「今すぐ開始 / 許可」を押してください。';
+    case 'user_cancelled':
+      return 'スマホ側の画面共有確認ダイアログがキャンセルされました。';
+    case 'ws_connect_failed':
+      return 'スマホから PC への映像ストリーム接続に失敗しました（Windows ファイアウォールや同一ネットワーク設定を確認してください）。';
+    case 'media_projection_failed':
+    case 'media_projection_unavailable':
+      return 'Android の画面キャプチャを開始できませんでした。';
+    case 'virtual_display_failed':
+      return '仮想ディスプレイの生成に失敗しました。';
+    case 'not_paired_or_no_host':
+      return 'PC の接続先アドレスが未確定です。再接続してからお試しください。';
+    case 'stopped_by_request':
+      return 'ミラーリングを停止しました。';
+    case 'projection_stopped':
+      return 'スマホ側で画面共有が停止されました。';
+    default:
+      return reason;
+  }
+}
+
 function formatErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('accessibility_disabled')) {
@@ -59,6 +84,12 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   useEffect(() => {
     setScrcpyStatus(state.scrcpyStatus);
   }, [state.scrcpyStatus]);
+
+  useEffect(() => {
+    if (!state.phoneScreenState.active) {
+      setHasFrame(false);
+    }
+  }, [state.phoneScreenState.active]);
 
   useEffect(() => {
     if (mode !== 'scrcpy') return;
@@ -386,7 +417,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
 
           {state.phoneScreenState.reason && !state.phoneScreenState.active && (
             <div className="muted" style={{ marginBottom: 10 }}>
-              停止理由: {state.phoneScreenState.reason}
+              停止理由: {formatScreenStopReason(state.phoneScreenState.reason)}
             </div>
           )}
 

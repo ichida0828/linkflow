@@ -111,11 +111,11 @@ class LinkFlowAccessibilityService : AccessibilityService() {
                 val inactive = !isCursorActive || cursorOverlayView == null
                 if (inactive) {
                     cursorX = if (normalizedSide == Protocol.CURSOR_SIDE_LEFT) {
-                        12f.coerceIn(0f, maxX)
+                        (screenW * 0.12f).coerceIn(24f, maxX)
                     } else {
-                        (maxX - 12f).coerceIn(0f, maxX)
+                        (screenW * 0.88f).coerceIn(24f, maxX)
                     }
-                    cursorY = (screenH / 2f).coerceIn(0f, maxY)
+                    cursorY = (screenH * 0.5f).coerceIn(24f, maxY)
                     isCursorActive = true
                 }
                 inactive
@@ -154,9 +154,10 @@ class LinkFlowAccessibilityService : AccessibilityService() {
                 val (screenW, screenH) = getRealScreenSize()
                 val maxX = (screenW - 1).coerceAtLeast(1).toFloat()
                 val maxY = (screenH - 1).coerceAtLeast(1).toFloat()
+                val scale = (resources.displayMetrics.density * 0.75f).coerceAtLeast(1.2f)
                 synchronized(cursorLock) {
-                    cursorX = (cursorX + event.dx).coerceIn(0f, maxX)
-                    cursorY = (cursorY + event.dy).coerceIn(0f, maxY)
+                    cursorX = (cursorX + event.dx * scale).coerceIn(0f, maxX)
+                    cursorY = (cursorY + event.dy * scale).coerceIn(0f, maxY)
                 }
                 mainHandler.post { updateCursorOverlayPosition() }
                 true
@@ -231,7 +232,7 @@ class LinkFlowAccessibilityService : AccessibilityService() {
 
     private fun showOrUpdateCursorOverlayLocked() {
         val wm = getSystemService(WindowManager::class.java) ?: return
-        val sizePx = (24f * resources.displayMetrics.density).roundToInt().coerceAtLeast(24)
+        val sizePx = (32f * resources.displayMetrics.density).roundToInt().coerceAtLeast(32)
         val halfPx = sizePx / 2f
         val (x, y) = currentCursorPosition()
 
@@ -251,12 +252,17 @@ class LinkFlowAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             this.x = (x - halfPx).roundToInt()
             this.y = (y - halfPx).roundToInt()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         val added = runCatching {
