@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import type { SeamlessCursorSide, SeamlessCursorTriggerMode } from '../electron/protocol';
 import type { LinkFlowStateSnapshot, ScrcpyStatus } from '../electron/types';
 
 interface PhoneMirrorPanelProps {
@@ -184,10 +185,26 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const statusPillText = cursor.active
     ? 'Xperia 操作中（反対端または Esc で復帰）'
     : cursor.standby
-      ? `シームレスカーソル待機中（PC ${sideLabel}で自動移動）`
+      ? cursor.triggerMode === 'hotkey_only'
+        ? `待機中（ホットキーのみ設定のため画面端無効・${cursor.hotkey}）`
+        : cursor.triggerMode === 'edge_dwell'
+          ? `待機中（PC ${sideLabel} 400ms 滞在で自動移動）`
+          : `待機中（PC ${sideLabel}を越えると自動移動）`
       : scrcpyStatus.running
         ? 'scrcpy 画面ミラー中'
         : '待機停止中';
+
+  const handleUpdateCursorSetting = async (partial: {
+    seamlessCursorTriggerMode?: SeamlessCursorTriggerMode;
+    seamlessCursorSide?: SeamlessCursorSide;
+  }) => {
+    try {
+      await window.linkflow.updateSettings(partial);
+      showToast('シームレスカーソル設定を反映しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -287,11 +304,53 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
             lineHeight: 1.6
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>シームレスカーソルの使い方（左 Alt 不要）</div>
+          <div
+            className="row"
+            style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 8 }}
+          >
+            <div style={{ fontWeight: 600 }}>シームレスカーソルの動作設定・使い方</div>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <select
+                className="select"
+                style={{ width: 220 }}
+                value={state.settings.seamlessCursorTriggerMode}
+                onChange={(e) =>
+                  void handleUpdateCursorSetting({
+                    seamlessCursorTriggerMode: e.target.value as SeamlessCursorTriggerMode
+                  })
+                }
+              >
+                <option value="edge_instant">画面端を越えたら即移動（推奨）</option>
+                <option value="edge_dwell">画面端で 400ms 滞在して移動</option>
+                <option value="hotkey_only">ホットキーのみ（画面端無効）</option>
+              </select>
+              <select
+                className="select"
+                style={{ width: 100 }}
+                value={state.settings.seamlessCursorSide}
+                onChange={(e) =>
+                  void handleUpdateCursorSetting({
+                    seamlessCursorSide: e.target.value === 'left' ? 'left' : 'right'
+                  })
+                }
+              >
+                <option value="right">右端</option>
+                <option value="left">左端</option>
+              </select>
+            </div>
+          </div>
           <div className="muted">
-            待機中に PC マウスを画面の <strong>{sideLabel}</strong> へそのまま動かすと Xperia 上へカーソルが移り、クリック・右クリック（戻る）・スクロール・文字入力ができます。
-            Xperia の <strong>{returnEdgeLabel}</strong> へ戻すか、<strong>Esc</strong>（または <strong>{cursor.hotkey}</strong>）を押すと PC の同じ高さへ復帰します。
-            （ファイルをドラッグ中のエッジドロップとは自動で干渉しないようになっています）
+            {cursor.triggerMode === 'hotkey_only' ? (
+              <>
+                現在は <strong>「ホットキーのみ（{cursor.hotkey}）」</strong> のため、画面端へ動かしても移動しません。端で自動移動するには上の選択を「画面端を越えたら即移動」にしてください。
+              </>
+            ) : (
+              <>
+                待機中に PC マウスを画面の <strong>{sideLabel}</strong> へそのまま動かすと Xperia 上へカーソルが移り、クリック・右クリック（戻る）・スクロール・文字入力ができます。
+                Xperia の <strong>{returnEdgeLabel}</strong> へ戻すか、<strong>Esc</strong>（または <strong>{cursor.hotkey}</strong>）を押すと PC の同じ高さへ復帰します。
+                （ファイルをドラッグ中のエッジドロップとは自動で干渉しないようになっています）
+              </>
+            )}
           </div>
         </div>
 
