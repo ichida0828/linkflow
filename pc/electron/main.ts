@@ -32,21 +32,18 @@ import {
   encodePairingUri,
   isValidCameraScanMode,
   isValidHttpUrl,
-  isValidPhoneControl,
   PC_SERVER_PORT,
   PROTOCOL_VERSION,
   sanitizeFileName,
   type CameraScanMode,
   type FindPhoneAction,
   type PairingQrPayload,
-  type PhoneControlCommand,
   type PhotoItem,
-  type ScreenQuality,
-  type SeamlessCursorEventCommand,
   type TransferKind,
   type TransportType
 } from './protocol';
 import { PcScreenStreamer } from './pcScreenStreamer';
+import { LruCache, mapWithConcurrency } from './photoThumbCache';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
 import { resolveSeamlessHotkeyAction, SeamlessUhidCursorService } from './seamlessCursor';
@@ -116,10 +113,17 @@ function notifySimple(title: string, body: string): void {
   }
 }
 
+/** サムネイル取得の同時接続数 */
+const PHOTO_THUMB_CONCURRENCY = 4;
+/** サムネイル data URL キャッシュの最大件数 */
+const PHOTO_THUMB_CACHE_MAX = 200;
+
 class LinkFlowAppController {
   private mainWindow: BrowserWindow | null = null;
   private tray: Tray | null = null;
-  private isQuitting = false;
+  private broadcastStateScheduled = false;
+  /** 写真サムネイルの data URL キャッシュ（キー: 写真 id:size） */
+  private readonly thumbCache = new LruCache<string>(PHOTO_THUMB_CACHE_MAX);
 
   private security!: SecurityManager;
   private transfer!: TransferManager;
@@ -281,7 +285,9 @@ class LinkFlowAppController {
         onStatusChanged: () => {
           this.broadcastState();
         }
-      }
+      },
+      // スマホと WS 接続中はノック間隔を 60 秒に延ばす
+      { isWsConnected: () => this.wsConnected }
     );
 
     this.server = new LinkFlowServer({
@@ -352,6 +358,8 @@ class LinkFlowAppController {
             active: false
           };
           this.broadcastState();
+          // 切断後の復旧を早めるため、即ノックして間隔を 15 秒に戻す
+          this.discovery.kick();
         },
         onWsHello: (msg) => {
           this.wsConnected = true;
@@ -414,16 +422,12 @@ class LinkFlowAppController {
             reason: msg.reason
           };
           this.broadcastState();
-        },
-        onPhoneScreenFrame: (frame) => {
-          this.lastSeenAt = Date.now();
-          this.broadcastPhoneScreenFrame(frame);
         }
       }
     });
 
     await this.server.start();
-    void this.remoteControl.warmup().catch(() => undefined);
+    // remoteControl.warmup() は onWsConnected でスマホ接続時に初めて起動する
     await this.discovery.start(this.server.listeningPort);
     this.clipboardSync.start();
     this.phoneClipboardWatcher.start();
@@ -456,7 +460,6 @@ class LinkFlowAppController {
   }
 
   shutdown(): void {
-    this.isQuitting = true;
     globalShortcut.unregisterAll();
     this.seamlessCursor?.destroy();
     this.clipboardSync?.stop();
@@ -602,13 +605,24 @@ class LinkFlowAppController {
     return res.ok;
   }
 
+  /**
+   * 状態スナップショットの配信を予約する。
+   * 同一ティック内の連続呼び出しは 1 回の送信にまとめる。
+   */
   private broadcastState(): void {
-    const snapshot = this.getSnapshot();
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
+    if (this.broadcastStateScheduled) return;
+    this.broadcastStateScheduled = true;
+    setImmediate(() => {
+      this.broadcastStateScheduled = false;
+      const wins = BrowserWindow.getAllWindows().filter(
+        (win) => !win.isDestroyed() && !win.webContents.isDestroyed()
+      );
+      if (wins.length === 0) return;
+      const snapshot = this.getSnapshot();
+      for (const win of wins) {
         win.webContents.send('linkflow:state-updated', snapshot);
       }
-    }
+    });
   }
 
   private broadcastPhotoAdded(item: PhotoItem): void {
@@ -617,60 +631,6 @@ class LinkFlowAppController {
         win.webContents.send('linkflow:photo-added', item);
       }
     }
-  }
-
-  private broadcastPhoneScreenFrame(frame: {
-    width: number;
-    height: number;
-    jpegBuffer: Buffer;
-  }): void {
-    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
-    this.mainWindow.webContents.send('linkflow:phone-screen-frame', {
-      width: frame.width,
-      height: frame.height,
-      data: frame.jpegBuffer
-    });
-  }
-
-  private async performPhoneScreenControl(
-    action: 'start' | 'stop',
-    quality: ScreenQuality = 'normal'
-  ): Promise<{ active: boolean }> {
-    if (this.server.hasActiveWsClient && this.server.sendWsPhoneScreenControl(action, quality)) {
-      if (action === 'stop') {
-        this.phoneScreenState = { ...this.phoneScreenState, active: false };
-        this.broadcastState();
-      }
-      return { active: action === 'start' };
-    }
-
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
-    if (!paired || !this.client || !targetHost) {
-      throw new Error('Android 端末に接続できていません');
-    }
-    const res = await this.client.controlPhoneScreen(targetHost, paired.androidPort, action, quality);
-    this.phoneScreenState = { ...this.phoneScreenState, active: res.active };
-    this.broadcastState();
-    return { active: res.active };
-  }
-
-  private async performSendPhoneControl(command: PhoneControlCommand): Promise<boolean> {
-    if (!isValidPhoneControl(command)) {
-      throw new Error('スマホ操作コマンドの形式が不正です');
-    }
-
-    if (this.server.hasActiveWsClient && this.server.sendWsPhoneControl(command)) {
-      return true;
-    }
-
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
-    if (!paired || !this.client || !targetHost) {
-      throw new Error('Android 端末に接続できていません');
-    }
-    const res = await this.client.sendPhoneControlInput(targetHost, paired.androidPort, command);
-    return res.ok;
   }
 
   private pushHistory(record: TransferRecord): void {
@@ -823,11 +783,6 @@ class LinkFlowAppController {
       await this.startSeamlessStandby();
     }
     this.seamlessCursor.enterNow();
-    return this.getSnapshot().seamlessCursor;
-  }
-
-  private async performExitSeamlessCursor(): Promise<SeamlessCursorStatus> {
-    this.seamlessCursor.exitToPc('manual');
     return this.getSnapshot().seamlessCursor;
   }
 
@@ -1200,6 +1155,7 @@ class LinkFlowAppController {
     ipcMain.handle('linkflow:unpair-device', async () => {
       await this.seamlessCursor.stopStandby('unpaired');
       this.security.clearPairedDevice();
+      this.thumbCache.clear();
       this.client = null;
       this.wsConnected = false;
       this.transport = null;
@@ -1297,21 +1253,33 @@ class LinkFlowAppController {
       }
 
       const recent = await this.client.fetchRecentPhotos(targetHost, paired.androidPort, limit);
+      const prevMetered = this.isMetered;
       this.isMetered = recent.isMetered;
 
-      const items: PhotoTrayItem[] = await Promise.all(
-        recent.items.map(async (item) => {
+      // 取得済みはキャッシュから返し、未取得分だけ最大 4 並列で取りに行く
+      const items: PhotoTrayItem[] = await mapWithConcurrency(
+        recent.items,
+        PHOTO_THUMB_CONCURRENCY,
+        async (item) => {
+          // MediaStore の _ID は端末内で安定。編集で内容が変わった場合に備えサイズも鍵に含める
+          const cacheKey = `${item.id}:${item.size}`;
+          const cached = this.thumbCache.get(cacheKey);
+          if (cached) return { ...item, thumbDataUrl: cached };
           try {
             const thumb = await this.client!.fetchPhotoThumb(targetHost, paired.androidPort, item.id);
             const thumbDataUrl = `data:${thumb.contentType};base64,${thumb.buffer.toString('base64')}`;
+            this.thumbCache.set(cacheKey, thumbDataUrl);
             return { ...item, thumbDataUrl };
           } catch {
             return { ...item };
           }
-        })
+        }
       );
 
-      this.broadcastState();
+      // 状態に載る isMetered が変わったときだけ配信する
+      if (prevMetered !== this.isMetered) {
+        this.broadcastState();
+      }
       return {
         isMetered: recent.isMetered,
         items
@@ -1409,19 +1377,6 @@ class LinkFlowAppController {
 
     ipcMain.handle('linkflow:toggle-privacy-mode', () => this.performTogglePrivacyMode());
 
-    ipcMain.handle(
-      'linkflow:start-phone-screen-mirror',
-      (_event, quality: ScreenQuality = 'normal') => this.performPhoneScreenControl('start', quality)
-    );
-
-    ipcMain.handle('linkflow:stop-phone-screen-mirror', () =>
-      this.performPhoneScreenControl('stop', 'normal')
-    );
-
-    ipcMain.handle('linkflow:send-phone-control', (_event, command: PhoneControlCommand) =>
-      this.performSendPhoneControl(command)
-    );
-
     ipcMain.handle('linkflow:launch-scrcpy', async () => {
       await this.seamlessCursor.stopStandby('mirror_launched');
       const settings = this.security.getSettings();
@@ -1487,15 +1442,6 @@ class LinkFlowAppController {
       this.performToggleSeamlessCursor()
     );
 
-    ipcMain.handle('linkflow:exit-seamless-cursor', () => this.performExitSeamlessCursor());
-
-    ipcMain.on(
-      'linkflow:seamless-cursor-event',
-      (_event, _command: SeamlessCursorEventCommand) => {
-        // 旧 WS シームレスカーソル経路は廃止済み（UHID + Win32 フックで直接送信）
-      }
-    );
-
     ipcMain.handle('linkflow:request-camera-scan', (_event, mode: CameraScanMode) =>
       this.performRequestCameraScan(mode)
     );
@@ -1545,10 +1491,10 @@ class LinkFlowAppController {
       void win.loadFile(this.distHtmlPath);
     }
 
-    win.on('close', (e) => {
-      if (!this.isQuitting) {
-        e.preventDefault();
-        win.hide();
+    // 閉じたらウィンドウを破棄してメモリを解放する（再表示時は showMainWindow が作り直す）
+    win.on('closed', () => {
+      if (this.mainWindow === win) {
+        this.mainWindow = null;
       }
     });
 
