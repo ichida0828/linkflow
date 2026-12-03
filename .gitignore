@@ -28,3 +28,6 @@ certs/
 # OS
 .DS_Store
 Thumbs.db
+
+# Claude Code ローカルファイル
+.claude/
