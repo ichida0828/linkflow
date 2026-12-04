@@ -153,4 +153,25 @@ class AuthStoreTest {
         authStore.clearPairing()
         assertTrue(authStore.onboardingShown)
     }
+
+    @Test
+    fun relayUrl_保存済みの旧既定URLは新しい既定に置き換わる() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("test_auth_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putString("relay_url", "https://linkflow-relay.linkflow-ichida.workers.dev").commit()
+        assertEquals("https://linkflow-relay.linkflow.workers.dev", authStore.relayUrl)
+        // 置き換えた値が保存し直されている
+        assertEquals(AuthStore.DEFAULT_RELAY_URL, prefs.getString("relay_url", null))
+    }
+
+    @Test
+    fun relayUrl_旧既定URLを設定しても新しい既定で保存される() {
+        authStore.relayUrl = "https://linkflow-relay.linkflow-ichida.workers.dev/"
+        assertEquals(AuthStore.DEFAULT_RELAY_URL, authStore.relayUrl)
+    }
+
+    @Test
+    fun relayUrl_自前のURLはそのまま残る() {
+        authStore.relayUrl = "https://relay.example.com"
+        assertEquals("https://relay.example.com", authStore.relayUrl)
+    }
 }
