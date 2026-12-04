@@ -105,3 +105,9 @@ $env:JAVA_HOME = "$env:USERPROFILE\.jdks\jbr-21.0.11"
 2. Android 側に APK をインストールして起動し、必要な権限を許可した上で、QR コードをスキャン（またはコードを貼り付け）します。
 3. ペアリング後は、**同一 Wi-Fi（mDNS） → スマホテザリング（自動検出） → アプリ内蔵 E2E クラウド自動中継** の優先順で自動接続されます。
 4. 外出先（スマホ 5G ＋ 別 Wi-Fi 等）用の中継 URL（`https://linkflow-relay.linkflow.workers.dev`）は初期設定済みのため、導入時の手入力なしでそのまま外出先接続できます（自前サーバーへ変更したい場合や完全にローカル専用にしたい場合は PC 版 **設定 →「接続と診断」**／Android 版 **「設定 → PC との接続」** から調整できます）。つながらない場合は PC 側 **設定 →「接続と診断」** の「接続診断を実行」で確認できます。
+
+## ライセンス
+
+[MIT License](LICENSE) で公開しています。
+
+PC 版のスマホ操作・画面ミラー機能が使う [scrcpy](https://github.com/Genymobile/scrcpy)（scrcpy-server）は Apache License 2.0 で、このリポジトリには含めていません。scrcpy-server を同梱して配布する場合は、そのライセンス文も一緒に付けてください。

@@ -2,6 +2,7 @@
   "name": "linkflow-relay",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "LinkFlow フェーズ1 軽量 WebSocket 中継サーバー (Cloudflare Workers + Durable Objects)",
   "scripts": {
