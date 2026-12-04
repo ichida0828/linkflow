@@ -37,8 +37,8 @@ android {
         applicationId = "app.linkflow.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 101
+        versionName = "1.0.1"
         // 画面は日本語のみなので、不要な他言語リソースを省く
         resourceConfigurations += listOf("ja", "en")
     }
