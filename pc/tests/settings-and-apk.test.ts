@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseAdbDevicesOutput, sendApk } from '../electron/apkInstaller';
 import type { AndroidHttpsClient } from '../electron/client';
-import { SecurityManager } from '../electron/security';
+import { DEFAULT_RELAY_URL, SecurityManager } from '../electron/security';
 
 describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト', () => {
   const tempDirs: string[] = [];
@@ -36,7 +36,7 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(defaults.openAtLogin).toBe(true);
     expect(defaults.adbSilentInstall).toBe(false);
     expect(defaults.relayEnabled).toBe(true);
-    expect(defaults.relayUrl).toBe('');
+    expect(defaults.relayUrl).toBe(DEFAULT_RELAY_URL);
     expect(defaults.clipboardSyncEnabled).toBe(true);
     expect(defaults.notificationMirrorEnabled).toBe(true);
     expect(defaults.privacyMode).toBe(false);
@@ -126,7 +126,7 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     const legacySettings = legacyManager.getSettings();
     expect(legacySettings.openAtLogin).toBe(false);
     expect(legacySettings.relayEnabled).toBe(true);
-    expect(legacySettings.relayUrl).toBe('');
+    expect(legacySettings.relayUrl).toBe(DEFAULT_RELAY_URL);
     expect((legacySettings as unknown as Record<string, unknown>).manualTailscaleIp).toBeUndefined();
     const legacyPaired = legacyManager.getPairedDevice();
     expect(legacyPaired?.deviceId).toBe('old-1');

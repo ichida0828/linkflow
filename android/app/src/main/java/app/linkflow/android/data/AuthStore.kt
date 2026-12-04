@@ -67,6 +67,7 @@ class AuthStore(private val prefs: SharedPreferences) {
 
         const val FILTER_MODE_ALL = "all"
         const val FILTER_MODE_ALLOWLIST = "allowlist"
+        const val DEFAULT_RELAY_URL = "https://linkflow-relay.linkflow-ichida.workers.dev"
     }
 
     @Synchronized
@@ -111,7 +112,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         set(value) = prefs.edit().putBoolean(KEY_RELAY_ENABLED, value).apply()
 
     var relayUrl: String
-        get() = prefs.getString(KEY_RELAY_URL, "").orEmpty().trim()
+        get() = prefs.getString(KEY_RELAY_URL, null)?.trim() ?: DEFAULT_RELAY_URL
         set(value) {
             val normalized = Protocol.normalizeHttpUrl(value)?.trimEnd('/').orEmpty()
             prefs.edit().putString(KEY_RELAY_URL, normalized).apply()

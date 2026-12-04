@@ -331,9 +331,9 @@ fun SettingsScreen(
                                 },
                             )
                             LabeledField(
-                                label = "中継サーバー URL（任意）",
+                                label = "中継サーバー URL（既定設定済み・自前サーバー可）",
                                 value = relayUrl,
-                                placeholder = "https://linkflow-relay.example.workers.dev",
+                                placeholder = AuthStore.DEFAULT_RELAY_URL,
                                 onValueChange = {
                                     relayUrl = it
                                     savedMessage = null

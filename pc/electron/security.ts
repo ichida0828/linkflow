@@ -16,6 +16,7 @@ import type {
 } from './types';
 
 export const DEFAULT_SEAMLESS_CURSOR_HOTKEY = 'CommandOrControl+Alt+Right';
+export const DEFAULT_RELAY_URL = 'https://linkflow-relay.linkflow-ichida.workers.dev';
 
 export function createDefaultAppSettings(): AppSettings {
   const homeDir = os.homedir();
@@ -29,7 +30,7 @@ export function createDefaultAppSettings(): AppSettings {
     edgeDropVerticalPos: 50,
     edgeDropHeight: 180,
     relayEnabled: true,
-    relayUrl: '',
+    relayUrl: DEFAULT_RELAY_URL,
     adbSilentInstall: false,
     hotkeyEnabled: true,
     hotkey: 'CommandOrControl+Shift+S',
@@ -77,7 +78,8 @@ function normalizeAppSettings(candidate: AppSettings): AppSettings {
   normalized.edgeDropHeight = clampNumber(normalized.edgeDropHeight, 80, 400, 180);
   normalized.relayEnabled =
     typeof normalized.relayEnabled === 'boolean' ? normalized.relayEnabled : true;
-  normalized.relayUrl = typeof normalized.relayUrl === 'string' ? normalized.relayUrl.trim() : '';
+  normalized.relayUrl =
+    typeof normalized.relayUrl === 'string' ? normalized.relayUrl.trim() : DEFAULT_RELAY_URL;
   normalized.seamlessCursorEnabled =
     typeof normalized.seamlessCursorEnabled === 'boolean' ? normalized.seamlessCursorEnabled : true;
   normalized.seamlessCursorTriggerMode = normalizeSeamlessCursorTriggerMode(
