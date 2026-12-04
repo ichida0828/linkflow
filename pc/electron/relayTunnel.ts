@@ -355,8 +355,10 @@ export class RelayTunnelClient {
     this.ws = null;
     if (currentWs) {
       currentWs.removeAllListeners();
+      // ws は CONNECTING 中に terminate/close すると非同期で error イベントを emit するため受け皿を残す
+      currentWs.on('error', () => {});
       try {
-        if (currentWs.readyState === WebSocket.OPEN || currentWs.readyState === WebSocket.CONNECTING) {
+        if (currentWs.readyState === WebSocket.OPEN) {
           currentWs.close(1000, 'client_stop');
         } else {
           currentWs.terminate();

@@ -795,4 +795,32 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     expect(err.id).toBe('pin-check-1');
     expect(err.message).toContain('フィンガープリント');
   });
+
+  it('CONNECTING 状態の途中で stop() を呼んでも uncaughtException を起こさず停止できる', async () => {
+    const relayServer = await startMockRelayServer();
+    cleanups.push(() => relayServer.close());
+
+    const tunnel = new RelayTunnelClient({
+      relayUrl: relayServer.baseUrl,
+      authToken: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      localPcPort: 51820,
+      pcCertFingerprint: 'a'.repeat(64)
+    });
+
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error) => {
+      uncaught.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+    try {
+      // start() 直後（CONNECTING 中）に即 stop() を呼ぶ
+      tunnel.start();
+      tunnel.stop('idle');
+      await new Promise((r) => setTimeout(r, 150));
+      expect(uncaught).toEqual([]);
+      expect(tunnel.getState()).toBe('idle');
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
 });
