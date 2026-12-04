@@ -71,8 +71,12 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
             <span>
               {paired.lastLanIp ?? '未検出'}:{paired.androidPort}
             </span>
-            <span>Tailscale</span>
-            <span>{paired.tailscaleIp ?? '未設定'}</span>
+            <span>クラウド中継</span>
+            <span>
+              {state.settings.relayEnabled
+                ? state.settings.relayUrl.trim() || 'URL 未設定'
+                : '無効'}
+            </span>
             <span>証明書</span>
             <span className="mono" title={paired.androidCertFingerprint}>
               SHA-256 {paired.androidCertFingerprint}

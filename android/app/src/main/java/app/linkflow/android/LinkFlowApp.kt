@@ -45,6 +45,9 @@ class LinkFlowApp : Application() {
     lateinit var pcScreenViewerClient: PcScreenViewerClient
         private set
 
+    @Volatile
+    var localHttpPort: Int = 0
+
     val tlsIdentity: TlsHelper.DeviceTlsIdentity by lazy {
         TlsHelper.loadOrCreateIdentity(this)
     }
@@ -89,6 +92,7 @@ class LinkFlowApp : Application() {
                 handleCameraScanRequest(request)
             },
             batteryStatusProvider = { batteryMonitor.status.value },
+            localServerPortProvider = { localHttpPort },
         )
         pcScreenViewerClient = PcScreenViewerClient(
             authStore = authStore,

@@ -43,14 +43,23 @@ export const METERED_LABELS: Record<MeteredSyncMode, string> = {
 /* ---------- 接続と診断 ---------- */
 export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
   const settings = state.settings;
-  const [tailscaleInput, setTailscaleInput] = useState(settings.manualTailscaleIp);
+  const [relayUrlInput, setRelayUrlInput] = useState(settings.relayUrl);
   const [diagRunning, setDiagRunning] = useState(false);
   const [diagResult, setDiagResult] = useState<ConnectionDiagnosticsResult | null>(null);
   const { say } = useToast();
 
   useEffect(() => {
-    setTailscaleInput(settings.manualTailscaleIp);
-  }, [settings.manualTailscaleIp]);
+    setRelayUrlInput(settings.relayUrl);
+  }, [settings.relayUrl]);
+
+  const handleSaveRelayUrl = () => {
+    const trimmed = relayUrlInput.trim();
+    if (trimmed && !/^https?:\/\/\S+$/i.test(trimmed)) {
+      say('中継サーバー URL は http:// または https:// から始まる形式で入力してください');
+      return;
+    }
+    void patch({ relayUrl: trimmed });
+  };
 
   const handleRunDiagnostics = async () => {
     setDiagRunning(true);
@@ -66,18 +75,25 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
   return (
     <div className="stack-14">
       <SetCard>
+        <ToggleItem
+          label="外出先の自動接続（クラウド中継）"
+          desc="同じ Wi-Fi にいないときも、E2E 暗号化したクラウド中継で自動的にスマートフォンとつなぎます。"
+          checked={settings.relayEnabled}
+          onChange={(v) => void patch({ relayEnabled: v })}
+        />
         <FieldItem
-          label="Tailscale IP（自動で見つからないとき）"
-          desc="自動検出（100.64.0.0/10）に加えて、スマホまたは PC の Tailscale IP を手動で補います。"
-          value={tailscaleInput}
-          onChange={setTailscaleInput}
-          placeholder="100.x.x.x"
+          label="中継サーバー URL（任意・自前サーバー可）"
+          desc="Cloudflare Workers 等にデプロイした中継サーバーの URL を入力します（例: https://linkflow-relay.example.workers.dev）。"
+          value={relayUrlInput}
+          onChange={setRelayUrlInput}
+          placeholder="https://linkflow-relay.example.workers.dev"
+          disabled={!settings.relayEnabled}
           buttonLabel="保存"
-          onSubmit={() => void patch({ manualTailscaleIp: tailscaleInput.trim() })}
+          onSubmit={handleSaveRelayUrl}
         />
         <ActionItem
           label="接続診断"
-          desc="LAN・テザリング・Tailscale・PC の待ち受け・スマホへの到達性を、まとめて調べます。"
+          desc="LAN・テザリング・クラウド中継・PC の待ち受け・スマートフォンへの到達性を、まとめて調べます。"
           buttonLabel={diagRunning ? '診断中...' : diagResult ? 'もう一度実行' : '接続診断を実行'}
           primary
           disabled={diagRunning}
@@ -346,7 +362,10 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
     }
   }, [state.settings.wirelessAdbAddress]);
 
-  const hintIp = state.connection.activeHost ?? state.pairedDevice?.lastLanIp ?? null;
+  const hintIp =
+    state.connection.activeHost && state.connection.activeHost !== '__relay__'
+      ? state.connection.activeHost
+      : state.pairedDevice?.lastLanIp ?? null;
 
   const run = async (task: () => Promise<void>) => {
     setBusy(true);

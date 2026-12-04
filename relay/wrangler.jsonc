@@ -1,0 +1,22 @@
+{
+  // LinkFlow 中継サーバー Cloudflare Workers 設定（無料枠対応）
+  "name": "linkflow-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-02-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RELAY_ROOM",
+        "class_name": "RelayRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      // Workers 無料枠で Durable Objects を利用するため SQLite ストレージを指定
+      "new_sqlite_classes": ["RelayRoom"]
+    }
+  ]
+}

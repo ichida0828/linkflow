@@ -63,6 +63,9 @@ class PcScreenViewerClient(
 
     private var connectJob: Job? = null
     private var activeWebSocket: WebSocket? = null
+
+    @Volatile
+    private var isUsingRelay: Boolean = false
     private var cachedFingerprint: String? = null
     private var cachedClient: OkHttpClient? = null
 
@@ -81,13 +84,50 @@ class PcScreenViewerClient(
 
         val currentState = _status.value.state
         if ((currentState == ConnectionState.CONNECTING || currentState == ConnectionState.CONNECTED) &&
-            connectJob?.isActive == true
+            (connectJob?.isActive == true || isUsingRelay)
         ) {
             setQuality(normalizedQuality)
             return
         }
 
         disconnect(clearFrame = false)
+
+        if (pcClient.isRelayConnected()) {
+            val relayQuality = Protocol.SCREEN_QUALITY_LOW
+            isUsingRelay = true
+            pcClient.setRelayScreenListeners(
+                onFrame = { bytes -> decodeAndEmitFrame(bytes) },
+                onDisconnected = {
+                    if (isUsingRelay) {
+                        isUsingRelay = false
+                        pcClient.setRelayScreenListeners(null, null)
+                        if (_status.value.state == ConnectionState.CONNECTED) {
+                            _status.value = _status.value.copy(
+                                state = ConnectionState.DISCONNECTED,
+                                connectedHost = null,
+                            )
+                        }
+                    }
+                },
+            )
+            val sent = pcClient.sendRelayScreenControl("start", relayQuality)
+            if (sent) {
+                _status.value = ViewerStatus(
+                    state = ConnectionState.CONNECTED,
+                    quality = relayQuality,
+                    connectedHost = "クラウド中継",
+                )
+            } else {
+                isUsingRelay = false
+                pcClient.setRelayScreenListeners(null, null)
+                _status.value = ViewerStatus(
+                    state = ConnectionState.ERROR,
+                    quality = relayQuality,
+                    errorMessage = "クラウド中継での PC 画面開始に失敗しました",
+                )
+            }
+            return
+        }
 
         val hosts = pcClient.getCandidateHosts()
         if (hosts.isEmpty()) {
@@ -128,6 +168,11 @@ class PcScreenViewerClient(
     fun disconnect(clearFrame: Boolean = true) {
         connectJob?.cancel()
         connectJob = null
+        if (isUsingRelay) {
+            isUsingRelay = false
+            pcClient.setRelayScreenListeners(null, null)
+            pcClient.sendRelayScreenControl("stop", _status.value.quality)
+        }
         activeWebSocket?.close(1000, "viewer_closed")
         activeWebSocket = null
         if (clearFrame) {
@@ -143,7 +188,11 @@ class PcScreenViewerClient(
     fun setQuality(quality: String) {
         val normalized = Protocol.normalizeScreenQuality(quality)
         _status.value = _status.value.copy(quality = normalized)
-        activeWebSocket?.send(Protocol.buildPcScreenQualityJson(normalized))
+        if (isUsingRelay) {
+            pcClient.sendRelayScreenControl("quality", normalized)
+        } else {
+            activeWebSocket?.send(Protocol.buildPcScreenQualityJson(normalized))
+        }
     }
 
     private suspend fun connectToHost(
@@ -176,15 +225,7 @@ class PcScreenViewerClient(
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    val frame = Protocol.unpackScreenFrame(bytes.toByteArray()) ?: return
-                    val bitmap = runCatching {
-                        BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size)
-                    }.getOrNull() ?: return
-                    _currentFrame.value = PcScreenFrame(
-                        width = frame.width,
-                        height = frame.height,
-                        bitmap = bitmap,
-                    )
+                    decodeAndEmitFrame(bytes.toByteArray())
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -227,6 +268,18 @@ class PcScreenViewerClient(
         }
         closedDeferred.await()
         return true
+    }
+
+    private fun decodeAndEmitFrame(rawBytes: ByteArray) {
+        val frame = Protocol.unpackScreenFrame(rawBytes) ?: return
+        val bitmap = runCatching {
+            BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size)
+        }.getOrNull() ?: return
+        _currentFrame.value = PcScreenFrame(
+            width = frame.width,
+            height = frame.height,
+            bitmap = bitmap,
+        )
     }
 
     @Synchronized

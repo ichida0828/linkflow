@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * LinkFlow のバックグラウンド常駐 Foreground Service（connectedDevice）。
  * - HTTPS サーバー（:51821）の維持
  * - mDNS (_linkflow._tcp) による PC 発見
- * - WebSocket 接続維持（LAN / テザリング / Tailscale）
+ * - WebSocket 接続維持（LAN / テザリング / クラウド中継）
  * - MediaStore の新規撮影・スクショ検知
  */
 class LinkFlowService : Service() {
@@ -126,10 +126,7 @@ class LinkFlowService : Service() {
         serviceScope.launch { startLocalHttpServer() }
 
         app.networkMonitor.start {
-            app.pcClient.notifyNetworkStatus()
-            if (app.pcClient.connectionState.value.status != PcClient.ConnectionStatus.CONNECTED) {
-                app.pcClient.reconnectNow()
-            }
+            app.pcClient.onNetworkChanged()
         }
 
         app.mediaRepository.startObservingNewPhotos(serviceScope) { photo ->
@@ -156,13 +153,16 @@ class LinkFlowService : Service() {
                 }
         }
 
-        // 接続中は mDNS 探索と MulticastLock が不要なので止め、切れたら再開する
+        // 直結中は mDNS 探索と MulticastLock が不要なので止め、未接続・クラウド中継中は再開する
         serviceScope.launch {
             app.pcClient.connectionState
-                .map { it.status == PcClient.ConnectionStatus.CONNECTED }
+                .map {
+                    it.status == PcClient.ConnectionStatus.CONNECTED &&
+                        it.transport != Protocol.TransportType.RELAY
+                }
                 .distinctUntilChanged()
-                .collect { connected ->
-                    if (connected) stopNsdDiscovery() else startNsdDiscovery()
+                .collect { directConnected ->
+                    if (directConnected) stopNsdDiscovery() else startNsdDiscovery()
                 }
         }
     }
@@ -183,6 +183,7 @@ class LinkFlowService : Service() {
 
     override fun onDestroy() {
         stopNsdDiscovery()
+        app.localHttpPort = 0
         synchronized(serverLock) {
             serverStopped = true
             runCatching { localServer?.stop() }
@@ -205,7 +206,6 @@ class LinkFlowService : Service() {
             authTokenProvider = { app.authStore.authToken },
             deviceIdProvider = { app.authStore.getOrCreateDeviceId() },
             deviceNameProvider = { app.authStore.getDeviceName() },
-            tailscaleIpProvider = { app.networkMonitor.refresh().tailscaleIp },
             isMeteredProvider = {
                 app.authStore.effectiveMeteredForPc(app.networkMonitor.refresh().isMetered)
             },
@@ -273,6 +273,7 @@ class LinkFlowService : Service() {
             runCatching {
                 server.startServer()
                 localServer = server
+                app.localHttpPort = server.listeningPort
             }
         }
     }
@@ -410,13 +411,26 @@ class LinkFlowService : Service() {
                 val target = state.pcName ?: "PC"
                 "接続中: ${state.transport.displayLabel}（$target）"
             }
-            PcClient.ConnectionStatus.CONNECTING -> "PC へ接続中..."
+            PcClient.ConnectionStatus.CONNECTING -> {
+                if (state.transport == Protocol.TransportType.RELAY) {
+                    "クラウド中継で接続待機中..."
+                } else {
+                    "PC へ接続中..."
+                }
+            }
             PcClient.ConnectionStatus.DISCONNECTED -> {
                 if (app.authStore.isPaired()) "未接続・PC を探索中" else "未ペアリング（待機中）"
             }
         }
-        val detail = state.connectedHost?.let { "接続先: $it / HTTPS :${Protocol.ANDROID_PORT}" }
-            ?: "HTTPS :${Protocol.ANDROID_PORT} で待機中"
+        val detail = when {
+            state.status == PcClient.ConnectionStatus.CONNECTED &&
+                state.transport == Protocol.TransportType.RELAY ->
+                "クラウド中継（E2E暗号化）で接続中"
+            state.connectedHost != null && state.connectedHost != Protocol.RELAY_VIRTUAL_HOST ->
+                "接続先: ${state.connectedHost} / HTTPS :${Protocol.ANDROID_PORT}"
+            else ->
+                "HTTPS :${Protocol.ANDROID_PORT} で待機中"
+        }
         return NotificationContent(statusTitle, detail)
     }
 

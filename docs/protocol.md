@@ -12,7 +12,7 @@ PC（Windows / Electron）とスマホ（Android / Kotlin）間で厳密に一�
 ## 2. TLS・証明書ピンニング・認証
 
 - 双方とも初回起動時に自己署名 X.509 証明書（RSA-2048）を生成し、DER バイト列の SHA-256 を **コロンなし小文字64桁 hex** とした値を `certFingerprint` として保持する。
-- TLS 接続時はホスト名検証の代わりに **相手証明書の SHA-256 フィンガープリント完全一致（証明書ピンニング）** を行う（LAN IP / テザリング IP / Tailscale IP が変化しても安全に接続するため）。
+- TLS 接続時はホスト名検証の代わりに **相手証明書の SHA-256 フィンガープリント完全一致（証明書ピンニング）** を行う（LAN IP / テザリング IP が変化しても安全に接続するため）。
 - `/api/health` と `/api/pair` を除く全 HTTP エンドポイントおよび `/ws` 接続では `Authorization: Bearer <authToken>` ヘッダが必須。トークン不一致または欠落時は `401 Unauthorized`（JSON: `{"error":"unauthorized"}`）を返す。
 
 ## 3. QR ペアリング仕様
@@ -28,12 +28,14 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
   "v": 1,
   "pcId": "<uuid>",
   "pcName": "<hostname>",
-  "hosts": ["192.168.x.x", "100.x.y.z"],
+  "hosts": ["192.168.x.x"],
   "port": 51820,
   "pairToken": "<32byte hex, 5分有効・1回限り>",
-  "certFingerprint": "<64hex>"
+  "certFingerprint": "<64hex>",
+  "relayUrl": "https://linkflow-relay.example.workers.dev"
 }
 ```
+※ `relayUrl` は任意。PC 側に中継サーバー URL が設定されている場合に含まれ、Android は読み取り時に自動保存する。
 
 ### ペアリング実行手順
 1. Android は `hosts` の各候補に対し `POST https://<host>:51820/api/pair` を試行する（TLS は `certFingerprint` と完全一致検証）。
@@ -44,8 +46,7 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
      "deviceId": "<android-uuid>",
      "deviceName": "<例: Android Smartphone>",
      "androidPort": 51821,
-     "androidCertFingerprint": "<64hex>",
-     "tailscaleIp": "<100.x.y.z or null>"
+     "androidCertFingerprint": "<64hex>"
    }
    ```
 3. PC は `pairToken`（5分以内かつ未使用）を検証し、成功時に 256bit（64hex）の `authToken` を発行して双方が永続保存する。
@@ -54,10 +55,10 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
    {
      "authToken": "<64hex>",
      "pcId": "<uuid>",
-     "pcName": "<hostname>",
-     "pcTailscaleIp": "<100.x.y.z or null>"
+     "pcName": "<hostname>"
    }
    ```
+   ※ 旧バージョンとの後方互換のため、`tailscaleIp` / `pcTailscaleIp` フィールドが含まれていても双方は無視できる。
 5. `pairToken` 不正・期限切れ・使用済みの場合は `401 Unauthorized` を返す。
 
 ## 4. 3段階自動接続フロー（対称接続）
@@ -69,9 +70,9 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
    - PC が Wi-Fi インターフェースのデフォルトゲートウェイ IP（スマホ側ルーター IP）を自動検出する。
    - PC が `POST https://<gatewayIp>:51821/api/knock` へ自身の到達可能アドレスを通知。
    - Android は受信後即座に `wss://<pcIp>:51820/ws` へ接続する（PC からも `:51821` へ直接送信・写真取得が可能）。
-3. **Tailscale（別回線・公衆 Wi-Fi）**:
-   - 双方がローカルインターフェースから `100.64.0.0/10`（CGNAT 帯域: `100.64.0.0`〜`100.127.255.255`）の IP を自動検出し、ペアリング時および WebSocket `hello` / `network_status` で相互共有する。
-   - LAN / テザリング未接続時は保存済みの Tailscale IP へ `POST https://<tailscaleIp>:51821/api/knock` および `wss://<pcTailscaleIp>:51820/ws` で自動接続する。
+3. **クラウド自動中継（E2E 暗号化・別回線・公衆 Wi-Fi）**:
+   - LAN / テザリングで直接到達できない場合かつ双方で「外出先の自動接続（クラウド中継）」が ON ＆ `relayUrl` が設定されている場合のみ、Cloudflare Workers + Durable Objects 等の中継サーバーへ WebSocket 接続して通信を橋渡しする（第 10 節参照）。
+   - LAN / テザリングに直結できた場合（自宅 Wi-Fi 復帰・ノック・mDNS 発見＋`/api/health` 疎通確認）は **即座にクラウド中継を切断して直結へ昇格** し、中継サーバーの負荷と通信量をゼロにする。
 
 ## 5. REST エンドポイント一覧
 
@@ -95,12 +96,12 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
 - リクエストボディ:
   ```json
   {
-    "pcHosts": ["192.168.1.10", "100.64.0.5"],
+    "pcHosts": ["192.168.1.10"],
     "pcPort": 51820
   }
   ```
 - Android はリクエスト元のリモート IP も候補に加えて WebSocket 接続を試行する。
-- レスポンス `200 OK`: `{ "ok": true, "androidPort": 51821, "tailscaleIp": "<100.x.y.z or null>" }`
+- レスポンス `200 OK`: `{ "ok": true, "androidPort": 51821 }`
 
 ### `POST /api/upload`（PC・Android 双方 / `Bearer` 認証必須）
 - リクエストボディ: ファイルの生バイナリストリーム（`application/octet-stream` 等）
@@ -161,18 +162,16 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
     "deviceName": "<name>",
     "transport": "lan",
     "isMetered": false,
-    "androidPort": 51821,
-    "tailscaleIp": "100.64.0.2"
+    "androidPort": 51821
   }
   ```
-  ※ `transport` は `"lan"` | `"tethering"` | `"tailscale"`。
+  ※ `transport` は `"lan"` | `"tethering"` | `"relay"`。
 - **`network_status`（Android → PC ネットワーク変化時）**:
   ```json
   {
     "type": "network_status",
-    "transport": "tailscale",
-    "isMetered": true,
-    "tailscaleIp": "100.64.0.2"
+    "transport": "relay",
+    "isMetered": true
   }
   ```
 - **`photo_added`（Android → PC 新規撮影・スクショ検知時）**:
@@ -377,3 +376,39 @@ Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボ�
   ※ `mode` は `"photo"` | `"document_bw"` | `"document_pdf"`。REST 時は `type` 省略可、レスポンス `200 OK`: `{ "ok": true, "requestId": "<uuid>" }`。
 - **撮影後アップロード（Android → PC）**:
   - 既存の `POST /api/upload`（`kind=photo` または `kind=file`、`X-File-Name`, `X-Transfer-Kind` 等）を再利用し、任意ヘッダ `X-Scan-Request-Id: <requestId>` を付与して PC 側がスキャン要求の完了と紐付けられるようにする。
+
+---
+
+## 10. Tailscale なしモデル拡張仕様（E2E 暗号化クラウド自動中継・フェーズ 1）
+
+外部 VPN アプリ（Tailscale 等）をインストール・常駐させずに外出先接続を実現するための仕様。ペアリング時に共有した 256-bit `authToken`（64桁小文字 hex = 32 バイト）のみを信頼の起点とする。
+
+### 10.1 ゼロ知識鍵導出（`authToken` は中継へ一切送信しない）
+- `roomId`（64桁小文字 hex）= `HMAC-SHA256(key = authTokenBytes, data = UTF8("linkflow-relay-room-v1"))`
+- `authProof`（64桁小文字 hex）= `HMAC-SHA256(key = authTokenBytes, data = UTF8("linkflow-relay-auth-v1"))`
+- `e2eKey`（32 bytes）= `HKDF-SHA256(ikm = authTokenBytes, salt = UTF8("linkflow-e2e-v1"), info = UTF8("aes-256-gcm"), len = 32)`
+
+### 10.2 中継サーバー WebSocket エンドポイント（`linkflow/relay/`）
+- `GET /health`: `200 OK` JSON `{"ok":true,"service":"linkflow-relay","version":1}`（PC 側の接続診断で使用）
+- `GET /ws?room=<roomId>&role=pc|android`
+  - ヘッダ `Authorization: Bearer <authProof>` 必須（クエリには含めない）。`roomId`・`authProof` は `^[0-9a-f]{64}$` 検証。
+  - ルーム乗っ取り防止: Durable Object (`RelayRoom`) が初回接続の `authProof` の SHA-256 ハッシュを保持し、ルームがアクティブな間に異なる `authProof` で接続しようとした場合は `403 Forbidden` を返す（全クライアント切断で解放）。同一 `role` の新規接続時は旧ソケットを `1000` (`replaced`) で閉じる。
+  - 無料枠節約（WebSocket Hibernation API）: `setWebSocketAutoResponse('ping', 'pong')` により 30 秒ごとの `'ping'` に対し Durable Object を起床させず `'pong'` を返却する。
+  - 在室通知（テキスト JSON）: `{"relay":"status","peerOnline":true|false}`
+  - バイナリ中継: 受信バイナリ（上限 2 MiB、超過は `1009` 切断）を相手 `role` へ無改変転送。
+
+### 10.3 E2E バイナリパケット形式（AES-256-GCM）
+- `[0]`: `version = 0x01`
+- `[1]`: `direction`（`0x00` = PC → Android、`0x01` = Android → PC）
+- `[2..13]`: `nonce`（12 bytes = `4B sessionPrefix` 乱数 + `8B Big-Endian counter` 1, 2, ...）
+- `[14..len-17]`: AES-256-GCM 暗号文（AAD = `[version, direction]` の 2 バイト）
+- `[len-16..len-1]`: AES-256-GCM 認証タグ（16 bytes）
+- 受信側リプレイ防止: `(sessionPrefixHex)` ごとに最後に受理した `counter` を記録し、`counter <= lastCounter`、バージョン不一致、方向不一致、認証タグ検証失敗はすべて破棄する。
+
+### 10.4 復号後の内部多重化フレーム（`[1B frameType][payload...]`）
+- `0x01` (`WS_JSON`): 既存のメイン WebSocket メッセージ（UTF-8 JSON）
+- `0x02` (`PC_SCREEN_CTRL`): Android → PC `{"action":"start"|"stop"|"quality","quality":"low"|"normal"}`
+- `0x03` (`PC_SCREEN_FRAME`): PC → Android `[u32be width][u32be height][JPEG]`（中継時は常に `low` 画質・最大 4fps = 250ms スロットル）
+- `0x10`〜`0x16` (`HTTP_REQ_START` / `CHUNK` / `END`, `HTTP_RES_START` / `CHUNK` / `END`, `HTTP_ERR`): 双方向 HTTP トンネル（チャンク最大 512 KiB）。受信側は自身のローカル HTTPS サーバー（`127.0.0.1`）へ自己署名 `certFingerprint` ピンニング付きでループバック転送する。
+- 中継中のリモコン `mouse_move`（Android → PC）は 40ms 窓で `dx`/`dy` を合算して送信し、メッセージ数を削減する。
+- **β 版機能（ADB / `scrcpy` 依存）**: 同一 Wi-Fi / テザリング / USB 接続時のみ利用可能（クラウド中継経由では対象外）。

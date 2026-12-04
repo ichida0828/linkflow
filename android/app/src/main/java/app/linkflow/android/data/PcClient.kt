@@ -64,6 +64,7 @@ class PcClient(
     private val onCameraScanRequestFromPc: (Protocol.CameraScanRequest) -> Unit = { _ -> },
     private val onWebSocketDisconnected: () -> Unit = {},
     private val batteryStatusProvider: () -> BatteryMonitor.BatteryStatus? = { null },
+    private val localServerPortProvider: () -> Int = { 0 },
     private val portOverride: Int? = null,
 ) {
 
@@ -110,12 +111,28 @@ class PcClient(
     private var asyncFallbackInFlight = false
     private var pendingAsyncCommand: Protocol.RemoteInputCommand? = null
 
+    private val relayMoveLock = Any()
+    private var relayMoveAccumDx = 0
+    private var relayMoveAccumDy = 0
+    private var relayMoveFlushJob: Job? = null
+    private var promoteJob: Job? = null
+
     private val mdnsHosts = LinkedHashSet<String>()
     private val knockHosts = LinkedHashSet<String>()
     private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
 
     private var connectionLoopJob: Job? = null
     private var activeWebSocket: WebSocket? = null
+
+    @Volatile
+    private var activeRelayClient: RelayClient? = null
+
+    @Volatile
+    private var relayScreenFrameListener: ((ByteArray) -> Unit)? = null
+
+    @Volatile
+    private var relayDisconnectedListener: (() -> Unit)? = null
+
     private var cachedClientFingerprint: String? = null
     private var cachedPinnedClient: OkHttpClient? = null
 
@@ -129,7 +146,6 @@ class PcClient(
     suspend fun pair(payload: Protocol.PairingPayload): Result<Protocol.PairResponse> =
         withContext(Dispatchers.IO) {
             val identity = tlsIdentityProvider()
-            val snapshot = networkMonitor.refresh()
             val client = getPinnedClient(payload.certFingerprint)
             val requestBodyJson = Protocol.PairRequest(
                 pairToken = payload.pairToken,
@@ -137,7 +153,6 @@ class PcClient(
                 deviceName = authStore.getDeviceName(),
                 androidPort = Protocol.ANDROID_PORT,
                 androidCertFingerprint = identity.fingerprint,
-                tailscaleIp = snapshot.tailscaleIp,
             ).toJson().toString()
 
             var lastError: Throwable? = null
@@ -174,7 +189,7 @@ class PcClient(
                         pcCertFingerprint = payload.certFingerprint,
                         hosts = orderedHosts,
                         pcPort = payload.port,
-                        pcTailscaleIp = pairRes.pcTailscaleIp,
+                        relayUrl = pairRes.relayUrl ?: payload.relayUrl,
                     )
                     recordHistory(
                         direction = Direction.OUTGOING,
@@ -212,7 +227,10 @@ class PcClient(
                 }
 
                 val candidates = collectCandidateHosts()
-                if (candidates.isEmpty()) {
+                val canUseRelay = authStore.relayEnabled &&
+                    authStore.relayUrl.isNotBlank() &&
+                    !authStore.authToken.isNullOrBlank()
+                if (candidates.isEmpty() && !canUseRelay) {
                     _connectionState.value = ConnectionState(
                         status = ConnectionStatus.DISCONNECTED,
                         transport = Protocol.TransportType.DISCONNECTED,
@@ -240,12 +258,22 @@ class PcClient(
                     }
                 }
 
+                if (!connectedDuringPass && isActive && authStore.isPaired() &&
+                    authStore.relayEnabled && authStore.relayUrl.isNotBlank()
+                ) {
+                    val relaySucceeded = connectRelayAndWait()
+                    if (relaySucceeded) {
+                        connectedDuringPass = true
+                        backoffMs = 1_000L
+                    }
+                }
+
                 if (!connectedDuringPass && isActive) {
                     _connectionState.value = ConnectionState(
                         status = ConnectionStatus.DISCONNECTED,
                         transport = Protocol.TransportType.DISCONNECTED,
                         pcName = authStore.pcName,
-                        lastError = "PC を探索中（LAN / テザリング / Tailscale）",
+                        lastError = "PC を探索中（LAN / テザリング / クラウド中継）",
                     )
                     withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
                     backoffMs = nextReconnectBackoffMs(backoffMs)
@@ -257,8 +285,18 @@ class PcClient(
     fun stop() {
         connectionLoopJob?.cancel()
         connectionLoopJob = null
+        promoteJob?.cancel()
+        promoteJob = null
+        relayMoveFlushJob?.cancel()
+        relayMoveFlushJob = null
+        synchronized(relayMoveLock) {
+            relayMoveAccumDx = 0
+            relayMoveAccumDy = 0
+        }
         activeWebSocket?.close(1000, "service_stopped")
         activeWebSocket = null
+        activeRelayClient?.close()
+        activeRelayClient = null
         onWebSocketDisconnected()
         _connectionState.value = ConnectionState(
             status = ConnectionStatus.DISCONNECTED,
@@ -269,7 +307,47 @@ class PcClient(
 
     fun reconnectNow() {
         activeWebSocket?.cancel()
+        activeRelayClient?.close()
+        activeRelayClient = null
         reconnectSignal.trySend(Unit)
+    }
+
+    fun onRelaySettingsChanged() {
+        val usingRelay = activeRelayClient != null ||
+            _connectionState.value.transport == Protocol.TransportType.RELAY
+        if (usingRelay || _connectionState.value.status != ConnectionStatus.CONNECTED) {
+            activeRelayClient?.close()
+            activeRelayClient = null
+            reconnectSignal.trySend(Unit)
+        }
+    }
+
+    fun isRelayConnected(): Boolean {
+        val state = _connectionState.value
+        return state.status == ConnectionStatus.CONNECTED &&
+            state.transport == Protocol.TransportType.RELAY &&
+            activeRelayClient?.isPeerOnline() == true
+    }
+
+    fun sendRelayScreenControl(action: String, quality: String = Protocol.SCREEN_QUALITY_LOW): Boolean =
+        activeRelayClient?.sendScreenControl(action, quality) == true
+
+    fun setRelayScreenListeners(
+        onFrame: ((ByteArray) -> Unit)?,
+        onDisconnected: (() -> Unit)?,
+    ) {
+        relayScreenFrameListener = onFrame
+        relayDisconnectedListener = onDisconnected
+    }
+
+    fun onNetworkChanged() {
+        notifyNetworkStatus()
+        val state = _connectionState.value
+        if (activeRelayClient != null || state.transport == Protocol.TransportType.RELAY) {
+            tryPromoteDirectFromRelay()
+        } else if (state.status != ConnectionStatus.CONNECTED) {
+            reconnectNow()
+        }
     }
 
     fun onMdnsHostFound(host: String, port: Int, pcId: String?) {
@@ -287,52 +365,72 @@ class PcClient(
             authStore.pcPort = port
         }
         authStore.addOrPromoteHost(trimmed)
-        if (_connectionState.value.status != ConnectionStatus.CONNECTED) {
+        val state = _connectionState.value
+        if (activeRelayClient != null || state.transport == Protocol.TransportType.RELAY) {
+            tryPromoteDirectFromRelay(listOf(trimmed))
+        } else if (state.status != ConnectionStatus.CONNECTED) {
             reconnectNow()
         }
     }
 
     fun onKnockReceived(hosts: List<String>, port: Int, remoteIp: String?) {
-        synchronized(knockHosts) {
-            if (!remoteIp.isNullOrBlank()) {
-                knockHosts.remove(remoteIp)
-                knockHosts.add(remoteIp)
-                authStore.addOrPromoteHost(remoteIp)
-            }
-            hosts.forEach { h ->
-                val trimmed = h.trim()
-                if (trimmed.isNotEmpty()) {
-                    knockHosts.remove(trimmed)
-                    knockHosts.add(trimmed)
-                    authStore.addOrPromoteHost(trimmed)
+        val discovered = buildList {
+            synchronized(knockHosts) {
+                if (!remoteIp.isNullOrBlank()) {
+                    knockHosts.remove(remoteIp)
+                    knockHosts.add(remoteIp)
+                    authStore.addOrPromoteHost(remoteIp)
+                    add(remoteIp)
+                }
+                hosts.forEach { h ->
+                    val trimmed = h.trim()
+                    if (trimmed.isNotEmpty()) {
+                        knockHosts.remove(trimmed)
+                        knockHosts.add(trimmed)
+                        authStore.addOrPromoteHost(trimmed)
+                        add(trimmed)
+                    }
                 }
             }
         }
         if (port in 1..65535 && portOverride == null) {
             authStore.pcPort = port
         }
-        reconnectNow()
+        if (activeRelayClient != null || _connectionState.value.transport == Protocol.TransportType.RELAY) {
+            tryPromoteDirectFromRelay(discovered)
+        } else {
+            reconnectNow()
+        }
     }
 
     fun notifyNetworkStatus() {
-        val ws = activeWebSocket ?: return
+        val isRelay = isRelayConnected()
+        if (activeWebSocket == null && !isRelay) return
         val snapshot = networkMonitor.refresh()
         val transport = NetworkMonitor.resolveTransport(
-            _connectionState.value.connectedHost,
-            snapshot,
+            connectedHost = _connectionState.value.connectedHost,
+            snapshot = snapshot,
+            isRelay = isRelay,
         )
         _connectionState.value = _connectionState.value.copy(transport = transport)
         val msg = Protocol.buildNetworkStatusJson(
             transport = transport,
             isMetered = authStore.effectiveMeteredForPc(snapshot.isMetered),
-            tailscaleIp = snapshot.tailscaleIp,
         )
-        ws.send(msg)
+        sendWsText(msg)
     }
 
     fun notifyPhotoAdded(item: Protocol.PhotoItem) {
-        val ws = activeWebSocket ?: return
-        ws.send(Protocol.buildPhotoAddedJson(item))
+        sendWsText(Protocol.buildPhotoAddedJson(item))
+    }
+
+    private fun sendWsText(json: String): Boolean {
+        val ws = activeWebSocket
+        if (ws != null) return ws.send(json)
+        if (isRelayConnected()) {
+            return activeRelayClient?.sendWsJson(json) == true
+        }
+        return false
     }
 
     /**
@@ -347,8 +445,7 @@ class PcClient(
             hash = hash,
             origin = Protocol.ORIGIN_ANDROID,
         )
-        val ws = activeWebSocket
-        if (ws != null && ws.send(msg)) {
+        if (sendWsText(msg)) {
             recordHistory(
                 direction = Direction.OUTGOING,
                 kindLabel = "クリップボード",
@@ -394,6 +491,35 @@ class PcClient(
             ?: return@withContext Result.failure(IllegalStateException("PC とペアリングされていません"))
         val fingerprint = authStore.pcCertFingerprint
             ?: return@withContext Result.failure(IllegalStateException("PC の証明書情報がありません"))
+
+        val relay = activeRelayClient
+        if (activeWebSocket == null && relay != null && isRelayConnected()) {
+            return@withContext sendHttpViaRelay(
+                relay = relay,
+                method = "POST",
+                path = "/api/clipboard",
+                headers = mapOf(
+                    "Authorization" to "Bearer $token",
+                    "Content-Type" to "image/png",
+                    "X-Clipboard-Hash" to hash,
+                    "X-Clipboard-Origin" to Protocol.ORIGIN_ANDROID,
+                ),
+                contentLength = pngBytes.size.toLong(),
+                bodyStreamProvider = { ByteArrayInputStream(pngBytes) },
+                failurePrefix = "クリップボード画像送信失敗",
+            ).map { body ->
+                val resolvedHash = Protocol.ClipboardSyncResponse.fromJson(JSONObject(body)).hash.ifEmpty { hash }
+                recordHistory(
+                    direction = Direction.OUTGOING,
+                    kindLabel = "クリップボード",
+                    title = "画像 (${pngBytes.size / 1024} KB)",
+                    detail = "PC（クラウド中継）へ画像を同期しました",
+                    success = true,
+                )
+                resolvedHash
+            }
+        }
+
         val hosts = collectCandidateHosts()
         if (hosts.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("接続先 PC のアドレスが不明です"))
@@ -450,7 +576,6 @@ class PcClient(
         canReply: Boolean,
         postedAt: Long,
     ): Boolean {
-        val ws = activeWebSocket ?: return false
         val json = Protocol.buildNotificationPostedJson(
             key = key,
             packageName = packageName,
@@ -461,18 +586,15 @@ class PcClient(
             canReply = canReply,
             postedAt = postedAt,
         )
-        return ws.send(json)
+        return sendWsText(json)
     }
 
-    fun sendNotificationRemoved(key: String): Boolean {
-        val ws = activeWebSocket ?: return false
-        return ws.send(Protocol.buildNotificationRemovedJson(key))
-    }
+    fun sendNotificationRemoved(key: String): Boolean =
+        sendWsText(Protocol.buildNotificationRemovedJson(key))
 
     fun sendDeviceStatus(batteryLevel: Int, isCharging: Boolean): Boolean {
         if (batteryLevel !in 0..100) return false
-        val ws = activeWebSocket ?: return false
-        return ws.send(Protocol.buildDeviceStatusJson(batteryLevel = batteryLevel, isCharging = isCharging))
+        return sendWsText(Protocol.buildDeviceStatusJson(batteryLevel = batteryLevel, isCharging = isCharging))
     }
 
     fun sendPhoneScreenState(
@@ -480,17 +602,14 @@ class PcClient(
         width: Int = 0,
         height: Int = 0,
         reason: String? = null,
-    ): Boolean {
-        val ws = activeWebSocket ?: return false
-        return ws.send(
-            Protocol.buildPhoneScreenStateJson(
-                active = active,
-                width = width,
-                height = height,
-                reason = reason,
-            ),
-        )
-    }
+    ): Boolean = sendWsText(
+        Protocol.buildPhoneScreenStateJson(
+            active = active,
+            width = width,
+            height = height,
+            reason = reason,
+        ),
+    )
 
     fun getCandidateHosts(): List<String> = collectCandidateHosts()
 
@@ -498,8 +617,7 @@ class PcClient(
      * リモコン入力を PC へ送信する（WS 優先、未接続時は REST /api/remote-input へフォールバック）。
      */
     suspend fun sendRemoteInput(command: Protocol.RemoteInputCommand): Result<Unit> {
-        val ws = activeWebSocket
-        if (ws != null && ws.send(Protocol.buildRemoteInputJson(command))) {
+        if (sendWsText(Protocol.buildRemoteInputJson(command))) {
             return Result.success(Unit)
         }
         val payload = command.toJson(includeType = true).toString()
@@ -508,11 +626,31 @@ class PcClient(
 
     /**
      * 高頻度リモコン入力（マウス移動・スクロール等）を UI をブロックせず非同期送信する。
+     * リレー接続中の mouse_move は無料枠節約のため 40ms 窓で dx/dy を合算する。
      * WS 未接続時の REST フォールバックは同時 1 リクエストに制限し、待機中の移動・スクロールを合算する。
      */
     fun sendRemoteInputAsync(command: Protocol.RemoteInputCommand) {
         val ws = activeWebSocket
         if (ws != null && ws.send(Protocol.buildRemoteInputJson(command))) {
+            return
+        }
+        val relay = activeRelayClient
+        if (relay != null && isRelayConnected()) {
+            if (command is Protocol.RemoteInputCommand.MouseMove) {
+                synchronized(relayMoveLock) {
+                    relayMoveAccumDx += command.dx
+                    relayMoveAccumDy += command.dy
+                    if (relayMoveFlushJob?.isActive != true) {
+                        relayMoveFlushJob = scope.launch {
+                            delay(40L)
+                            flushRelayMouseMoveLocked()
+                        }
+                    }
+                }
+            } else {
+                flushRelayMouseMoveLocked()
+                relay.sendWsJson(Protocol.buildRemoteInputJson(command))
+            }
             return
         }
         val shouldStartWorker: Boolean
@@ -563,6 +701,24 @@ class PcClient(
                 ?: return@withContext Result.failure(IllegalStateException("PC とペアリングされていません"))
             val fingerprint = authStore.pcCertFingerprint
                 ?: return@withContext Result.failure(IllegalStateException("PC の証明書情報がありません"))
+
+            val relay = activeRelayClient
+            if (activeWebSocket == null && relay != null && isRelayConnected()) {
+                val payloadBytes = jsonPayload.toByteArray(StandardCharsets.UTF_8)
+                return@withContext sendHttpViaRelay(
+                    relay = relay,
+                    method = "POST",
+                    path = path,
+                    headers = mapOf(
+                        "Authorization" to "Bearer $token",
+                        "Content-Type" to "application/json; charset=utf-8",
+                    ),
+                    contentLength = payloadBytes.size.toLong(),
+                    bodyStreamProvider = { ByteArrayInputStream(payloadBytes) },
+                    failurePrefix = "送信失敗",
+                )
+            }
+
             val hosts = collectCandidateHosts()
             if (hosts.isEmpty()) {
                 return@withContext Result.failure(IllegalStateException("接続先 PC のアドレスが不明です"))
@@ -614,6 +770,56 @@ class PcClient(
             ?: return@withContext Result.failure(IllegalStateException("PC とペアリングされていません"))
         val fingerprint = authStore.pcCertFingerprint
             ?: return@withContext Result.failure(IllegalStateException("PC の証明書情報がありません"))
+
+        val encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8.name())
+            .replace("+", "%20")
+        val normalizedScanRequestId = scanRequestId?.trim()?.takeIf { it.isNotEmpty() }
+
+        val relay = activeRelayClient
+        if (activeWebSocket == null && relay != null && isRelayConnected()) {
+            val headers = buildMap {
+                put("Authorization", "Bearer $token")
+                put("Content-Type", "application/octet-stream")
+                put("X-Transfer-Id", transferId)
+                put("X-File-Name", encodedName)
+                put("X-Mime-Type", mimeType.ifBlank { "application/octet-stream" })
+                put("X-Transfer-Kind", kind.wireValue)
+                if (size >= 0L) put("X-File-Size", size.toString())
+                if (normalizedScanRequestId != null) {
+                    put(Protocol.HEADER_SCAN_REQUEST_ID, normalizedScanRequestId)
+                }
+            }
+            val res = sendHttpViaRelay(
+                relay = relay,
+                method = "POST",
+                path = "/api/upload",
+                headers = headers,
+                contentLength = size,
+                bodyStreamProvider = streamProvider,
+                failurePrefix = "送信失敗",
+            ).mapCatching { body ->
+                Protocol.UploadResponse.fromJson(JSONObject(body))
+            }
+            if (res.isSuccess) {
+                recordHistory(
+                    direction = Direction.OUTGOING,
+                    kindLabel = kind.displayLabel,
+                    title = fileName,
+                    detail = "PC（クラウド中継）へ送信完了",
+                    success = true,
+                )
+            } else {
+                recordHistory(
+                    direction = Direction.OUTGOING,
+                    kindLabel = kind.displayLabel,
+                    title = fileName,
+                    detail = res.exceptionOrNull()?.message ?: "送信失敗",
+                    success = false,
+                )
+            }
+            return@withContext res
+        }
+
         val hosts = collectCandidateHosts()
         if (hosts.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("接続先 PC のアドレスが不明です"))
@@ -621,9 +827,6 @@ class PcClient(
 
         val client = getPinnedClient(fingerprint)
         val port = portOverride ?: authStore.pcPort
-        val encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8.name())
-            .replace("+", "%20")
-        val normalizedScanRequestId = scanRequestId?.trim()?.takeIf { it.isNotEmpty() }
 
         var lastError: Throwable? = null
         for (host in hosts) {
@@ -728,6 +931,45 @@ class PcClient(
                 ?: return@withContext Result.failure(IllegalStateException("PC とペアリングされていません"))
             val fingerprint = authStore.pcCertFingerprint
                 ?: return@withContext Result.failure(IllegalStateException("PC の証明書情報がありません"))
+            val payload = JSONObject().put("url", normalizedUrl).toString()
+
+            val relay = activeRelayClient
+            if (activeWebSocket == null && relay != null && isRelayConnected()) {
+                val payloadBytes = payload.toByteArray(StandardCharsets.UTF_8)
+                val res = sendHttpViaRelay(
+                    relay = relay,
+                    method = "POST",
+                    path = "/api/open-url",
+                    headers = mapOf(
+                        "Authorization" to "Bearer $token",
+                        "Content-Type" to "application/json; charset=utf-8",
+                    ),
+                    contentLength = payloadBytes.size.toLong(),
+                    bodyStreamProvider = { ByteArrayInputStream(payloadBytes) },
+                    failurePrefix = "URL 送信失敗",
+                ).mapCatching { body ->
+                    Protocol.OpenUrlResponse.fromJson(JSONObject(body))
+                }
+                if (res.isSuccess) {
+                    recordHistory(
+                        direction = Direction.OUTGOING,
+                        kindLabel = "URL",
+                        title = normalizedUrl,
+                        detail = "PC（クラウド中継）で開きました",
+                        success = true,
+                    )
+                } else {
+                    recordHistory(
+                        direction = Direction.OUTGOING,
+                        kindLabel = "URL",
+                        title = normalizedUrl,
+                        detail = res.exceptionOrNull()?.message ?: "送信失敗",
+                        success = false,
+                    )
+                }
+                return@withContext res
+            }
+
             val hosts = collectCandidateHosts()
             if (hosts.isEmpty()) {
                 return@withContext Result.failure(IllegalStateException("接続先 PC のアドレスが不明です"))
@@ -735,7 +977,6 @@ class PcClient(
 
             val client = getPinnedClient(fingerprint)
             val port = portOverride ?: authStore.pcPort
-            val payload = JSONObject().put("url", normalizedUrl).toString()
 
             var lastError: Throwable? = null
             for (host in hosts) {
@@ -827,6 +1068,8 @@ class PcClient(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    activeRelayClient?.close()
+                    activeRelayClient = null
                     activeWebSocket = webSocket
                     authStore.addOrPromoteHost(host)
                     val snapshot = networkMonitor.refresh()
@@ -844,7 +1087,6 @@ class PcClient(
                             transport = transport,
                             isMetered = authStore.effectiveMeteredForPc(snapshot.isMetered),
                             androidPort = Protocol.ANDROID_PORT,
-                            tailscaleIp = snapshot.tailscaleIp,
                         ),
                     )
                     batteryStatusProvider()?.takeIf { it.isValid }?.let { status ->
@@ -865,58 +1107,7 @@ class PcClient(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    when (val event = Protocol.parseWsInboundEvent(text)) {
-                        is Protocol.WsInboundEvent.Ping -> {
-                            webSocket.send(Protocol.buildPongJson(event.ts))
-                        }
-                        is Protocol.WsInboundEvent.OpenUrl -> {
-                            val validUrl = Protocol.normalizeHttpUrl(event.url)
-                            if (validUrl != null) {
-                                recordIncomingHistory("URL", validUrl, "PC から受信して開きました")
-                                onOpenUrlFromPc(validUrl)
-                            }
-                        }
-                        is Protocol.WsInboundEvent.ClipboardSync -> {
-                            if (event.origin != Protocol.ORIGIN_ANDROID &&
-                                event.kind == Protocol.CLIPBOARD_KIND_TEXT
-                            ) {
-                                recordIncomingHistory(
-                                    "クリップボード",
-                                    event.text.take(60),
-                                    "PC から受信してコピーしました",
-                                )
-                                onClipboardTextFromPc(event.text, event.hash, event.origin)
-                            }
-                        }
-                        is Protocol.WsInboundEvent.NotificationReply -> {
-                            onNotificationReplyFromPc(event.key, event.text)
-                        }
-                        is Protocol.WsInboundEvent.FindPhone -> {
-                            onFindPhoneFromPc(event.action)
-                        }
-                        is Protocol.WsInboundEvent.PhoneScreenControlEvent -> {
-                            onPhoneScreenControlFromPc(event.control)
-                        }
-                        is Protocol.WsInboundEvent.PhoneControlEvent -> {
-                            onPhoneControlFromPc(event.command)
-                        }
-                        is Protocol.WsInboundEvent.SeamlessCursorStateEvent -> {
-                            onSeamlessCursorStateFromPc(event.state)
-                        }
-                        is Protocol.WsInboundEvent.SeamlessCursorEventInbound -> {
-                            onSeamlessCursorEventFromPc(event.event)
-                        }
-                        is Protocol.WsInboundEvent.CameraScanRequestEvent -> {
-                            onCameraScanRequestFromPc(event.request)
-                        }
-                        is Protocol.WsInboundEvent.RemoteInputError -> {
-                            _lastRemoteInputError.value = System.currentTimeMillis() to event.message
-                        }
-                        is Protocol.WsInboundEvent.Pong,
-                        is Protocol.WsInboundEvent.Unknown,
-                        null,
-                        -> Unit
-                    }
+                    handleInboundWsText(text) { reply -> webSocket.send(reply) }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -950,8 +1141,215 @@ class PcClient(
         return true
     }
 
+    private suspend fun connectRelayAndWait(): Boolean {
+        val token = authStore.authToken ?: return false
+        val relayUrl = authStore.relayUrl.takeIf { it.isNotBlank() } ?: return false
+        if (!authStore.relayEnabled) return false
+
+        lateinit var client: RelayClient
+        client = RelayClient(
+            relayUrl = relayUrl,
+            authToken = token,
+            tlsIdentityProvider = tlsIdentityProvider,
+            localPortProvider = localServerPortProvider,
+            onWsJsonReceived = { text ->
+                handleInboundWsText(text) { reply -> client.sendWsJson(reply) }
+            },
+            onScreenFrameReceived = { payload ->
+                relayScreenFrameListener?.invoke(payload)
+            },
+            onPeerOnlineChanged = { online ->
+                if (online) {
+                    val snapshot = networkMonitor.refresh()
+                    _connectionState.value = ConnectionState(
+                        status = ConnectionStatus.CONNECTED,
+                        transport = Protocol.TransportType.RELAY,
+                        connectedHost = Protocol.RELAY_VIRTUAL_HOST,
+                        pcName = authStore.pcName,
+                    )
+                    client.sendWsJson(
+                        Protocol.buildHelloJson(
+                            deviceId = authStore.getOrCreateDeviceId(),
+                            deviceName = authStore.getDeviceName(),
+                            transport = Protocol.TransportType.RELAY,
+                            isMetered = authStore.effectiveMeteredForPc(snapshot.isMetered),
+                            androidPort = Protocol.ANDROID_PORT,
+                        ),
+                    )
+                    batteryStatusProvider()?.takeIf { it.isValid }?.let { status ->
+                        client.sendWsJson(
+                            Protocol.buildDeviceStatusJson(
+                                batteryLevel = status.level,
+                                isCharging = status.isCharging,
+                            ),
+                        )
+                    }
+                } else {
+                    flushRelayMouseMoveLocked()
+                    relayDisconnectedListener?.invoke()
+                    onWebSocketDisconnected()
+                    if (activeRelayClient === client &&
+                        _connectionState.value.transport == Protocol.TransportType.RELAY
+                    ) {
+                        _connectionState.value = ConnectionState(
+                            status = ConnectionStatus.CONNECTING,
+                            transport = Protocol.TransportType.RELAY,
+                            pcName = authStore.pcName,
+                            lastError = "クラウド中継で PC のオンライン待機中",
+                        )
+                    }
+                }
+            },
+        )
+        activeRelayClient = client
+        _connectionState.value = ConnectionState(
+            status = ConnectionStatus.CONNECTING,
+            transport = Protocol.TransportType.RELAY,
+            pcName = authStore.pcName,
+            lastError = "クラウド中継へ接続中...",
+        )
+        return try {
+            client.connectAndWait()
+        } finally {
+            flushRelayMouseMoveLocked()
+            if (activeRelayClient === client) {
+                activeRelayClient = null
+            }
+            client.close()
+            relayDisconnectedListener?.invoke()
+            onWebSocketDisconnected()
+        }
+    }
+
+    private fun tryPromoteDirectFromRelay(priorityHosts: List<String> = emptyList()) {
+        if (activeRelayClient == null) return
+        val fingerprint = authStore.pcCertFingerprint ?: return
+        if (promoteJob?.isActive == true && priorityHosts.isEmpty()) return
+        promoteJob?.cancel()
+        promoteJob = scope.launch {
+            val port = portOverride ?: authStore.pcPort
+            val hosts = (priorityHosts + collectCandidateHosts()).distinct()
+            if (hosts.isEmpty()) return@launch
+            val probeClient = getPinnedClient(fingerprint).newBuilder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS)
+                .build()
+            for (host in hosts) {
+                if (!isActive || activeRelayClient == null) return@launch
+                val req = Request.Builder().url("https://$host:$port/api/health").get().build()
+                val reachable = runCatching {
+                    probeClient.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (reachable) {
+                    authStore.addOrPromoteHost(host)
+                    activeRelayClient?.close()
+                    activeRelayClient = null
+                    reconnectSignal.trySend(Unit)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun flushRelayMouseMoveLocked() {
+        val (dx, dy) = synchronized(relayMoveLock) {
+            val x = relayMoveAccumDx
+            val y = relayMoveAccumDy
+            relayMoveAccumDx = 0
+            relayMoveAccumDy = 0
+            x to y
+        }
+        if (dx != 0 || dy != 0) {
+            activeRelayClient?.sendWsJson(
+                Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseMove(dx, dy)),
+            )
+        }
+    }
+
+    private suspend fun sendHttpViaRelay(
+        relay: RelayClient,
+        method: String,
+        path: String,
+        headers: Map<String, String>,
+        contentLength: Long,
+        bodyStreamProvider: (() -> InputStream?)?,
+        failurePrefix: String,
+    ): Result<String> = runCatching {
+        val resp = relay.sendHttpRequest(
+            method = method,
+            path = path,
+            headers = headers,
+            contentLength = contentLength,
+            bodyStreamProvider = bodyStreamProvider,
+        )
+        if (resp.status == 401) {
+            throw UnauthorizedPairException("認証エラー (401)")
+        }
+        if (resp.status !in 200..299) {
+            throw IOException("$failurePrefix (${resp.status})")
+        }
+        String(resp.body, StandardCharsets.UTF_8)
+    }
+
+    private fun handleInboundWsText(text: String, sendReply: (String) -> Unit) {
+        when (val event = Protocol.parseWsInboundEvent(text)) {
+            is Protocol.WsInboundEvent.Ping -> {
+                sendReply(Protocol.buildPongJson(event.ts))
+            }
+            is Protocol.WsInboundEvent.OpenUrl -> {
+                val validUrl = Protocol.normalizeHttpUrl(event.url)
+                if (validUrl != null) {
+                    recordIncomingHistory("URL", validUrl, "PC から受信して開きました")
+                    onOpenUrlFromPc(validUrl)
+                }
+            }
+            is Protocol.WsInboundEvent.ClipboardSync -> {
+                if (event.origin != Protocol.ORIGIN_ANDROID &&
+                    event.kind == Protocol.CLIPBOARD_KIND_TEXT
+                ) {
+                    recordIncomingHistory(
+                        "クリップボード",
+                        event.text.take(60),
+                        "PC から受信してコピーしました",
+                    )
+                    onClipboardTextFromPc(event.text, event.hash, event.origin)
+                }
+            }
+            is Protocol.WsInboundEvent.NotificationReply -> {
+                onNotificationReplyFromPc(event.key, event.text)
+            }
+            is Protocol.WsInboundEvent.FindPhone -> {
+                onFindPhoneFromPc(event.action)
+            }
+            is Protocol.WsInboundEvent.PhoneScreenControlEvent -> {
+                onPhoneScreenControlFromPc(event.control)
+            }
+            is Protocol.WsInboundEvent.PhoneControlEvent -> {
+                onPhoneControlFromPc(event.command)
+            }
+            is Protocol.WsInboundEvent.SeamlessCursorStateEvent -> {
+                onSeamlessCursorStateFromPc(event.state)
+            }
+            is Protocol.WsInboundEvent.SeamlessCursorEventInbound -> {
+                onSeamlessCursorEventFromPc(event.event)
+            }
+            is Protocol.WsInboundEvent.CameraScanRequestEvent -> {
+                onCameraScanRequestFromPc(event.request)
+            }
+            is Protocol.WsInboundEvent.RemoteInputError -> {
+                _lastRemoteInputError.value = System.currentTimeMillis() to event.message
+            }
+            is Protocol.WsInboundEvent.Pong,
+            is Protocol.WsInboundEvent.Unknown,
+            null,
+            -> Unit
+        }
+    }
+
     private fun collectCandidateHosts(): List<String> = buildList {
-        _connectionState.value.connectedHost?.let { add(it) }
+        _connectionState.value.connectedHost
+            ?.takeIf { it != Protocol.RELAY_VIRTUAL_HOST }
+            ?.let { add(it) }
         synchronized(mdnsHosts) {
             mdnsHosts.reversed().forEach { if (it !in this) add(it) }
         }
@@ -960,7 +1358,6 @@ class PcClient(
         }
         authStore.manualPcIp?.let { if (it !in this) add(it) }
         authStore.getLastHosts().forEach { if (it !in this) add(it) }
-        authStore.pcTailscaleIp?.let { if (it !in this) add(it) }
     }
 
     @Synchronized

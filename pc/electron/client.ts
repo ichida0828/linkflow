@@ -38,6 +38,15 @@ import {
 } from './protocol';
 import { computeCertFingerprintFromDer, constantTimeEqual } from './security';
 
+export const RELAY_VIRTUAL_HOST = '__relay__';
+
+export type RelayHttpRequester = (params: {
+  method: 'GET' | 'POST';
+  path: string;
+  headers?: Record<string, string>;
+  body?: Buffer;
+}) => Promise<{ statusCode: number; headers: Record<string, string>; body: Buffer }>;
+
 export class CertificatePinningError extends Error {
   constructor(message: string) {
     super(message);
@@ -80,6 +89,7 @@ export class AndroidHttpsClient {
   private authToken: string | undefined;
   private readonly timeoutMs: number;
   private pinnedAgent: https.Agent | null = null;
+  private relayRequester: RelayHttpRequester | null = null;
 
   constructor(options: AndroidClientOptions) {
     if (!isValidCertFingerprint(options.expectedCertFingerprint)) {
@@ -88,6 +98,10 @@ export class AndroidHttpsClient {
     this.expectedCertFingerprint = options.expectedCertFingerprint;
     this.authToken = options.authToken;
     this.timeoutMs = options.timeoutMs ?? 15000;
+  }
+
+  setRelayRequester(requester: RelayHttpRequester | null): void {
+    this.relayRequester = requester;
   }
 
   updateCredentials(expectedCertFingerprint: string, authToken?: string): void {
@@ -205,19 +219,30 @@ export class AndroidHttpsClient {
     body?: Buffer,
     requireAuth = true
   ): Promise<{ statusCode: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
-    return new Promise((resolve, reject) => {
-      const finalHeaders: Record<string, string> = { ...headers };
-      if (requireAuth) {
-        if (!this.authToken) {
-          reject(new Error('authToken が設定されていません。'));
-          return;
-        }
-        finalHeaders['Authorization'] = `Bearer ${this.authToken}`;
+    const finalHeaders: Record<string, string> = { ...headers };
+    if (requireAuth) {
+      if (!this.authToken) {
+        return Promise.reject(new Error('authToken が設定されていません。'));
       }
-      if (body && finalHeaders['Content-Length'] === undefined) {
-        finalHeaders['Content-Length'] = String(body.length);
-      }
+      finalHeaders['Authorization'] = `Bearer ${this.authToken}`;
+    }
+    if (body && finalHeaders['Content-Length'] === undefined) {
+      finalHeaders['Content-Length'] = String(body.length);
+    }
 
+    if (host === RELAY_VIRTUAL_HOST) {
+      if (!this.relayRequester) {
+        return Promise.reject(new Error('クラウド中継クライアントが接続されていません。'));
+      }
+      return this.relayRequester({
+        method,
+        path: reqPath,
+        headers: finalHeaders,
+        body
+      });
+    }
+
+    return new Promise((resolve, reject) => {
       const agent = this.getOrCreatePinnedAgent();
       const req = https.request(
         {
@@ -314,6 +339,15 @@ export class AndroidHttpsClient {
       throw new HttpStatusError(res.statusCode, text);
     }
     return JSON.parse(text) as UploadResponse;
+  }
+
+  /** POST /api/upload（メモリ上のバッファ送信ショートカット） */
+  async uploadBuffer(
+    host: string,
+    port: number,
+    input: Omit<UploadFileInput, 'filePath'> & { buffer: Buffer }
+  ): Promise<UploadResponse> {
+    return this.uploadFile(host, port, input);
   }
 
   /** POST /api/open-url */

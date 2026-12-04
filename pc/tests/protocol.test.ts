@@ -33,15 +33,16 @@ describe('protocol: URL バリデーション・サニタイズ・ペアリン�
     expect(sanitizeFileName('日本語の写真 2026.jpg')).toBe('日本語の写真 2026.jpg');
   });
 
-  it('linkflow://pair?data=<base64url> をパディングなしでエンコード・デコードできる', () => {
+  it('linkflow://pair?data=<base64url> をパディングなしでエンコード・デコードできる（relayUrl 任意対応）', () => {
     const payload: PairingQrPayload = {
       v: 1,
       pcId: '11111111-2222-3333-4444-555555555555',
       pcName: 'MY-WINDOWS-PC',
-      hosts: ['192.168.1.20', '100.64.0.5'],
+      hosts: ['192.168.1.20'],
       port: 51820,
       pairToken: 'a'.repeat(64),
-      certFingerprint: 'b'.repeat(64)
+      certFingerprint: 'b'.repeat(64),
+      relayUrl: 'https://linkflow-relay.example.workers.dev'
     };
 
     const uri = encodePairingUri(payload);
@@ -51,6 +52,14 @@ describe('protocol: URL バリデーション・サニタイズ・ペアリン�
 
     const decoded = decodePairingUri(uri);
     expect(decoded).toEqual(payload);
+
+    // relayUrl なしでも有効
+    const { relayUrl: _omit, ...withoutRelay } = payload;
+    expect(decodePairingUri(encodePairingUri(withoutRelay))).toEqual(withoutRelay);
+
+    // 不正な relayUrl は拒否
+    const invalidRelayPayload = { ...payload, relayUrl: 'javascript:alert(1)' };
+    expect(() => decodePairingUri(encodePairingUri(invalidRelayPayload))).toThrow();
   });
 
   it('証明書フィンガープリントは小文字64桁 hex のみ有効とする', () => {

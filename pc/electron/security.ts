@@ -28,7 +28,8 @@ export function createDefaultAppSettings(): AppSettings {
     edgeDropSide: 'right',
     edgeDropVerticalPos: 50,
     edgeDropHeight: 180,
-    manualTailscaleIp: '',
+    relayEnabled: true,
+    relayUrl: '',
     adbSilentInstall: false,
     hotkeyEnabled: true,
     hotkey: 'CommandOrControl+Shift+S',
@@ -69,9 +70,14 @@ function normalizeSeamlessCursorBackend(_value: unknown): SeamlessCursorBackend 
 
 function normalizeAppSettings(candidate: AppSettings): AppSettings {
   const normalized: AppSettings = { ...candidate };
+  // 旧設定ファイル由来の manualTailscaleIp が残っていても安全に除去する
+  delete (normalized as unknown as Record<string, unknown>).manualTailscaleIp;
   normalized.edgeDropSide = normalized.edgeDropSide === 'left' ? 'left' : 'right';
   normalized.edgeDropVerticalPos = clampNumber(normalized.edgeDropVerticalPos, 0, 100, 50);
   normalized.edgeDropHeight = clampNumber(normalized.edgeDropHeight, 80, 400, 180);
+  normalized.relayEnabled =
+    typeof normalized.relayEnabled === 'boolean' ? normalized.relayEnabled : true;
+  normalized.relayUrl = typeof normalized.relayUrl === 'string' ? normalized.relayUrl.trim() : '';
   normalized.seamlessCursorEnabled =
     typeof normalized.seamlessCursorEnabled === 'boolean' ? normalized.seamlessCursorEnabled : true;
   normalized.seamlessCursorTriggerMode = normalizeSeamlessCursorTriggerMode(
@@ -197,7 +203,6 @@ export function toPublicPairedDevice(info: PairedDeviceInfo | null): PublicPaire
     deviceName: info.deviceName,
     androidPort: info.androidPort,
     androidCertFingerprint: info.androidCertFingerprint,
-    tailscaleIp: info.tailscaleIp,
     lastLanIp: info.lastLanIp,
     pairedAt: info.pairedAt
   };
@@ -356,13 +361,26 @@ export class SecurityManager {
 
   /**
    * ペアリング済み端末情報を取得する（キャッシュまたは永続ストレージ）。
+   * 旧バージョン保存データに tailscaleIp が残っていても安全に読み込む。
    */
   getPairedDevice(): PairedDeviceInfo | null {
     if (this.pairedDevice) return this.pairedDevice;
     try {
-      const loaded = this.readProtectedJson<PairedDeviceInfo>(this.pairedFilePath);
-      this.pairedDevice = loaded;
-      return loaded;
+      const loaded = this.readProtectedJson<PairedDeviceInfo & { tailscaleIp?: unknown }>(
+        this.pairedFilePath
+      );
+      if (!loaded) return null;
+      const normalized: PairedDeviceInfo = {
+        deviceId: loaded.deviceId,
+        deviceName: loaded.deviceName,
+        androidPort: loaded.androidPort,
+        androidCertFingerprint: loaded.androidCertFingerprint,
+        lastLanIp: loaded.lastLanIp ?? null,
+        authToken: loaded.authToken,
+        pairedAt: loaded.pairedAt
+      };
+      this.pairedDevice = normalized;
+      return normalized;
     } catch {
       return null;
     }
@@ -372,16 +390,23 @@ export class SecurityManager {
    * ペアリング済み端末情報を保存する。
    */
   savePairedDevice(info: PairedDeviceInfo): void {
-    this.pairedDevice = { ...info };
+    this.pairedDevice = {
+      deviceId: info.deviceId,
+      deviceName: info.deviceName,
+      androidPort: info.androidPort,
+      androidCertFingerprint: info.androidCertFingerprint,
+      lastLanIp: info.lastLanIp ?? null,
+      authToken: info.authToken,
+      pairedAt: info.pairedAt
+    };
     this.writeProtectedJson(this.pairedFilePath, this.pairedDevice);
   }
 
   /**
-   * ペアリング情報を更新する（LAN IP / Tailscale IP など）。
+   * ペアリング情報を更新する（LAN IP / ポート番号など）。
    */
   updatePairedDeviceNetwork(patch: {
     lastLanIp?: string | null;
-    tailscaleIp?: string | null;
     androidPort?: number;
   }): PairedDeviceInfo | null {
     const current = this.getPairedDevice();
@@ -389,7 +414,6 @@ export class SecurityManager {
     const updated: PairedDeviceInfo = {
       ...current,
       lastLanIp: patch.lastLanIp !== undefined ? patch.lastLanIp : current.lastLanIp,
-      tailscaleIp: patch.tailscaleIp !== undefined ? patch.tailscaleIp : current.tailscaleIp,
       androidPort: patch.androidPort !== undefined ? patch.androidPort : current.androidPort
     };
     this.savePairedDevice(updated);

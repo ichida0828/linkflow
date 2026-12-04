@@ -13,7 +13,7 @@ export const CLIPBOARD_IMAGE_MAX_BYTES = 8 * 1024 * 1024; // 8MB
 export const CLIPBOARD_LOOP_COOLDOWN_MS = 3000; // 3秒
 
 export type TransferKind = 'photo' | 'file' | 'apk';
-export type TransportType = 'lan' | 'tethering' | 'tailscale';
+export type TransportType = 'lan' | 'tethering' | 'relay';
 export type ClipboardOrigin = 'pc' | 'android';
 export type FindPhoneAction = 'start' | 'stop';
 
@@ -26,6 +26,7 @@ export interface PairingQrPayload {
   port: number;
   pairToken: string;
   certFingerprint: string;
+  relayUrl?: string;
 }
 
 /** POST /api/pair リクエストボディ */
@@ -35,7 +36,7 @@ export interface PairRequest {
   deviceName: string;
   androidPort: number;
   androidCertFingerprint: string;
-  tailscaleIp: string | null;
+  tailscaleIp?: string | null;
 }
 
 /** POST /api/pair レスポンスボディ */
@@ -43,7 +44,7 @@ export interface PairResponse {
   authToken: string;
   pcId: string;
   pcName: string;
-  pcTailscaleIp: string | null;
+  pcTailscaleIp?: string | null;
 }
 
 /** GET /api/health レスポンスボディ */
@@ -65,7 +66,7 @@ export interface KnockRequest {
 export interface KnockResponse {
   ok: boolean;
   androidPort: number;
-  tailscaleIp: string | null;
+  tailscaleIp?: string | null;
 }
 
 /** POST /api/upload レスポンスボディ */
@@ -103,7 +104,7 @@ export interface RecentPhotosResponse {
   items: PhotoItem[];
 }
 
-/** WebSocket メッセージ定義（wss://<pc>:51820/ws） */
+/** WebSocket メッセージ定義（wss://<pc>:51820/ws またはリレー WS_JSON） */
 export interface WsHelloMessage {
   type: 'hello';
   deviceId: string;
@@ -111,14 +112,14 @@ export interface WsHelloMessage {
   transport: TransportType;
   isMetered: boolean;
   androidPort: number;
-  tailscaleIp: string | null;
+  tailscaleIp?: string | null;
 }
 
 export interface WsNetworkStatusMessage {
   type: 'network_status';
   transport: TransportType;
   isMetered: boolean;
-  tailscaleIp: string | null;
+  tailscaleIp?: string | null;
 }
 
 export interface WsPhotoAddedMessage {
@@ -782,6 +783,20 @@ export function decodePairingUri(uri: string): PairingQrPayload {
     throw new Error('ペアリングペイロードの必須項目が不正です。');
   }
 
+  let relayUrl: string | undefined;
+  if (obj.relayUrl !== undefined) {
+    if (typeof obj.relayUrl !== 'string') {
+      throw new Error('ペアリングペイロードの relayUrl が不正です。');
+    }
+    const trimmedRelay = obj.relayUrl.trim();
+    if (trimmedRelay.length > 0) {
+      if (!isValidHttpUrl(trimmedRelay)) {
+        throw new Error('ペアリングペイロードの relayUrl が不正です。');
+      }
+      relayUrl = trimmedRelay;
+    }
+  }
+
   return {
     v: 1,
     pcId: obj.pcId,
@@ -789,7 +804,8 @@ export function decodePairingUri(uri: string): PairingQrPayload {
     hosts: obj.hosts as string[],
     port: obj.port,
     pairToken: obj.pairToken.toLowerCase(),
-    certFingerprint: obj.certFingerprint
+    certFingerprint: obj.certFingerprint,
+    ...(relayUrl ? { relayUrl } : {})
   };
 }
 

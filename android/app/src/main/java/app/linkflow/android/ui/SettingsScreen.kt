@@ -79,6 +79,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.PcClient
+import app.linkflow.android.data.Protocol
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.ui.theme.LinkFlowTheme
 import java.text.SimpleDateFormat
@@ -125,7 +126,8 @@ fun SettingsScreen(
 
     var deviceName by remember { mutableStateOf(authStore.getDeviceName()) }
     var manualIp by remember { mutableStateOf(authStore.manualPcIp.orEmpty()) }
-    var tailscaleIp by remember { mutableStateOf(authStore.pcTailscaleIp.orEmpty()) }
+    var relayEnabled by remember { mutableStateOf(authStore.relayEnabled) }
+    var relayUrl by remember { mutableStateOf(authStore.relayUrl) }
     var meteredSyncMode by remember { mutableStateOf(authStore.meteredSyncMode) }
     var serviceEnabled by remember { mutableStateOf(authStore.serviceEnabled) }
     var clipboardSyncEnabled by remember { mutableStateOf(authStore.clipboardSyncEnabled) }
@@ -142,6 +144,11 @@ fun SettingsScreen(
 
     val scrollState = rememberScrollState()
     LaunchedEffect(subName) { scrollState.scrollTo(0) }
+    LaunchedEffect(isPaired) {
+        manualIp = authStore.manualPcIp.orEmpty()
+        relayEnabled = authStore.relayEnabled
+        relayUrl = authStore.relayUrl
+    }
 
     // 詳細画面では戻るボタンで一覧へ戻る（クイックシートが開いている間はシート側を優先）
     BackHandler(enabled = sub != null && backEnabled) { subName = null }
@@ -192,13 +199,21 @@ fun SettingsScreen(
                 "オフ"
             }
 
+            val relaySummary = if (!relayEnabled) {
+                "中継オフ"
+            } else if (relayUrl.isBlank()) {
+                "中継 URL 未設定"
+            } else {
+                "中継オン"
+            }
+
             SettingsGroup(
                 title = "接続",
                 rows = listOf(
                     SettingsRow(
                         Icons.Outlined.DesktopWindows,
                         SettingsSub.ADDR.title,
-                        "手動 IP ${manualIp.ifBlank { "なし" }}・Tailscale ${tailscaleIp.ifBlank { "なし" }}",
+                        "手動 IP ${manualIp.ifBlank { "なし" }}・$relaySummary",
                     ) { subName = SettingsSub.ADDR.name },
                     SettingsRow(
                         Icons.Default.SignalCellularAlt,
@@ -304,19 +319,40 @@ fun SettingsScreen(
                                     savedMessage = null
                                 },
                             )
+                            SwitchRow(
+                                label = "外出先の自動接続（クラウド中継）",
+                                description = "同じ Wi-Fi にいないとき E2E 暗号化中継サーバー経由で自動接続します",
+                                checked = relayEnabled,
+                                onCheckedChange = { checked ->
+                                    relayEnabled = checked
+                                    authStore.relayEnabled = checked
+                                    savedMessage = null
+                                    pcClient.onRelaySettingsChanged()
+                                },
+                            )
                             LabeledField(
-                                label = "PC の Tailscale IP（任意・例 100.64.0.5）",
-                                value = tailscaleIp,
+                                label = "中継サーバー URL（任意）",
+                                value = relayUrl,
+                                placeholder = "https://linkflow-relay.example.workers.dev",
                                 onValueChange = {
-                                    tailscaleIp = it
+                                    relayUrl = it
                                     savedMessage = null
                                 },
                             )
                             LfButton(
                                 onClick = {
+                                    val trimmedRelayUrl = relayUrl.trim()
+                                    if (trimmedRelayUrl.isNotEmpty() &&
+                                        Protocol.normalizeHttpUrl(trimmedRelayUrl) == null
+                                    ) {
+                                        savedMessage = "中継サーバー URL は http:// または https:// で始まる有効な URL を入力してください"
+                                        return@LfButton
+                                    }
                                     authStore.setDeviceName(deviceName.ifBlank { "Android 端末" })
                                     authStore.manualPcIp = manualIp
-                                    authStore.pcTailscaleIp = tailscaleIp
+                                    authStore.relayEnabled = relayEnabled
+                                    authStore.relayUrl = trimmedRelayUrl
+                                    relayUrl = authStore.relayUrl
                                     savedMessage = "設定を保存しました"
                                     pcClient.reconnectNow()
                                 },
@@ -700,7 +736,7 @@ fun SettingsScreen(
                         showUnpairDialog = false
                         authStore.clearPairing()
                         manualIp = ""
-                        tailscaleIp = ""
+                        relayUrl = authStore.relayUrl
                         pcClient.reconnectNow()
                         onPairingCleared()
                     },

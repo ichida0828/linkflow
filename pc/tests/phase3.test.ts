@@ -458,7 +458,6 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
       deviceName: 'Xperia Test',
       androidPort: 51821,
       androidCertFingerprint: 'AA:BB',
-      tailscaleIp: null,
       lastLanIp: null,
       authToken,
       pairedAt: Date.now()

@@ -8,7 +8,9 @@ import type {
   TransportType
 } from './protocol';
 
-/** モバイル回線（5G＋Tailscale）時の同期モード */
+import type { RelayConnectionState } from './relayTunnel';
+
+/** モバイル回線（5G / クラウド中継）時の同期モード */
 export type MeteredSyncMode = 'thumbnail_only' | 'full_sync' | 'manual_only';
 
 /** Phase 4 拡張: シームレスカーソルの動作方式（ユーザー補助を使わない UHID 一本化） */
@@ -24,7 +26,8 @@ export interface AppSettings {
   edgeDropSide: 'right' | 'left';
   edgeDropVerticalPos: number;
   edgeDropHeight: number;
-  manualTailscaleIp: string;
+  relayEnabled: boolean;
+  relayUrl: string;
   adbSilentInstall: boolean;
   hotkeyEnabled: boolean;
   hotkey: string;
@@ -54,7 +57,6 @@ export interface PairedDeviceInfo {
   deviceName: string;
   androidPort: number;
   androidCertFingerprint: string;
-  tailscaleIp: string | null;
   lastLanIp: string | null;
   authToken: string;
   pairedAt: number;
@@ -66,7 +68,6 @@ export interface PublicPairedDevice {
   deviceName: string;
   androidPort: number;
   androidCertFingerprint: string;
-  tailscaleIp: string | null;
   lastLanIp: string | null;
   pairedAt: number;
 }
@@ -81,8 +82,9 @@ export interface ConnectionState {
   lastKnockAt: number | null;
   lastSeenAt: number | null;
   pcHosts: string[];
-  pcTailscaleIp: string | null;
   tetheringGatewayIp: string | null;
+  relayState: RelayConnectionState;
+  relayError: string | null;
 }
 
 /** 送受信履歴レコード */

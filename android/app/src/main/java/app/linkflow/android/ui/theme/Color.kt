@@ -3,7 +3,7 @@ package app.linkflow.android.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
-/** 接続経路（LAN / テザリング / Tailscale / 未接続）の色と、その淡い背景色 */
+/** 接続経路（LAN / テザリング / クラウド中継 / 未接続）の色と、その淡い背景色 */
 @Immutable
 data class RouteColors(
     val color: Color,
@@ -36,7 +36,7 @@ data class LinkFlowExtraColors(
     val sleepButton: Color,
     val lan: RouteColors,
     val tethering: RouteColors,
-    val tailscale: RouteColors,
+    val relay: RouteColors,
     val disconnected: RouteColors,
     // ドラッグ固定中（アンバー）
     val dragBorder: Color,
@@ -68,7 +68,7 @@ internal val DarkExtra = LinkFlowExtraColors(
     sleepButton = Color(0xFFDC2626),
     lan = RouteColors(Color(0xFF34D399), Color(0x3334D399)),
     tethering = RouteColors(Color(0xFFFBBF24), Color(0x33FBBF24)),
-    tailscale = RouteColors(Color(0xFFC084FC), Color(0x38C084FC)),
+    relay = RouteColors(Color(0xFFC084FC), Color(0x38C084FC)),
     disconnected = RouteColors(Color(0xFF6B7280), Color(0x336B7280)),
     dragBorder = Color(0xFFF59E0B),
     dragSoft = Color(0x2EF59E0B),
@@ -98,7 +98,7 @@ internal val LightExtra = LinkFlowExtraColors(
     sleepButton = Color(0xFFDC2626),
     lan = RouteColors(Color(0xFF059669), Color(0x24059669)),
     tethering = RouteColors(Color(0xFFB45309), Color(0x24B45309)),
-    tailscale = RouteColors(Color(0xFF9333EA), Color(0x249333EA)),
+    relay = RouteColors(Color(0xFF9333EA), Color(0x249333EA)),
     disconnected = RouteColors(Color(0xFF6B7280), Color(0x296B7280)),
     dragBorder = Color(0xFFF59E0B),
     dragSoft = Color(0x2EF59E0B),

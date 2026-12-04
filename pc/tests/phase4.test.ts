@@ -5,10 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { AndroidHttpsClient } from '../electron/client';
-import {
-  parseTailscaleStatusJson,
-  runConnectionDiagnostics
-} from '../electron/discovery';
+import { runConnectionDiagnostics } from '../electron/discovery';
 import {
   isValidCameraScanMode,
   isValidSeamlessCursorEvent,
@@ -250,48 +247,7 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     });
   });
 
-  it('discovery: parseTailscaleStatusJson と runConnectionDiagnostics が正しく結果を組み立てる', async () => {
-    const validTsJson = JSON.stringify({
-      BackendState: 'Running',
-      Self: {
-        HostName: 'my-win-pc',
-        TailscaleIPs: ['100.64.0.10', 'fd7a:115c:a1e0::1'],
-        OS: 'windows',
-        Online: true
-      },
-      Peer: {
-        'nodekey:1': {
-          HostName: 'xperia-1-vi',
-          TailscaleIPs: ['100.64.0.22', 'fd7a:115c:a1e0::2'],
-          OS: 'android',
-          Online: true
-        },
-        'nodekey:2': {
-          HostName: 'offline-mac',
-          TailscaleIPs: ['100.64.0.30'],
-          OS: 'macos',
-          Online: false
-        }
-      }
-    });
-
-    const parsedValid = parseTailscaleStatusJson(validTsJson);
-    expect(parsedValid.available).toBe(true);
-    expect(parsedValid.selfIp).toBe('100.64.0.10');
-    expect(parsedValid.onlinePeers).toEqual([
-      { hostName: 'xperia-1-vi', ip: '100.64.0.22', os: 'android', online: true }
-    ]);
-
-    const parsedStopped = parseTailscaleStatusJson(
-      JSON.stringify({ BackendState: 'Stopped', Self: { TailscaleIPs: ['100.64.0.10'] } })
-    );
-    expect(parsedStopped.available).toBe(false);
-    expect(parsedStopped.error).toBeDefined();
-
-    const parsedBroken = parseTailscaleStatusJson('{invalid-json');
-    expect(parsedBroken.available).toBe(false);
-    expect(parsedBroken.onlinePeers).toEqual([]);
-
+  it('discovery: runConnectionDiagnostics が LAN・テザリング・クラウド中継・到達性を正しく組み立てる', async () => {
     // 接続診断（正常到達パターン）
     const fakeInterfaces = {
       'Wi-Fi': [{ address: '192.168.1.25', family: 'IPv4', internal: false }]
@@ -300,13 +256,14 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     const diagOk = await runConnectionDiagnostics({
       interfaces: fakeInterfaces,
       wifiGatewayResolver: async () => '192.168.43.1',
-      tailscaleStatusRunner: async () => validTsJson,
+      relayEnabled: true,
+      relayUrl: 'https://relay.example.workers.dev',
+      relayHealthChecker: async () => ({ ok: true, latencyMs: 42, detail: '疎通 OK (42 ms)' }),
       pairedDevice: {
         deviceId: 'android-diag-1',
         deviceName: 'Xperia 1 VI',
         androidPort: 51821,
         androidCertFingerprint: 'a'.repeat(64),
-        tailscaleIp: '100.64.0.22',
         lastLanIp: '192.168.1.88',
         authToken: 'b'.repeat(64),
         pairedAt: 1000
@@ -331,21 +288,45 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     expect(diagOk.testedAt).toBe(1733000000000);
     expect(diagOk.checks).toHaveLength(5);
     expect(diagOk.checks.every((c) => c.ok)).toBe(true);
+    expect(diagOk.checks.find((c) => c.name === 'クラウド中継')?.detail).toContain('42 ms');
     expect(diagOk.summary).toContain('到達可能');
 
-    // 接続診断（未ペアリング＋Tailscale CLI 失敗パターン）
+    // 接続診断（未ペアリング＋クラウド中継無効・直結不可＋リレー在室パターン）
     const diagNg = await runConnectionDiagnostics({
       interfaces: fakeInterfaces,
       wifiGatewayResolver: async () => null,
-      tailscaleStatusRunner: async () => {
-        throw new Error('tailscale not found');
-      },
+      relayEnabled: false,
+      relayUrl: '',
       pairedDevice: null,
       serverListening: true
     });
-    expect(diagNg.checks.find((c) => c.name.includes('Tailscale'))?.ok).toBe(false);
+    expect(diagNg.checks.find((c) => c.name === 'クラウド中継')?.ok).toBe(false);
     expect(diagNg.checks.find((c) => c.name.includes('Android'))?.ok).toBe(false);
     expect(diagNg.summary).toContain('到達できません');
+
+    // 接続診断（直結不可だがクラウド中継経由で到達可能なパターン）
+    const diagRelayOk = await runConnectionDiagnostics({
+      interfaces: fakeInterfaces,
+      wifiGatewayResolver: async () => null,
+      relayEnabled: true,
+      relayUrl: 'https://relay.example.workers.dev',
+      relayPeerOnline: true,
+      relayHealthChecker: async () => ({ ok: true, latencyMs: 35, detail: '疎通 OK (35 ms)' }),
+      pairedDevice: {
+        deviceId: 'android-diag-2',
+        deviceName: 'Xperia 1 VI',
+        androidPort: 51821,
+        androidCertFingerprint: 'a'.repeat(64),
+        lastLanIp: '192.168.1.88',
+        authToken: 'b'.repeat(64),
+        pairedAt: 1000
+      },
+      healthChecker: async () => {
+        throw new Error('timeout');
+      }
+    });
+    expect(diagRelayOk.checks.find((c) => c.name.includes('Android'))?.ok).toBe(true);
+    expect(diagRelayOk.summary).toContain('到達可能');
   });
 
   it('LinkFlowServer & AndroidHttpsClient Phase 4: WS 送信・X-Scan-Request-Id 伝搬・POST /api/camera/scan', async () => {
@@ -403,7 +384,6 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
       deviceName: 'Xperia 1 VI',
       androidPort: 51821,
       androidCertFingerprint: 'a'.repeat(64),
-      tailscaleIp: null,
       lastLanIp: null,
       authToken,
       pairedAt: Date.now()

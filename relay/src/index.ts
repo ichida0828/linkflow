@@ -1,0 +1,50 @@
+import { HEALTH_RESPONSE, validateWsParams } from './protocol';
+import { RelayRoom, type RelayEnv } from './relayRoom';
+
+export { RelayRoom };
+export type { RelayEnv };
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+  });
+}
+
+/**
+ * LinkFlow 軽量 WebSocket 中継サーバー Worker エントリ
+ * - GET /health: 疎通確認
+ * - GET /ws?room=<roomId>&role=pc|android (Authorization: Bearer <authProof>): Durable Object へ転送
+ */
+export default {
+  async fetch(request: Request, env: RelayEnv): Promise<Response> {
+    if (request.method !== 'GET') {
+      return jsonResponse(405, { ok: false, error: 'method not allowed' });
+    }
+
+    const url = new URL(request.url);
+
+    if (url.pathname === '/health') {
+      return jsonResponse(200, HEALTH_RESPONSE);
+    }
+
+    if (url.pathname !== '/ws') {
+      return jsonResponse(404, { ok: false, error: 'not found' });
+    }
+
+    // 無効リクエストで Durable Object を起こさないようエントリ側で先に検証する
+    const validated = validateWsParams(url, request.headers.get('Authorization'));
+    if (!validated.ok) {
+      return jsonResponse(validated.status, { ok: false, error: validated.error });
+    }
+
+    const upgradeHeader = request.headers.get('Upgrade');
+    if (upgradeHeader?.toLowerCase() !== 'websocket') {
+      return jsonResponse(426, { ok: false, error: 'Upgrade: websocket required' });
+    }
+
+    const roomObjectId = env.RELAY_ROOM.idFromName(validated.roomId);
+    const stub = env.RELAY_ROOM.get(roomObjectId);
+    return stub.fetch(request);
+  },
+};

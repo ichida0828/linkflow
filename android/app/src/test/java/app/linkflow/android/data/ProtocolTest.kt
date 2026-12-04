@@ -20,10 +20,11 @@ class ProtocolTest {
             put("v", 1)
             put("pcId", "pc-uuid-1234")
             put("pcName", "DESKTOP-MAIN")
-            put("hosts", JSONArray(listOf("192.168.1.20", "100.64.0.5")))
+            put("hosts", JSONArray(listOf("192.168.1.20")))
             put("port", 51820)
             put("pairToken", "a".repeat(64))
             put("certFingerprint", validFingerprint.uppercase())
+            put("relayUrl", "https://relay.example.workers.dev/")
         }.toString()
 
         val encoded = Base64.getUrlEncoder().withoutPadding()
@@ -34,10 +35,11 @@ class ProtocolTest {
         assertEquals(1, payload.version)
         assertEquals("pc-uuid-1234", payload.pcId)
         assertEquals("DESKTOP-MAIN", payload.pcName)
-        assertEquals(listOf("192.168.1.20", "100.64.0.5"), payload.hosts)
+        assertEquals(listOf("192.168.1.20"), payload.hosts)
         assertEquals(51820, payload.port)
         assertEquals("a".repeat(64), payload.pairToken)
         assertEquals(validFingerprint, payload.certFingerprint)
+        assertEquals("https://relay.example.workers.dev", payload.relayUrl)
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -99,12 +101,11 @@ class ProtocolTest {
                 transport = Protocol.TransportType.LAN,
                 isMetered = false,
                 androidPort = 51821,
-                tailscaleIp = null,
             ),
         )
         assertEquals("hello", hello.getString("type"))
         assertEquals("lan", hello.getString("transport"))
-        assertTrue(hello.isNull("tailscaleIp"))
+        assertFalse(hello.has("tailscaleIp"))
 
         val event = Protocol.parseWsInboundEvent("""{"type":"open_url","url":"https://example.org"}""")
         assertTrue(event is Protocol.WsInboundEvent.OpenUrl)
@@ -116,12 +117,33 @@ class ProtocolTest {
     }
 
     @Test
-    fun tailscaleIpRange_boundaryCheck() {
-        assertTrue(NetworkMonitor.isTailscaleIp("100.64.0.1"))
-        assertTrue(NetworkMonitor.isTailscaleIp("100.127.255.254"))
-        assertFalse(NetworkMonitor.isTailscaleIp("100.63.255.255"))
-        assertFalse(NetworkMonitor.isTailscaleIp("100.128.0.1"))
-        assertFalse(NetworkMonitor.isTailscaleIp("192.168.1.10"))
+    fun resolveTransport_handlesLanTetheringRelayAndDisconnected() {
+        assertEquals("relay", Protocol.TransportType.RELAY.wireValue)
+        assertEquals("クラウド中継", Protocol.TransportType.RELAY.displayLabel)
+
+        val wifiSnap = NetworkMonitor.NetworkSnapshot(isMetered = false, isWifiConnected = true)
+        val cellSnap = NetworkMonitor.NetworkSnapshot(isMetered = true, isWifiConnected = false, hasCellular = true)
+
+        assertEquals(
+            Protocol.TransportType.DISCONNECTED,
+            NetworkMonitor.resolveTransport(null, wifiSnap),
+        )
+        assertEquals(
+            Protocol.TransportType.LAN,
+            NetworkMonitor.resolveTransport("192.168.1.10", wifiSnap),
+        )
+        assertEquals(
+            Protocol.TransportType.TETHERING,
+            NetworkMonitor.resolveTransport("192.168.43.10", cellSnap),
+        )
+        assertEquals(
+            Protocol.TransportType.RELAY,
+            NetworkMonitor.resolveTransport(Protocol.RELAY_VIRTUAL_HOST, cellSnap),
+        )
+        assertEquals(
+            Protocol.TransportType.RELAY,
+            NetworkMonitor.resolveTransport(null, cellSnap, isRelay = true),
+        )
     }
 
     @Test

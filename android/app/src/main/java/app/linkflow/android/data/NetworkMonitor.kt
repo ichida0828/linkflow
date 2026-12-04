@@ -12,7 +12,7 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 
 /**
- * 従量回線（5G等）検知、Tailscale IP（100.64.0.0/10）抽出、接続経路判定を行うモニター。
+ * 従量回線（5G等）検知、ローカル LAN IP 抽出、接続経路判定を行うモニター。
  */
 class NetworkMonitor(private val context: Context) {
 
@@ -20,7 +20,6 @@ class NetworkMonitor(private val context: Context) {
         val isMetered: Boolean = false,
         val isWifiConnected: Boolean = false,
         val hasCellular: Boolean = false,
-        val tailscaleIp: String? = null,
         val localLanIps: List<String> = emptyList(),
     )
 
@@ -94,10 +93,9 @@ class NetworkMonitor(private val context: Context) {
         }
 
         val allAddresses = collectInterfaceAddresses()
-        val tailscaleIp = extractTailscaleIp(allAddresses)
         val lanIps = allAddresses
             .filterIsInstance<Inet4Address>()
-            .filter { !it.isLoopbackAddress && !isTailscaleAddress(it) && it.isSiteLocalAddress }
+            .filter { !it.isLoopbackAddress && it.isSiteLocalAddress }
             .mapNotNull { it.hostAddress }
             .distinct()
 
@@ -105,7 +103,6 @@ class NetworkMonitor(private val context: Context) {
             isMetered = isMetered,
             isWifiConnected = isWifi,
             hasCellular = hasCellular,
-            tailscaleIp = tailscaleIp,
             localLanIps = lanIps,
         )
     }
@@ -120,38 +117,17 @@ class NetworkMonitor(private val context: Context) {
 
     companion object {
         /**
-         * Tailscale の CGNAT 帯域 100.64.0.0/10（100.64.0.0 〜 100.127.255.255）を抽出する。
-         */
-        fun extractTailscaleIp(addresses: Iterable<InetAddress>): String? =
-            addresses.firstOrNull { isTailscaleAddress(it) }?.hostAddress
-
-        fun isTailscaleAddress(address: InetAddress): Boolean {
-            if (address !is Inet4Address) return false
-            val b = address.address
-            if (b.size != 4) return false
-            val first = b[0].toInt() and 0xFF
-            val second = b[1].toInt() and 0xFF
-            return first == 100 && second in 64..127
-        }
-
-        fun isTailscaleIp(host: String?): Boolean {
-            val trimmed = host?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-            val parts = trimmed.split('.')
-            if (parts.size != 4) return false
-            val nums = parts.map { it.toIntOrNull() ?: return false }
-            if (nums.any { it !in 0..255 }) return false
-            return nums[0] == 100 && nums[1] in 64..127
-        }
-
-        /**
          * 接続先ホストと現在のネットワーク状態から通信経路を判定する。
          */
         fun resolveTransport(
             connectedHost: String?,
             snapshot: NetworkSnapshot,
+            isRelay: Boolean = false,
         ): Protocol.TransportType {
+            if (isRelay || connectedHost == Protocol.RELAY_VIRTUAL_HOST) {
+                return Protocol.TransportType.RELAY
+            }
             if (connectedHost.isNullOrBlank()) return Protocol.TransportType.DISCONNECTED
-            if (isTailscaleIp(connectedHost)) return Protocol.TransportType.TAILSCALE
             if (snapshot.isWifiConnected) return Protocol.TransportType.LAN
             return Protocol.TransportType.TETHERING
         }

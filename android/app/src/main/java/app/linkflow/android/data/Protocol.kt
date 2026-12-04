@@ -22,6 +22,7 @@ object Protocol {
     const val ANDROID_PORT = 51821
     const val MDNS_SERVICE_TYPE = "_linkflow._tcp."
     const val PING_INTERVAL_MS = 15_000L
+    const val RELAY_VIRTUAL_HOST = "__relay__"
 
     // Phase 2 定数
     const val ORIGIN_PC = "pc"
@@ -53,7 +54,7 @@ object Protocol {
     enum class TransportType(val wireValue: String, val displayLabel: String) {
         LAN("lan", "LAN（同一 Wi-Fi）"),
         TETHERING("tethering", "テザリング直結"),
-        TAILSCALE("tailscale", "Tailscale"),
+        RELAY("relay", "クラウド中継"),
         DISCONNECTED("disconnected", "未接続"),
     }
 
@@ -76,6 +77,7 @@ object Protocol {
         val port: Int,
         val pairToken: String,
         val certFingerprint: String,
+        val relayUrl: String? = null,
     )
 
     data class PairRequest(
@@ -84,7 +86,6 @@ object Protocol {
         val deviceName: String,
         val androidPort: Int,
         val androidCertFingerprint: String,
-        val tailscaleIp: String?,
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("pairToken", pairToken)
@@ -92,7 +93,6 @@ object Protocol {
             put("deviceName", deviceName)
             put("androidPort", androidPort)
             put("androidCertFingerprint", androidCertFingerprint)
-            put("tailscaleIp", tailscaleIp ?: JSONObject.NULL)
         }
     }
 
@@ -100,7 +100,7 @@ object Protocol {
         val authToken: String,
         val pcId: String,
         val pcName: String,
-        val pcTailscaleIp: String?,
+        val relayUrl: String? = null,
     ) {
         companion object {
             fun fromJson(json: JSONObject): PairResponse {
@@ -114,7 +114,7 @@ object Protocol {
                     authToken = authToken,
                     pcId = pcId,
                     pcName = pcName,
-                    pcTailscaleIp = json.optNullableString("pcTailscaleIp"),
+                    relayUrl = normalizeHttpUrl(json.optNullableString("relayUrl"))?.trimEnd('/'),
                 )
             }
         }
@@ -158,12 +158,10 @@ object Protocol {
     data class KnockResponse(
         val ok: Boolean = true,
         val androidPort: Int = ANDROID_PORT,
-        val tailscaleIp: String?,
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("ok", ok)
             put("androidPort", androidPort)
-            put("tailscaleIp", tailscaleIp ?: JSONObject.NULL)
         }
     }
 
@@ -769,14 +767,18 @@ object Protocol {
         }
 
         val hostsArray = json.optJSONArray("hosts")
-            ?: throw IllegalArgumentException("接続先ホスト一覧がありません")
         val hosts = buildList {
-            for (i in 0 until hostsArray.length()) {
-                val h = hostsArray.optString(i).trim()
-                if (h.isNotEmpty() && h !in this) add(h)
+            if (hostsArray != null) {
+                for (i in 0 until hostsArray.length()) {
+                    val h = hostsArray.optString(i).trim()
+                    if (h.isNotEmpty() && h !in this) add(h)
+                }
             }
         }
-        require(hosts.isNotEmpty()) { "接続先ホストが1件も指定されていません" }
+        val relayUrl = normalizeHttpUrl(json.optNullableString("relayUrl"))?.trimEnd('/')
+        require(hosts.isNotEmpty() || relayUrl != null) {
+            "接続先ホストまたは中継サーバー URL が指定されていません"
+        }
 
         return PairingPayload(
             version = version,
@@ -786,6 +788,7 @@ object Protocol {
             port = port,
             pairToken = pairToken,
             certFingerprint = fingerprint,
+            relayUrl = relayUrl,
         )
     }
 
@@ -818,7 +821,6 @@ object Protocol {
         transport: TransportType,
         isMetered: Boolean,
         androidPort: Int = ANDROID_PORT,
-        tailscaleIp: String?,
     ): String = JSONObject().apply {
         put("type", "hello")
         put("deviceId", deviceId)
@@ -826,18 +828,15 @@ object Protocol {
         put("transport", transport.wireValue)
         put("isMetered", isMetered)
         put("androidPort", androidPort)
-        put("tailscaleIp", tailscaleIp ?: JSONObject.NULL)
     }.toString()
 
     fun buildNetworkStatusJson(
         transport: TransportType,
         isMetered: Boolean,
-        tailscaleIp: String?,
     ): String = JSONObject().apply {
         put("type", "network_status")
         put("transport", transport.wireValue)
         put("isMetered", isMetered)
-        put("tailscaleIp", tailscaleIp ?: JSONObject.NULL)
     }.toString()
 
     fun buildPhotoAddedJson(item: PhotoItem): String = JSONObject().apply {

@@ -98,6 +98,9 @@ export const AdbStatusChip: React.FC<AdbStatusChipProps> = ({
               <span>scrcpy</span>
               <span>{status.installed ? '導入済み' : '未検出'}</span>
             </div>
+            <div className="text-13 muted">
+              ※ β版機能は同一 Wi-Fi / テザリング / USB 接続時のみ利用できます。
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
               <button type="button" className="btn pri" disabled={refreshing} onClick={onRefresh}>
                 {refreshing ? '確認中...' : '状態を再確認'}

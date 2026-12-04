@@ -804,7 +804,7 @@ export class ScrcpyUhidSession {
       // 既定値を維持
     }
 
-    // 2. scrcpy-server 5.0.1 を端末へ配置（サイズ一致時は転送スキップして Tailscale 接続を高速化）
+    // 2. scrcpy-server 5.0.1 を端末へ配置（サイズ一致時は転送スキップしてワイヤレス接続を高速化）
     let needPush = true;
     try {
       const localSize = fs.statSync(this.scrcpyServerPath).size;

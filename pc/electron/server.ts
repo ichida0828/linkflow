@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import https from 'node:https';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import { RELAY_VIRTUAL_HOST } from './client';
 import {
   CLIPBOARD_IMAGE_MAX_BYTES,
   CLIPBOARD_TEXT_MAX_BYTES,
@@ -53,7 +54,6 @@ import type { ReceiveFileResult, TransferManager } from './transfer';
 import type { PairedDeviceInfo } from './types';
 
 export interface LinkFlowServerCallbacks {
-  getPcTailscaleIp?: () => string | null;
   onPaired?: (device: PairedDeviceInfo, remoteIp: string | null) => void;
   onFileReceived?: (info: {
     transferId: string;
@@ -79,6 +79,7 @@ export interface LinkFlowServerCallbacks {
   // Phase 3 コールバック
   onPhoneScreenState?: (msg: PhoneScreenStateMessage) => void;
   onPhoneScreenFrame?: (frame: { width: number; height: number; jpegBuffer: Buffer }) => void;
+  onPcScreenFrame?: (packedFrame: Buffer) => void;
 }
 
 export interface LinkFlowServerOptions {
@@ -193,6 +194,8 @@ export class LinkFlowServer {
   private pcScreenSockets = new Set<WebSocket>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private boundPort: number | null = null;
+  private relaySender: ((rawText: string) => boolean) | null = null;
+  private externalPcScreenSubscriber = false;
 
   constructor(options: LinkFlowServerOptions) {
     this.port = options.port ?? PC_SERVER_PORT;
@@ -206,7 +209,31 @@ export class LinkFlowServer {
     if (this.pcScreenStreamer) {
       this.pcScreenStreamer.setFrameListener((packedFrame) => {
         this.broadcastPcScreenFrame(packedFrame);
+        this.callbacks.onPcScreenFrame?.(packedFrame);
       });
+    }
+  }
+
+  setRelaySender(sender: ((rawText: string) => boolean) | null): void {
+    this.relaySender = sender;
+  }
+
+  setExternalPcScreenSubscriber(active: boolean): void {
+    this.externalPcScreenSubscriber = active;
+    this.updatePcScreenSubscribers();
+  }
+
+  /**
+   * クラウド中継など外部経路から受信した WS JSON テキストメッセージを処理する。
+   */
+  dispatchExternalWsMessage(rawText: string): void {
+    try {
+      const msg = JSON.parse(rawText) as WsMessage;
+      this.handleWsMessage(msg, RELAY_VIRTUAL_HOST, (replyText) => {
+        this.relaySender?.(replyText);
+      });
+    } catch {
+      // 不正 JSON メッセージは無視
     }
   }
 
@@ -315,6 +342,7 @@ export class LinkFlowServer {
       }
     }
     this.pcScreenSockets.clear();
+    this.externalPcScreenSubscriber = false;
     this.pcScreenStreamer?.setSubscriberCount(0);
 
     if (this.wss) {
@@ -356,6 +384,9 @@ export class LinkFlowServer {
         ws.send(serialized);
         sent = true;
       }
+    }
+    if (!sent && this.relaySender) {
+      return this.relaySender(serialized);
     }
     return sent;
   }
@@ -486,6 +517,9 @@ export class LinkFlowServer {
         activeCount += 1;
       }
     }
+    if (this.externalPcScreenSubscriber) {
+      activeCount += 1;
+    }
     this.pcScreenStreamer.setSubscriberCount(activeCount);
   }
 
@@ -594,7 +628,11 @@ export class LinkFlowServer {
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
         const msg = JSON.parse(text) as WsMessage;
-        this.handleWsMessage(ws, msg, remoteIp);
+        this.handleWsMessage(msg, remoteIp, (replyText) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(replyText);
+          }
+        });
       } catch {
         // 不正 JSON メッセージは無視
       }
@@ -612,23 +650,33 @@ export class LinkFlowServer {
     });
   }
 
-  private handleWsMessage(ws: WebSocket, msg: WsMessage, remoteIp: string | null): void {
+  private handleWsMessage(
+    msg: WsMessage,
+    remoteIp: string | null,
+    reply?: (rawText: string) => void
+  ): void {
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
     switch (msg.type) {
       case 'hello': {
         this.security.updatePairedDeviceNetwork({
           androidPort: typeof msg.androidPort === 'number' ? msg.androidPort : undefined,
-          tailscaleIp: msg.tailscaleIp !== undefined ? msg.tailscaleIp : undefined,
-          lastLanIp: msg.transport === 'lan' || msg.transport === 'tethering' ? remoteIp : undefined
+          lastLanIp:
+            (msg.transport === 'lan' || msg.transport === 'tethering') &&
+            remoteIp !== RELAY_VIRTUAL_HOST
+              ? remoteIp
+              : undefined
         });
         this.callbacks.onWsHello?.(msg, remoteIp);
         break;
       }
       case 'network_status': {
         this.security.updatePairedDeviceNetwork({
-          tailscaleIp: msg.tailscaleIp !== undefined ? msg.tailscaleIp : undefined,
-          lastLanIp: msg.transport === 'lan' || msg.transport === 'tethering' ? remoteIp : undefined
+          lastLanIp:
+            (msg.transport === 'lan' || msg.transport === 'tethering') &&
+            remoteIp !== RELAY_VIRTUAL_HOST
+              ? remoteIp
+              : undefined
         });
         this.callbacks.onWsNetworkStatus?.(msg, remoteIp);
         break;
@@ -650,9 +698,7 @@ export class LinkFlowServer {
           type: 'pong',
           ts: typeof msg.ts === 'number' ? msg.ts : Date.now()
         };
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(pong));
-        }
+        reply?.(JSON.stringify(pong));
         break;
       }
       case 'pong': {
@@ -706,12 +752,10 @@ export class LinkFlowServer {
           }
           void Promise.resolve(this.callbacks.onRemoteInput?.(msg)).catch((err: unknown) => {
             console.error('[LinkFlow] remote_input error:', err);
-            if (ws.readyState === WebSocket.OPEN) {
-              const rawMsg = err instanceof Error ? err.message : 'リモコン入力の実行に失敗しました';
-              const message = rawMsg.slice(0, 200);
-              const errorPayload: WsMessage = { type: 'remote_input_error', message };
-              ws.send(JSON.stringify(errorPayload));
-            }
+            const rawMsg = err instanceof Error ? err.message : 'リモコン入力の実行に失敗しました';
+            const message = rawMsg.slice(0, 200);
+            const errorPayload: WsMessage = { type: 'remote_input_error', message };
+            reply?.(JSON.stringify(errorPayload));
           });
         }
         break;
@@ -838,15 +882,13 @@ export class LinkFlowServer {
     const identity = this.security.getOrCreateIdentity();
     const authToken = this.security.generateAuthToken();
     const remoteIp = extractRemoteIp(req.socket.remoteAddress);
-    const tailscaleIp = typeof parsed.tailscaleIp === 'string' && parsed.tailscaleIp ? parsed.tailscaleIp : null;
 
     const paired: PairedDeviceInfo = {
       deviceId: parsed.deviceId,
       deviceName: parsed.deviceName,
       androidPort: parsed.androidPort,
       androidCertFingerprint: parsed.androidCertFingerprint,
-      tailscaleIp,
-      lastLanIp: remoteIp && remoteIp !== tailscaleIp ? remoteIp : null,
+      lastLanIp: remoteIp,
       authToken,
       pairedAt: Date.now()
     };
@@ -854,12 +896,10 @@ export class LinkFlowServer {
     this.security.savePairedDevice(paired);
     this.callbacks.onPaired?.(paired, remoteIp);
 
-    const pcTailscaleIp = this.callbacks.getPcTailscaleIp?.() ?? null;
     const response: PairResponse = {
       authToken,
       pcId: identity.pcId,
-      pcName: identity.pcName,
-      pcTailscaleIp
+      pcName: identity.pcName
     };
     sendJson(res, 200, response);
   }
