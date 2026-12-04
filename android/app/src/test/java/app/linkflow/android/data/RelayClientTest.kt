@@ -86,10 +86,11 @@ class RelayClientTest {
     @Test
     fun relayClient_handlesE2eWsScreenAndBidirectionalChunkedHttpTunnel() = runBlocking {
         val keys = RelayCrypto.deriveKeys(authToken)
-        val pcCipher = RelayCrypto.RelayCipher(
-            e2eKey = keys.e2eKey,
-            outboundDirection = RelayCrypto.DIR_PC_TO_ANDROID,
-            inboundDirection = RelayCrypto.DIR_ANDROID_TO_PC,
+        // モック PC 側の E2E セッション（Android からの HELLO に返信してハンドシェイクを完了させる）
+        val pcCipher = RelayCrypto.RelaySession(
+            helloMacKey = keys.helloMacKey,
+            baseKey = keys.baseKey,
+            localRole = RelayCrypto.ROLE_PC,
         )
 
         val peerOnlineReady = CompletableDeferred<Unit>()
@@ -123,7 +124,12 @@ class RelayClientTest {
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        val plain = pcCipher.decrypt(bytes.toByteArray())
+                        val packet = bytes.toByteArray()
+                        if (RelayCrypto.looksLikeHello(packet)) {
+                            pcCipher.handleHello(packet).reply?.let { webSocket.send(it.toByteString()) }
+                            return
+                        }
+                        val plain = pcCipher.decrypt(packet)
                         val frame = RelayCrypto.unpackFrame(plain)
                         when (frame.type) {
                             RelayCrypto.FRAME_WS_JSON -> {
@@ -365,6 +371,88 @@ class RelayClientTest {
             assertEquals("Bearer ${keys.authProof}", upgradeReq.getHeader("Authorization"))
         } finally {
             runCatching { serverWsRef?.close(1000, "test_done") }
+            relayClient.close()
+            loopJob.cancel()
+            kotlinx.coroutines.withTimeoutOrNull(1_000L) { loopJob.join() }
+        }
+    }
+
+    @Test
+    fun relayClient_isNotConnectedUntilHandshakeCompletes() = runBlocking {
+        val keys = RelayCrypto.deriveKeys(authToken)
+        val pcSession = RelayCrypto.RelaySession(
+            helloMacKey = keys.helloMacKey,
+            baseKey = keys.baseKey,
+            localRole = RelayCrypto.ROLE_PC,
+        )
+        val helloReceived = CompletableDeferred<ByteArray>()
+        val serverWsDeferred = CompletableDeferred<WebSocket>()
+        val dataFromAndroid = CopyOnWriteArrayList<String>()
+
+        mockRelayServer.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        serverWsDeferred.complete(webSocket)
+                        webSocket.send("""{"relay":"status","peerOnline":true}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        val packet = bytes.toByteArray()
+                        if (RelayCrypto.looksLikeHello(packet)) {
+                            helloReceived.complete(packet)
+                            return
+                        }
+                        val plain = runCatching { pcSession.decrypt(packet) }.getOrNull() ?: return
+                        val frame = RelayCrypto.unpackFrame(plain)
+                        if (frame.type == RelayCrypto.FRAME_WS_JSON) {
+                            dataFromAndroid.add(String(frame.payload, StandardCharsets.UTF_8))
+                        }
+                    }
+                },
+            ),
+        )
+
+        val onlineEvents = CopyOnWriteArrayList<Boolean>()
+        val relayClient = RelayClient(
+            relayUrl = mockRelayServer.url("/").toString().trimEnd('/'),
+            authToken = authToken,
+            tlsIdentityProvider = { localIdentity },
+            localPortProvider = { localServer.listeningPort },
+            onWsJsonReceived = {},
+            onPeerOnlineChanged = { onlineEvents.add(it) },
+        )
+        val loopJob = launch { relayClient.connectAndWait() }
+
+        try {
+            // Android から HELLO（seen=0）が届く。PC がまだ返信していないので通信不可
+            val hello = withTimeout(5_000L) { helloReceived.await() }
+            val parsed = RelayCrypto.parseHello(keys.helloMacKey, hello, RelayCrypto.ROLE_ANDROID)
+            assertTrue(parsed != null)
+            assertArrayEquals(ByteArray(32), parsed!!.seenPeerNonce)
+            assertEquals(false, relayClient.isPeerOnline())
+            assertEquals(RelayClient.RelayState.WAITING_PEER, relayClient.currentStatus().state)
+            assertEquals(false, relayClient.sendWsJson("""{"type":"early"}"""))
+            assertTrue(onlineEvents.isEmpty())
+
+            // PC が HELLO に返信すると確立し、以後は送信できる
+            val reply = pcSession.handleHello(hello).reply!!
+            serverWsDeferred.await().send(reply.toByteString(0, reply.size))
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!relayClient.isPeerOnline() && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10L)
+            }
+            assertTrue(relayClient.isPeerOnline())
+            assertEquals(RelayClient.RelayState.CONNECTED, relayClient.currentStatus().state)
+            assertEquals(listOf(true), onlineEvents.toList())
+            assertTrue(relayClient.sendWsJson("""{"type":"after"}"""))
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (dataFromAndroid.isEmpty() && System.currentTimeMillis() < deadline2) {
+                kotlinx.coroutines.delay(10L)
+            }
+            assertEquals(listOf("""{"type":"after"}"""), dataFromAndroid.toList())
+        } finally {
+            runCatching { serverWsDeferred.getCompleted().close(1000, "test_done") }
             relayClient.close()
             loopJob.cancel()
             kotlinx.coroutines.withTimeoutOrNull(1_000L) { loopJob.join() }

@@ -10,10 +10,12 @@ import {
   packRelayChunkFrame,
   packRelayFrame,
   packRelayJsonFrame,
-  RELAY_DIRECTION_PC_TO_ANDROID,
   RELAY_FRAME_TYPES,
+  RELAY_HELLO_PACKET_BYTES,
+  RELAY_HELLO_TYPE,
   RELAY_HTTP_CHUNK_MAX_BYTES,
-  RelayCipher,
+  RELAY_ROLE_PC,
+  RelaySession,
   unpackRelayChunkPayload,
   unpackRelayFrame
 } from './relayCrypto';
@@ -255,7 +257,8 @@ export class RelayTunnelClient {
   private readonly relayUrl: string;
   private readonly roomId: string;
   private readonly authProof: string;
-  private readonly e2eKey: Buffer;
+  private readonly helloMacKey: Buffer;
+  private readonly baseKey: Buffer;
   private readonly getLocalPcPort: () => number;
   private readonly getPcCertFingerprint: () => string;
   private readonly requestTimeoutMs: number;
@@ -270,7 +273,10 @@ export class RelayTunnelClient {
   >;
 
   private ws: WebSocket | null = null;
-  private cipher: RelayCipher | null = null;
+  /** 現在の WebSocket 接続に紐づく E2E セッション（接続ごとに新しい nonce で作り直す） */
+  private session: RelaySession | null = null;
+  /** onPeerOnlineChange で最後に通知した値（= ハンドシェイク完了済みで通信可能か） */
+  private reportedOnline = false;
   private pingTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private backoffMs: number;
@@ -287,7 +293,8 @@ export class RelayTunnelClient {
     const creds = deriveRelayCredentials(options.authToken);
     this.roomId = creds.roomId;
     this.authProof = creds.authProof;
-    this.e2eKey = creds.e2eKey;
+    this.helloMacKey = creds.helloMacKey;
+    this.baseKey = creds.baseKey;
 
     this.getLocalPcPort =
       typeof options.localPcPort === 'function' ? options.localPcPort : () => options.localPcPort as number;
@@ -332,8 +339,9 @@ export class RelayTunnelClient {
     return this.peerOnline;
   }
 
+  /** WS が開いていて、相手がオンラインで、かつ E2E ハンドシェイクが完了している */
   isConnected(): boolean {
-    return this.isWsOpen() && this.peerOnline;
+    return this.isWsOpen() && this.peerOnline && this.session?.isEstablished === true;
   }
 
   start(): void {
@@ -348,8 +356,11 @@ export class RelayTunnelClient {
     this.clearTimers();
     this.clearPendingTransfers('リレートンネルを停止しました。');
 
-    const prevPeer = this.peerOnline;
+    const prevPeer = this.reportedOnline;
     this.peerOnline = false;
+    this.reportedOnline = false;
+    this.session?.dropSession();
+    this.session = null;
 
     const currentWs = this.ws;
     this.ws = null;
@@ -378,11 +389,11 @@ export class RelayTunnelClient {
    * リレー経由で WS_JSON テキストメッセージを送信する。
    */
   sendWsJson(payload: unknown): boolean {
-    if (!this.isConnected() || !this.ws || !this.cipher) return false;
+    if (!this.isConnected() || !this.ws || !this.session) return false;
     try {
       const jsonText = typeof payload === 'string' ? payload : JSON.stringify(payload);
       const frame = packRelayFrame(RELAY_FRAME_TYPES.WS_JSON, Buffer.from(jsonText, 'utf8'));
-      const encrypted = this.cipher.encrypt(frame);
+      const encrypted = this.session.encrypt(frame);
       this.ws.send(encrypted, { binary: true });
       return true;
     } catch {
@@ -394,11 +405,11 @@ export class RelayTunnelClient {
    * リレー経由で PC 画面フレーム (`[u32be w][u32be h][JPEG]`) を送信する。
    */
   sendPcScreenFrame(packedScreenFrame: Buffer): boolean {
-    if (!this.isConnected() || !this.ws || !this.cipher) return false;
+    if (!this.isConnected() || !this.ws || !this.session) return false;
     if (this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return false;
     try {
       const frame = packRelayFrame(RELAY_FRAME_TYPES.PC_SCREEN_FRAME, packedScreenFrame);
-      const encrypted = this.cipher.encrypt(frame);
+      const encrypted = this.session.encrypt(frame);
       this.ws.send(encrypted, { binary: true });
       return true;
     } catch {
@@ -410,7 +421,7 @@ export class RelayTunnelClient {
    * リレー経由で Android 側 LocalHttpServer へ HTTP リクエストを送信し応答を待つ。
    */
   sendHttpRequest(params: RelayHttpRequestParams): Promise<RelayHttpResponseResult> {
-    if (!this.isWsOpen() || !this.peerOnline || !this.ws || !this.cipher) {
+    if (!this.isConnected() || !this.ws || !this.session) {
       return Promise.reject(new Error('クラウド中継経由でスマートフォンに接続されていません。'));
     }
 
@@ -497,10 +508,11 @@ export class RelayTunnelClient {
   }
 
   private sendEncryptedFrame(frame: Buffer): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.cipher) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.session) {
       throw new Error('リレー WebSocket が開いていません。');
     }
-    const packet = this.cipher.encrypt(frame);
+    // セッション未確立の場合は encrypt が例外を投げる（静的鍵では暗号化しない）
+    const packet = this.session.encrypt(frame);
     this.ws.send(packet, { binary: true });
   }
 
@@ -517,10 +529,13 @@ export class RelayTunnelClient {
     }
 
     this.setState('connecting', null);
-    this.cipher = new RelayCipher({
-      e2eKey: this.e2eKey,
-      localDirection: RELAY_DIRECTION_PC_TO_ANDROID
+    // 接続ごとに新しい 32 バイト nonce でセッションを作る（再接続で必ず変わる）
+    this.session = new RelaySession({
+      helloMacKey: this.helloMacKey,
+      baseKey: this.baseKey,
+      localRole: RELAY_ROLE_PC
     });
+    this.reportedOnline = false;
 
     const ws = new WebSocket(wsUrl, {
       headers: {
@@ -570,9 +585,11 @@ export class RelayTunnelClient {
       this.clearTimers();
       this.clearPendingTransfers('リレー接続が切断されました。');
 
-      const wasPeerOnline = this.peerOnline;
+      const wasReportedOnline = this.reportedOnline;
       this.peerOnline = false;
-      if (wasPeerOnline) {
+      this.reportedOnline = false;
+      this.session?.dropSession();
+      if (wasReportedOnline) {
         this.callbacks.onPeerOnlineChange?.(false);
       }
 
@@ -609,23 +626,70 @@ export class RelayTunnelClient {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     const obj = parsed as Record<string, unknown>;
     if (obj.relay === 'status' && typeof obj.peerOnline === 'boolean') {
-      const changed = this.peerOnline !== obj.peerOnline;
       this.peerOnline = obj.peerOnline;
-      this.setState(obj.peerOnline ? 'connected' : 'waiting_peer', null);
-      if (changed) {
-        this.callbacks.onPeerOnlineChange?.(obj.peerOnline);
+      if (obj.peerOnline) {
+        // 相手がオンラインになったら HELLO を送ってハンドシェイクを始める
+        this.sendHello();
+      } else {
+        // 相手が落ちたらセッションを破棄（古い鍵・相手 nonce は使い回さない）
+        this.session?.dropSession();
       }
-      if (!obj.peerOnline) {
+      this.refreshConnectivity();
+    }
+  }
+
+  /** 現在の相手 nonce（未知なら 0 埋め）を添えて HELLO を送る。 */
+  private sendHello(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.session) return;
+    try {
+      this.ws.send(this.session.createHello(), { binary: true });
+    } catch {
+      // 送信失敗は無視（切断時に再接続される）
+    }
+  }
+
+  /**
+   * 「相手オンライン」かつ「ハンドシェイク完了」のときだけ通信可能（connected）とみなし、状態と通知を更新する。
+   */
+  private refreshConnectivity(): void {
+    const usable = this.peerOnline && this.session?.isEstablished === true;
+    if (this.isWsOpen()) {
+      this.setState(usable ? 'connected' : 'waiting_peer', null);
+    }
+    if (usable !== this.reportedOnline) {
+      this.reportedOnline = usable;
+      if (!usable) {
         this.clearPendingTransfers('相手端末がリレーから切断されました。');
       }
+      this.callbacks.onPeerOnlineChange?.(usable);
     }
   }
 
   private handleEncryptedBinaryMessage(packet: Buffer): void {
-    if (!this.cipher) return;
+    if (!this.session) return;
+
+    // HELLO パケット（ハンドシェイク）
+    if (packet.length === RELAY_HELLO_PACKET_BYTES && packet[1] === RELAY_HELLO_TYPE) {
+      const result = this.session.handleHello(packet);
+      if (!result.valid) return;
+      if (result.reply && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(result.reply, { binary: true });
+        } catch {
+          // 送信失敗は無視
+        }
+      }
+      if (result.newSession) {
+        // 新セッションに切り替わったので、旧セッションの途中経過は破棄する
+        this.clearPendingTransfers('E2E セッションが切り替わりました。');
+      }
+      this.refreshConnectivity();
+      return;
+    }
+
     let plaintext: Buffer;
     try {
-      plaintext = this.cipher.decrypt(packet);
+      plaintext = this.session.decrypt(packet);
     } catch {
       // 復号・リプレイ・方向検証失敗パケットは破棄
       return;
@@ -872,7 +936,7 @@ export class RelayTunnelClient {
   }
 
   private sendInboundHttpError(id: string, message: string): void {
-    if (!this.isWsOpen() || !this.cipher) return;
+    if (!this.isWsOpen() || !this.session) return;
     try {
       this.sendEncryptedFrame(
         packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_ERR, { id, message })
@@ -910,7 +974,7 @@ export class RelayTunnelClient {
         body
       );
 
-      if (!this.isWsOpen() || !this.cipher) return;
+      if (!this.isWsOpen() || !this.session) return;
 
       this.sendEncryptedFrame(
         packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_RES_START, {

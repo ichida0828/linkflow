@@ -386,7 +386,9 @@ Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボ�
 ### 10.1 ゼロ知識鍵導出（`authToken` は中継へ一切送信しない）
 - `roomId`（64桁小文字 hex）= `HMAC-SHA256(key = authTokenBytes, data = UTF8("linkflow-relay-room-v1"))`
 - `authProof`（64桁小文字 hex）= `HMAC-SHA256(key = authTokenBytes, data = UTF8("linkflow-relay-auth-v1"))`
-- `e2eKey`（32 bytes）= `HKDF-SHA256(ikm = authTokenBytes, salt = UTF8("linkflow-e2e-v1"), info = UTF8("aes-256-gcm"), len = 32)`
+- `helloMacKey`（32 bytes）= `HKDF-SHA256(ikm = authTokenBytes, salt = 空, info = UTF8("linkflow-relay-hello-v2"), len = 32)`
+- `baseKey`（32 bytes）= `HKDF-SHA256(ikm = authTokenBytes, salt = 空, info = UTF8("linkflow-relay-base-v2"), len = 32)`
+- 実際のデータ暗号化鍵は `baseKey` から接続ごとに導出するセッション鍵（10.3 参照）。v1 の固定鍵 `e2eKey` は廃止した。`roomId` / `authProof` の導出は v1 から不変（中継サーバーは変更不要）。
 
 ### 10.2 中継サーバー WebSocket エンドポイント（`linkflow/relay/`）
 - `GET /health`: `200 OK` JSON `{"ok":true,"service":"linkflow-relay","version":1}`（PC 側の接続診断で使用）
@@ -397,13 +399,24 @@ Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボ�
   - 在室通知（テキスト JSON）: `{"relay":"status","peerOnline":true|false}`
   - バイナリ中継: 受信バイナリ（上限 2 MiB、超過は `1009` 切断）を相手 `role` へ無改変転送。
 
-### 10.3 E2E バイナリパケット形式（AES-256-GCM）
-- `[0]`: `version = 0x01`
-- `[1]`: `direction`（`0x00` = PC → Android、`0x01` = Android → PC）
-- `[2..13]`: `nonce`（12 bytes = `4B sessionPrefix` 乱数 + `8B Big-Endian counter` 1, 2, ...）
-- `[14..len-17]`: AES-256-GCM 暗号文（AAD = `[version, direction]` の 2 バイト）
-- `[len-16..len-1]`: AES-256-GCM 認証タグ（16 bytes）
-- 受信側リプレイ防止: `(sessionPrefixHex)` ごとに最後に受理した `counter` を記録し、`counter <= lastCounter`、バージョン不一致、方向不一致、認証タグ検証失敗はすべて破棄する。
+### 10.3 E2E プロトコル v2（HELLO ハンドシェイク + 方向別セッション鍵 + AES-256-GCM）
+
+v1 は全接続・両方向で同一の静的鍵を使っていたため、(1) 何度も再接続すると nonce が衝突しうる、(2) 悪意ある中継が過去のセッションをまるごと再生できる、という弱点があった。v2 では接続ごとに鍵を変え、方向ごとに鍵を分ける。**v1 とは互換性がない**（Android 1.0.3 以降と PC の同時更新が必要。版 `0x01` のパケットは拒否する）。
+
+**セッション鍵**: 各側は中継 WebSocket を開くたびに 32 バイトの乱数 `localNonce` を生成する（再接続のたびに作り直す）。両者の nonce が揃ったら、`salt = N_pc || N_android`（64 バイト、常に PC の nonce が先）として次を導出する。
+- `kPcToAndroid = HKDF-SHA256(ikm = baseKey, salt, info = UTF8("linkflow-relay-pc-to-android-v2"), 32)`
+- `kAndroidToPc = HKDF-SHA256(ikm = baseKey, salt, info = UTF8("linkflow-relay-android-to-pc-v2"), 32)`
+- 各側は送信に自分向きの鍵、受信に相手向きの鍵を使う。
+
+**HELLO パケット**（バイナリ WS フレーム、99 バイト）: `[0x02][0xF0][role: 0x00=pc / 0x01=android][myNonce 32B][seenPeerNonce 32B（未知なら全 0）][HMAC-SHA256(helloMacKey, 先頭 67 バイト) 32B]`。MAC は定数時間比較で検証し、MAC 不正・role 不正（相手の role でない）・長さ不正は無視する。
+
+**ハンドシェイク規則**（ループしない）:
+1. 中継から `peerOnline: true` を受けたら `HELLO(myNonce, seen = 把握済みの相手 nonce または 0)` を送る。
+2. 有効な相手 HELLO(peerN, seenMine) を受けたら、peerN が保存済みの相手 nonce と異なる場合に限り、保存してセッション鍵を導出し直し、送受信カウンタを両方リセットする。そのうえで `seenMine != myNonce` なら `HELLO(myNonce, peerN)` を返信する（等しければ返信しない）。
+3. 中継から `peerOnline: false` を受けた、または自分の WS が閉じたら、相手 nonce とセッション鍵を破棄する。
+4. セッション確立前はデータを送らず、「接続済み」とも扱わない。
+
+**DATA パケット**: `[0x02][direction: 0x00=PC→Android / 0x01=Android→PC][12B nonce = 4B のゼロ + 8B Big-Endian counter（1 から）][AES-256-GCM 暗号文][16B 認証タグ]`、AAD = 先頭 2 バイト。受信側は方向が相手側であること、counter が現セッションの最後に受理した値より大きいことを要求し、GCM 認証に成功したときだけ counter を更新する。旧セッションのパケットは鍵が異なるため認証に失敗して捨てられる。
 
 ### 10.4 復号後の内部多重化フレーム（`[1B frameType][payload...]`）
 - `0x01` (`WS_JSON`): 既存のメイン WebSocket メッセージ（UTF-8 JSON）

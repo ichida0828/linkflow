@@ -3,6 +3,7 @@ package app.linkflow.android.data
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -10,14 +11,19 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * クラウド中継（Relay）向けの鍵導出・AES-256-GCM E2E 暗号化/復号・内部フレーム変換。
- * PC 側 (pc/electron/relayCrypto.ts) とバイナリレベルで 100% 互換。
+ * クラウド中継（Relay）向けの鍵導出・HELLO ハンドシェイク・AES-256-GCM E2E 暗号化/復号・内部フレーム変換。
+ * PC 側 (pc/electron/relayCrypto.ts) とバイナリレベルで 100% 互換（プロトコル v2）。
  */
 object RelayCrypto {
 
-    const val PROTOCOL_VERSION: Byte = 0x01
+    const val PROTOCOL_VERSION: Byte = 0x02
     const val DIR_PC_TO_ANDROID: Byte = 0x00
     const val DIR_ANDROID_TO_PC: Byte = 0x01
+
+    /** HELLO パケットの種別バイト（ヘッダ 2 バイト目） */
+    const val HELLO_TYPE: Byte = 0xF0.toByte()
+    const val ROLE_PC: Byte = 0x00
+    const val ROLE_ANDROID: Byte = 0x01
 
     const val FRAME_WS_JSON: Byte = 0x01
     const val FRAME_PC_SCREEN_CTRL: Byte = 0x02
@@ -33,13 +39,19 @@ object RelayCrypto {
     const val MAX_HTTP_CHUNK_BYTES = 512 * 1024
 
     private const val HEADER_BYTES = 2
-    private const val SESSION_PREFIX_BYTES = 4
     private const val COUNTER_BYTES = 8
-    private const val NONCE_BYTES = SESSION_PREFIX_BYTES + COUNTER_BYTES // 12 bytes
+    private const val NONCE_BYTES = 12
     private const val GCM_TAG_BYTES = 16
     private const val GCM_TAG_BITS = 128
     private const val MIN_PACKET_BYTES = HEADER_BYTES + NONCE_BYTES + GCM_TAG_BYTES
-    private const val MAX_TRACKED_SESSIONS = 32
+
+    /** 接続ごとのランダム nonce 長 */
+    const val SESSION_NONCE_BYTES = 32
+    private const val HELLO_MAC_BYTES = 32
+
+    /** HELLO パケット長: 2(ヘッダ) + 1(role) + 32 + 32 + 32(MAC) = 99（MAC 対象は先頭 67 bytes） */
+    const val HELLO_PACKET_BYTES = 3 + SESSION_NONCE_BYTES * 2 + HELLO_MAC_BYTES
+    private const val HELLO_MAC_INPUT_BYTES = HELLO_PACKET_BYTES - HELLO_MAC_BYTES
 
     private val AUTH_TOKEN_REGEX = Regex("^[0-9a-f]{64}$")
     private val secureRandom = SecureRandom()
@@ -47,23 +59,52 @@ object RelayCrypto {
     data class RelayKeys(
         val roomId: String,
         val authProof: String,
-        val e2eKey: ByteArray,
+        /** HELLO パケットの HMAC 鍵 */
+        val helloMacKey: ByteArray,
+        /** セッション鍵導出の基底鍵 */
+        val baseKey: ByteArray,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is RelayKeys) return false
             return roomId == other.roomId &&
                 authProof == other.authProof &&
-                e2eKey.contentEquals(other.e2eKey)
+                helloMacKey.contentEquals(other.helloMacKey) &&
+                baseKey.contentEquals(other.baseKey)
         }
 
         override fun hashCode(): Int {
             var result = roomId.hashCode()
             result = 31 * result + authProof.hashCode()
-            result = 31 * result + e2eKey.contentHashCode()
+            result = 31 * result + helloMacKey.contentHashCode()
+            result = 31 * result + baseKey.contentHashCode()
             return result
         }
     }
+
+    /** 検証済み HELLO の中身 */
+    class ParsedHello(
+        val role: Byte,
+        val nonce: ByteArray,
+        /** 相手が把握している「自分の nonce」（未知なら全 0） */
+        val seenPeerNonce: ByteArray,
+    )
+
+    /** セッション鍵（方向別） */
+    class SessionKeys(
+        val pcToAndroid: ByteArray,
+        val androidToPc: ByteArray,
+    )
+
+    /** HELLO 処理結果 */
+    class HelloResult(
+        /** HELLO が有効（MAC・role・長さが正しい）だったか */
+        val valid: Boolean,
+        /** 新しい peer nonce によりセッション鍵が張り直されたか */
+        val newSession: Boolean,
+        /** 返信すべき HELLO（不要なら null） */
+        val reply: ByteArray?,
+    )
 
     data class RelayFrame(
         val type: Byte,
@@ -100,7 +141,7 @@ object RelayCrypto {
     }
 
     /**
-     * 64 桁 hex の authToken から roomId / authProof / e2eKey を導出する。
+     * 64 桁 hex の authToken から roomId / authProof（v1 から不変）と、v2 の helloMacKey / baseKey を導出する。
      */
     fun deriveKeys(authTokenHex: String): RelayKeys {
         val normalized = authTokenHex.trim().lowercase()
@@ -119,20 +160,69 @@ object RelayCrypto {
             data = "linkflow-relay-auth-v1".toByteArray(StandardCharsets.UTF_8),
         ).toHex()
 
-        // RFC 5869 HKDF-SHA256 1 ブロック: Extract -> Expand
-        val prk = hmacSha256(
-            key = "linkflow-e2e-v1".toByteArray(StandardCharsets.UTF_8),
-            data = authTokenBytes,
-        )
-        val infoPlusCounter = "aes-256-gcm".toByteArray(StandardCharsets.UTF_8) + byteArrayOf(0x01)
-        val e2eKey = hmacSha256(key = prk, data = infoPlusCounter)
-
         return RelayKeys(
             roomId = roomId,
             authProof = authProof,
-            e2eKey = e2eKey,
+            helloMacKey = hkdfSha256(authTokenBytes, ByteArray(0), "linkflow-relay-hello-v2"),
+            baseKey = hkdfSha256(authTokenBytes, ByteArray(0), "linkflow-relay-base-v2"),
         )
     }
+
+    /**
+     * RFC 5869 HKDF-SHA256（出力 32 バイト＝ Expand 1 ブロック）。
+     * salt が空のときは RFC どおり HashLen 個の 0 を salt として扱う（Node の hkdfSync と同じ結果）。
+     */
+    fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: String): ByteArray {
+        val effectiveSalt = if (salt.isEmpty()) ByteArray(32) else salt
+        val prk = hmacSha256(key = effectiveSalt, data = ikm)
+        val infoPlusCounter = info.toByteArray(StandardCharsets.UTF_8) + byteArrayOf(0x01)
+        return hmacSha256(key = prk, data = infoPlusCounter)
+    }
+
+    /** 両者の nonce（PC 側が先頭）から方向別セッション鍵を導出する。 */
+    fun deriveSessionKeys(baseKey: ByteArray, pcNonce: ByteArray, androidNonce: ByteArray): SessionKeys {
+        val salt = pcNonce + androidNonce
+        return SessionKeys(
+            pcToAndroid = hkdfSha256(baseKey, salt, "linkflow-relay-pc-to-android-v2"),
+            androidToPc = hkdfSha256(baseKey, salt, "linkflow-relay-android-to-pc-v2"),
+        )
+    }
+
+    /**
+     * HELLO パケット（99 bytes）を組み立てる。
+     * [0x02][0xF0][role][myNonce 32][seenPeerNonce 32（未知なら全 0）][HMAC-SHA256(helloMacKey, 先頭 67 bytes)]
+     */
+    fun buildHello(helloMacKey: ByteArray, role: Byte, myNonce: ByteArray, seenPeerNonce: ByteArray?): ByteArray {
+        require(myNonce.size == SESSION_NONCE_BYTES) { "nonce は $SESSION_NONCE_BYTES バイトである必要があります" }
+        require(seenPeerNonce == null || seenPeerNonce.size == SESSION_NONCE_BYTES) {
+            "seenPeerNonce は $SESSION_NONCE_BYTES バイトである必要があります"
+        }
+        val body = byteArrayOf(PROTOCOL_VERSION, HELLO_TYPE, role) +
+            myNonce +
+            (seenPeerNonce ?: ByteArray(SESSION_NONCE_BYTES))
+        return body + hmacSha256(helloMacKey, body)
+    }
+
+    /**
+     * HELLO を検証して中身を返す。長さ・版・種別・role・MAC のいずれかが不正なら null（例外は出さない）。
+     */
+    fun parseHello(helloMacKey: ByteArray, packet: ByteArray, expectedPeerRole: Byte): ParsedHello? {
+        if (packet.size != HELLO_PACKET_BYTES) return null
+        if (packet[0] != PROTOCOL_VERSION || packet[1] != HELLO_TYPE) return null
+        if (packet[2] != expectedPeerRole) return null
+        val expectedMac = hmacSha256(helloMacKey, packet.copyOfRange(0, HELLO_MAC_INPUT_BYTES))
+        val actualMac = packet.copyOfRange(HELLO_MAC_INPUT_BYTES, HELLO_PACKET_BYTES)
+        if (!MessageDigest.isEqual(expectedMac, actualMac)) return null
+        return ParsedHello(
+            role = packet[2],
+            nonce = packet.copyOfRange(3, 3 + SESSION_NONCE_BYTES),
+            seenPeerNonce = packet.copyOfRange(3 + SESSION_NONCE_BYTES, 3 + SESSION_NONCE_BYTES * 2),
+        )
+    }
+
+    /** バイト列が HELLO パケットの形（長さ・版・種別）をしているか。MAC 検証は parseHello で行う。 */
+    fun looksLikeHello(packet: ByteArray): Boolean =
+        packet.size == HELLO_PACKET_BYTES && packet[0] == PROTOCOL_VERSION && packet[1] == HELLO_TYPE
 
     fun packFrame(type: Byte, payload: ByteArray): ByteArray {
         val out = ByteArray(1 + payload.size)
@@ -184,8 +274,8 @@ object RelayCrypto {
 
     fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
-    internal fun randomSessionPrefix(): ByteArray =
-        ByteArray(SESSION_PREFIX_BYTES).also { secureRandom.nextBytes(it) }
+    internal fun randomSessionNonce(): ByteArray =
+        ByteArray(SESSION_NONCE_BYTES).also { secureRandom.nextBytes(it) }
 
     private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
@@ -194,128 +284,162 @@ object RelayCrypto {
     }
 
     /**
-     * セッションごとの AES-256-GCM 暗号化/復号およびリプレイ防止を担うステートフル暗号器。
+     * 1 本のリレー WebSocket 接続に対する E2E セッション。
+     * HELLO ハンドシェイクで方向別セッション鍵を導出し、AES-256-GCM で暗号化・復号する。
+     * データパケット: [0x02][direction][12B nonce = 4B 0 + 8B BE counter][ciphertext][16B tag]、AAD = 先頭 2 bytes
+     * 全メソッドは内部ロックで直列化される。
      */
-    class RelayCipher(
-        e2eKey: ByteArray,
-        private val outboundDirection: Byte = DIR_ANDROID_TO_PC,
-        private val inboundDirection: Byte = DIR_PC_TO_ANDROID,
-        sessionPrefix: ByteArray = randomSessionPrefix(),
+    class RelaySession(
+        helloMacKey: ByteArray,
+        baseKey: ByteArray,
+        private val localRole: Byte,
+        localNonce: ByteArray = randomSessionNonce(),
     ) {
-        private val keySpec: SecretKeySpec
-        private val sessionPrefix: ByteArray
+        private val helloMacKey: ByteArray = helloMacKey.copyOf()
+        private val baseKey: ByteArray = baseKey.copyOf()
+        val localNonce: ByteArray = localNonce.copyOf()
+        private val localDirection: Byte
+        private val peerDirection: Byte
         private val lock = Any()
-        private var sendCounter: ULong = 0UL
-        private val lastCounters = LinkedHashMap<String, ULong>()
+        private var peerNonce: ByteArray? = null
+        private var outboundKey: SecretKeySpec? = null
+        private var inboundKey: SecretKeySpec? = null
+        private var txCounter: ULong = 0UL
+        private var lastRxCounter: ULong = 0UL
 
         init {
-            require(e2eKey.size == 32) { "e2eKey は 32 バイトである必要があります" }
-            require(sessionPrefix.size == SESSION_PREFIX_BYTES) {
-                "sessionPrefix は $SESSION_PREFIX_BYTES バイトである必要があります"
+            require(localRole == ROLE_PC || localRole == ROLE_ANDROID) { "role が不正です" }
+            require(localNonce.size == SESSION_NONCE_BYTES) {
+                "localNonce は $SESSION_NONCE_BYTES バイトである必要があります"
             }
-            require(outboundDirection == DIR_PC_TO_ANDROID || outboundDirection == DIR_ANDROID_TO_PC) {
-                "送信方向が不正です"
-            }
-            require(inboundDirection == DIR_PC_TO_ANDROID || inboundDirection == DIR_ANDROID_TO_PC) {
-                "受信方向が不正です"
-            }
-            this.keySpec = SecretKeySpec(e2eKey.copyOf(), "AES")
-            this.sessionPrefix = sessionPrefix.copyOf()
+            localDirection = if (localRole == ROLE_PC) DIR_PC_TO_ANDROID else DIR_ANDROID_TO_PC
+            peerDirection = if (localRole == ROLE_PC) DIR_ANDROID_TO_PC else DIR_PC_TO_ANDROID
         }
 
-        fun encrypt(plaintext: ByteArray): ByteArray {
-            val nonce = synchronized(lock) {
-                sendCounter += 1UL
-                buildNonce(sessionPrefix, sendCounter)
-            }
-            return encryptWithNonce(outboundDirection, nonce, plaintext)
+        /** 相手 nonce が確定し、データを送受信できる状態か */
+        val isEstablished: Boolean
+            get() = synchronized(lock) { peerNonce != null }
+
+        fun getPeerNonce(): ByteArray? = synchronized(lock) { peerNonce?.copyOf() }
+
+        /** 現在把握している相手 nonce（なければ全 0）を seen に入れた HELLO を作る。 */
+        fun createHello(): ByteArray = synchronized(lock) {
+            buildHello(helloMacKey, localRole, localNonce, peerNonce)
         }
 
-        internal fun encryptWithNonce(
-            direction: Byte,
-            nonce: ByteArray,
-            plaintext: ByteArray,
-        ): ByteArray {
-            require(nonce.size == NONCE_BYTES) { "nonce は $NONCE_BYTES バイトである必要があります" }
-            val header = byteArrayOf(PROTOCOL_VERSION, direction)
+        /**
+         * 受信した HELLO を処理する。不正な HELLO は無視（valid=false）。
+         * 相手 nonce が変わったらセッション鍵を導出し直し、送受信カウンタを 0 に戻す。
+         * seen が自分の nonce と異なるときだけ返信を要求する（ループしない）。
+         */
+        fun handleHello(packet: ByteArray): HelloResult = synchronized(lock) {
+            val peerRole = if (localRole == ROLE_PC) ROLE_ANDROID else ROLE_PC
+            val hello = parseHello(helloMacKey, packet, peerRole)
+                ?: return@synchronized HelloResult(valid = false, newSession = false, reply = null)
+
+            var newSession = false
+            val current = peerNonce
+            if (current == null || !current.contentEquals(hello.nonce)) {
+                peerNonce = hello.nonce
+                val pcNonce = if (localRole == ROLE_PC) localNonce else hello.nonce
+                val androidNonce = if (localRole == ROLE_PC) hello.nonce else localNonce
+                val keys = deriveSessionKeys(baseKey, pcNonce, androidNonce)
+                outboundKey = SecretKeySpec(
+                    if (localRole == ROLE_PC) keys.pcToAndroid else keys.androidToPc,
+                    "AES",
+                )
+                inboundKey = SecretKeySpec(
+                    if (localRole == ROLE_PC) keys.androidToPc else keys.pcToAndroid,
+                    "AES",
+                )
+                txCounter = 0UL
+                lastRxCounter = 0UL
+                newSession = true
+            }
+            val reply = if (hello.seenPeerNonce.contentEquals(localNonce)) null else buildHello(
+                helloMacKey,
+                localRole,
+                localNonce,
+                peerNonce,
+            )
+            HelloResult(valid = true, newSession = newSession, reply = reply)
+        }
+
+        /** セッションを破棄する（相手がオフラインになったとき）。localNonce は変えない。 */
+        fun dropSession() = synchronized(lock) {
+            peerNonce = null
+            outboundKey = null
+            inboundKey = null
+            txCounter = 0UL
+            lastRxCounter = 0UL
+        }
+
+        /** 平文を暗号化して DATA パケットを作る。セッション未確立なら IllegalStateException。 */
+        fun encrypt(plaintext: ByteArray): ByteArray = synchronized(lock) {
+            val key = outboundKey ?: throw IllegalStateException("E2E セッションが未確立です")
+            txCounter += 1UL
+            encryptWithCounter(key, txCounter, plaintext)
+        }
+
+        /** 固定テストベクタ検証用: カウンタを指定して暗号化する（状態は変えない）。 */
+        internal fun encryptWithCounter(counter: ULong, plaintext: ByteArray): ByteArray = synchronized(lock) {
+            val key = outboundKey ?: throw IllegalStateException("E2E セッションが未確立です")
+            encryptWithCounter(key, counter, plaintext)
+        }
+
+        private fun encryptWithCounter(key: SecretKeySpec, counter: ULong, plaintext: ByteArray): ByteArray {
+            val nonce = ByteArray(NONCE_BYTES)
+            ByteBuffer.wrap(nonce, NONCE_BYTES - COUNTER_BYTES, COUNTER_BYTES)
+                .order(ByteOrder.BIG_ENDIAN)
+                .putLong(counter.toLong())
+            val header = byteArrayOf(PROTOCOL_VERSION, localDirection)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BITS, nonce))
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, nonce))
             cipher.updateAAD(header)
             val ctAndTag = cipher.doFinal(plaintext)
-
-            val packet = ByteArray(HEADER_BYTES + NONCE_BYTES + ctAndTag.size)
-            packet[0] = header[0]
-            packet[1] = header[1]
-            nonce.copyInto(packet, destinationOffset = HEADER_BYTES)
-            ctAndTag.copyInto(packet, destinationOffset = HEADER_BYTES + NONCE_BYTES)
-            return packet
+            return header + nonce + ctAndTag
         }
 
-        fun decrypt(packet: ByteArray): ByteArray {
+        /**
+         * DATA パケットを検証・復号する。
+         * バージョン不一致（v1 含む）、方向不一致、counter が現セッションの最終値以下は SecurityException、
+         * GCM 認証失敗は AEADBadTagException。旧セッションのパケットは鍵が違うため認証に失敗して捨てられる。
+         */
+        fun decrypt(packet: ByteArray): ByteArray = synchronized(lock) {
+            val key = inboundKey ?: throw SecurityException("E2E セッションが未確立です")
             if (packet.size < MIN_PACKET_BYTES) {
                 throw SecurityException("パケット長が不足しています: ${packet.size}")
             }
             if (packet[0] != PROTOCOL_VERSION) {
                 throw SecurityException("未対応の E2E バージョンです: ${packet[0]}")
             }
-            if (packet[1] != inboundDirection) {
+            if (packet[1] != peerDirection) {
                 throw SecurityException("パケットの方向が不正です: ${packet[1]}")
             }
-
             val header = packet.copyOfRange(0, HEADER_BYTES)
             val nonce = packet.copyOfRange(HEADER_BYTES, HEADER_BYTES + NONCE_BYTES)
-            val prefixHex = nonce.copyOfRange(0, SESSION_PREFIX_BYTES).toHex()
-            val counter = readULongBigEndian(nonce, SESSION_PREFIX_BYTES)
-            if (counter == 0UL) {
-                throw SecurityException("カウンタ 0 は拒否されます")
+            for (i in 0 until NONCE_BYTES - COUNTER_BYTES) {
+                if (nonce[i] != 0.toByte()) throw SecurityException("nonce 形式が不正です")
             }
-
-            synchronized(lock) {
-                val last = lastCounters[prefixHex] ?: 0UL
-                if (counter <= last) {
-                    throw SecurityException("リプレイまたは古いカウンタを検出しました")
-                }
+            val counter = ByteBuffer.wrap(nonce, NONCE_BYTES - COUNTER_BYTES, COUNTER_BYTES)
+                .order(ByteOrder.BIG_ENDIAN)
+                .long
+                .toULong()
+            if (counter == 0UL || counter <= lastRxCounter) {
+                throw SecurityException("リプレイまたは古いカウンタを検出しました")
             }
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BITS, nonce))
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, nonce))
             cipher.updateAAD(header)
             val plaintext = cipher.doFinal(
                 packet,
                 HEADER_BYTES + NONCE_BYTES,
                 packet.size - HEADER_BYTES - NONCE_BYTES,
             )
-
             // 復号・認証タグ検証が成功したパケットだけカウンタを更新する
-            synchronized(lock) {
-                val last = lastCounters[prefixHex] ?: 0UL
-                if (counter <= last) {
-                    throw SecurityException("リプレイまたは古いカウンタを検出しました")
-                }
-                if (lastCounters.size >= MAX_TRACKED_SESSIONS && !lastCounters.containsKey(prefixHex)) {
-                    val oldestKey = lastCounters.keys.firstOrNull()
-                    if (oldestKey != null) lastCounters.remove(oldestKey)
-                }
-                lastCounters[prefixHex] = counter
-            }
-
-            return plaintext
-        }
-
-        private fun buildNonce(prefix: ByteArray, counter: ULong): ByteArray {
-            val out = ByteArray(NONCE_BYTES)
-            prefix.copyInto(out, destinationOffset = 0)
-            ByteBuffer.wrap(out, SESSION_PREFIX_BYTES, COUNTER_BYTES)
-                .order(ByteOrder.BIG_ENDIAN)
-                .putLong(counter.toLong())
-            return out
-        }
-
-        private fun readULongBigEndian(bytes: ByteArray, offset: Int): ULong {
-            val signed = ByteBuffer.wrap(bytes, offset, COUNTER_BYTES)
-                .order(ByteOrder.BIG_ENDIAN)
-                .long
-            return signed.toULong()
+            lastRxCounter = counter
+            plaintext
         }
     }
 }

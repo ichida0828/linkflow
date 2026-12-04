@@ -268,10 +268,11 @@ class PcClientTest {
         relayServer.start()
         val testToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         val keys = RelayCrypto.deriveKeys(testToken)
-        val pcCipher = RelayCrypto.RelayCipher(
-            e2eKey = keys.e2eKey,
-            outboundDirection = RelayCrypto.DIR_PC_TO_ANDROID,
-            inboundDirection = RelayCrypto.DIR_ANDROID_TO_PC,
+        // モック PC 側の E2E セッション（Android からの HELLO に返信してハンドシェイクを完了させる）
+        val pcCipher = RelayCrypto.RelaySession(
+            helloMacKey = keys.helloMacKey,
+            baseKey = keys.baseKey,
+            localRole = RelayCrypto.ROLE_PC,
         )
 
         val relayConnected = CompletableDeferred<Unit>()
@@ -288,7 +289,12 @@ class PcClientTest {
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        val plain = pcCipher.decrypt(bytes.toByteArray())
+                        val packet = bytes.toByteArray()
+                        if (RelayCrypto.looksLikeHello(packet)) {
+                            pcCipher.handleHello(packet).reply?.let { webSocket.send(it.toByteString()) }
+                            return
+                        }
+                        val plain = pcCipher.decrypt(packet)
                         val frame = RelayCrypto.unpackFrame(plain)
                         if (frame.type == RelayCrypto.FRAME_WS_JSON) {
                             val json = JSONObject(String(frame.payload, StandardCharsets.UTF_8))
