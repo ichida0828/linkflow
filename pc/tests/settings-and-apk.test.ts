@@ -133,6 +133,26 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(legacyPaired?.lastLanIp).toBe('192.168.1.50');
   });
 
+  it('onboardingShown の既定は false で、更新後は作り直した SecurityManager でも true になる', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-onboarding-'));
+    tempDirs.push(dir);
+    const manager1 = new SecurityManager({ storageDir: dir, safeStorageOverride: null });
+    expect(manager1.getSettings().onboardingShown).toBe(false);
+    manager1.updateSettings({ onboardingShown: true });
+    expect(manager1.getSettings().onboardingShown).toBe(true);
+    const manager2 = new SecurityManager({ storageDir: dir, safeStorageOverride: null });
+    expect(manager2.getSettings().onboardingShown).toBe(true);
+  });
+
+  it('onboardingShown が無い古い settings.json を読んでも false が入る', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-onboarding-old-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ openAtLogin: false }), 'utf8');
+    const manager = new SecurityManager({ storageDir: dir, safeStorageOverride: null });
+    expect(manager.getSettings().onboardingShown).toBe(false);
+    expect(manager.getSettings().openAtLogin).toBe(false);
+  });
+
   it('adb devices 出力からオンライン端末のみを抽出する', () => {
     const out = `
 List of devices attached

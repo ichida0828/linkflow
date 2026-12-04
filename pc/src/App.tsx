@@ -3,6 +3,7 @@ import type { LinkFlowStateSnapshot } from '../electron/types';
 import { AdbStatusChip } from './AdbStatusChip';
 import { ClipboardNotifyPanel } from './ClipboardNotifyPanel';
 import { ConnectionChip } from './ConnectionChip';
+import { Onboarding } from './Onboarding';
 import { PhoneMirrorPanel } from './PhoneMirrorPanel';
 import { PhotoTray } from './PhotoTray';
 import { SettingsPanel, SETTINGS_TITLES, type SettingsKey } from './SettingsPanel';
@@ -36,14 +37,23 @@ const AppShell: React.FC = () => {
   const [adbRefreshing, setAdbRefreshing] = useState(false);
   const [openPopover, setOpenPopover] = useState<'none' | 'conn' | 'adb'>('none');
   const [photoReloadTick, setPhotoReloadTick] = useState(0);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
 
   useEffect(() => {
     let mounted = true;
     void window.linkflow.getState().then((initial) => {
       if (!mounted) return;
       setState(initial);
-      // 未ペアリングなら最初にペアリング画面を開く
-      if (!initial.pairedDevice) {
+      if (!initial.settings.onboardingShown) {
+        if (initial.pairedDevice) {
+          // 既存の利用者（ペアリング済み）にはガイドを出さず、表示済みにだけする
+          void window.linkflow.updateSettings({ onboardingShown: true });
+        } else {
+          // 未ペアリングならガイドを先に見せる（ペアリング画面への移動は閉じた後）
+          setOnboardingOpen(true);
+        }
+      } else if (!initial.pairedDevice) {
+        // 未ペアリングなら最初にペアリング画面を開く
         setPage('settings');
         setSettingsSub('pair');
       }
@@ -56,6 +66,19 @@ const AppShell: React.FC = () => {
       unsubscribe();
     };
   }, []);
+
+  const closeOnboarding = (toPairing: boolean) => {
+    setOnboardingOpen(false);
+    void window.linkflow
+      .updateSettings({ onboardingShown: true })
+      .then((next) => setState((prev) => (prev ? { ...prev, settings: next } : prev)))
+      .catch(() => undefined);
+    if (toPairing) {
+      setOpenPopover('none');
+      setPage('settings');
+      setSettingsSub('pair');
+    }
+  };
 
   const goPage = (next: PageKey) => {
     setPage(next);
@@ -224,10 +247,18 @@ const AppShell: React.FC = () => {
               onSubChange={setSettingsSub}
               onStateChange={(next) => setState(next)}
               onSettingsUpdated={(next) => setState((prev) => (prev ? { ...prev, settings: next } : prev))}
+              onOpenOnboarding={() => setOnboardingOpen(true)}
             />
           )}
         </div>
       </main>
+      {onboardingOpen && (
+        <Onboarding
+          paired={state.pairedDevice !== null && state.pairedDevice !== undefined}
+          onClose={() => closeOnboarding(false)}
+          onOpenPairing={() => closeOnboarding(true)}
+        />
+      )}
     </div>
   );
 };

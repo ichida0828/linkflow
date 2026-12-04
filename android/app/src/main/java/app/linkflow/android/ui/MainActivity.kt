@@ -187,6 +187,19 @@ private fun LinkFlowMainScreen(
     }
     var isPaired by remember { mutableStateOf(app.authStore.isPaired()) }
     var showPairingScreen by remember { mutableStateOf(false) }
+    // 初回の使い方ガイド。ペアリング済みで未設定なら（既存利用者のアップデート）出さずに表示済みにする
+    var showOnboarding by remember {
+        mutableStateOf(
+            if (app.authStore.onboardingShown) {
+                false
+            } else if (app.authStore.isPaired()) {
+                app.authStore.onboardingShown = true
+                false
+            } else {
+                true
+            },
+        )
+    }
 
     // ペアリング画面を開いて戻っても同じページ・シート状態に戻れるよう、早期 return より前で保持する
     var page by rememberSaveable { mutableIntStateOf(PAGE_PHOTOS) }
@@ -213,7 +226,9 @@ private fun LinkFlowMainScreen(
         results[mediaPermission]?.let { hasMediaPermission = it }
     }
 
-    LaunchedEffect(Unit) {
+    // ガイドを閉じた後に権限を要求する
+    LaunchedEffect(showOnboarding) {
+        if (showOnboarding) return@LaunchedEffect
         val needed = buildList {
             if (!hasMediaPermission) add(mediaPermission)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -240,6 +255,22 @@ private fun LinkFlowMainScreen(
     // スワイプで止まったページ番号を保存する（ナビはペイジャーの現在位置に追従する）
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.collect { page = it }
+    }
+
+    if (showOnboarding) {
+        OnboardingScreen(
+            isPaired = isPaired,
+            onClose = {
+                app.authStore.onboardingShown = true
+                showOnboarding = false
+            },
+            onOpenPairing = {
+                app.authStore.onboardingShown = true
+                showOnboarding = false
+                showPairingScreen = true
+            },
+        )
+        return
     }
 
     if (showPairingScreen) {
@@ -350,6 +381,7 @@ private fun LinkFlowMainScreen(
                         onServiceToggle = { app.syncForegroundServiceState() },
                         onOpenPairing = { showPairingScreen = true },
                         onPairingCleared = { isPaired = false },
+                        onOpenOnboarding = { showOnboarding = true },
                         backEnabled = !sheetExpanded,
                         resetSignal = settingsResetSignal,
                     )

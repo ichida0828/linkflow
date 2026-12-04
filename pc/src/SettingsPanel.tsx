@@ -18,6 +18,7 @@ import {
   TRIGGER_LABELS,
   type PatchFn
 } from './settings/SettingsDetails';
+import { ActionItem } from './settings/SettingsParts';
 import { Icon, type IconName } from './ui/Icon';
 import { describeRoute, formatHotkey } from './ui/format';
 import { useToast } from './ui/Toast';
@@ -77,6 +78,7 @@ interface SettingsPanelProps {
   onSubChange: (next: SettingsKey | null) => void;
   onStateChange: (snapshot: LinkFlowStateSnapshot) => void;
   onSettingsUpdated: (next: AppSettings) => void;
+  onOpenOnboarding: () => void;
 }
 
 const onOff = (v: boolean): string => (v ? 'ON' : 'OFF');
@@ -86,7 +88,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   sub,
   onSubChange,
   onStateChange,
-  onSettingsUpdated
+  onSettingsUpdated,
+  onOpenOnboarding
 }) => {
   const { say } = useToast();
   const s = state.settings;
@@ -184,6 +187,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
         </section>
       ))}
+      <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <h2 className="group-title">ヘルプ</h2>
+        <div className="list">
+          <ActionItem
+            label="使い方ガイド"
+            desc="LinkFlow の使い方をもう一度見られます"
+            buttonLabel="開く"
+            onClick={onOpenOnboarding}
+          />
+        </div>
+      </section>
     </div>
   );
 };

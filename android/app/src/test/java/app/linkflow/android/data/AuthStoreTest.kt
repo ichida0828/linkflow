@@ -132,4 +132,25 @@ class AuthStoreTest {
         authStore.notificationFilterMode = "invalid_mode"
         assertEquals(AuthStore.FILTER_MODE_ALL, authStore.notificationFilterMode)
     }
+
+    @Test
+    fun onboardingShown_既定はfalse() {
+        assertFalse(authStore.onboardingShown)
+    }
+
+    @Test
+    fun onboardingShown_trueを保存すると読み直してもtrue() {
+        authStore.onboardingShown = true
+        val reloaded = AuthStore(
+            RuntimeEnvironment.getApplication().getSharedPreferences("test_auth_prefs", Context.MODE_PRIVATE),
+        )
+        assertTrue(reloaded.onboardingShown)
+    }
+
+    @Test
+    fun onboardingShown_clearPairing後もtrueのまま() {
+        authStore.onboardingShown = true
+        authStore.clearPairing()
+        assertTrue(authStore.onboardingShown)
+    }
 }
