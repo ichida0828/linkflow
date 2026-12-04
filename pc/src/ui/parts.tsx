@@ -1,16 +1,20 @@
 import React from 'react';
 
-/** カード（見出し＋右側の要素＋中身） */
+/** カード（見出し＋見出し横バッジ＋右側の要素＋中身） */
 export const Card: React.FC<{
   title?: string;
+  titleBadge?: React.ReactNode;
   right?: React.ReactNode;
   className?: string;
   children?: React.ReactNode;
-}> = ({ title, right, className, children }) => (
+}> = ({ title, titleBadge, right, className, children }) => (
   <section className={`card${className ? ` ${className}` : ''}`}>
-    {(title || right) && (
+    {(title || titleBadge || right) && (
       <div className="card-head">
-        <h2 className="card-title">{title}</h2>
+        <div className="card-title-group">
+          {title && <h2 className="card-title">{title}</h2>}
+          {titleBadge}
+        </div>
         {right}
       </div>
     )}
