@@ -120,7 +120,7 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
             {state.clipboardHistory.slice(0, 20).map((item) => (
               <div key={item.id} className="clip-row">
                 {item.kind === 'image' && item.imageDataUrl && !privacyMode && (
-                  <img className="clip-thumb" src={item.imageDataUrl} alt="クリップボードの画像" />
+                  <img className="clip-thumb" src={item.imageDataUrl} alt="クリップボードの画像" decoding="async" />
                 )}
                 <div className="list-main">
                   <div className="ellipsis">

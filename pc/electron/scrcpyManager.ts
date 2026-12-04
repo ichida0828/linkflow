@@ -66,6 +66,8 @@ function defaultSpawnRunner(command: string, args: string[]): ScrcpyChildProcess
 /**
  * scrcpy.exe の探索・ADB 接続検出・高画質ミラーリングプロセスの起動/終了を管理する。
  */
+const SCRCPY_MISSING_CACHE_TTL_MS = 60_000;
+
 export class ScrcpyManager {
   private readonly getSettings: () => AppSettings;
   private readonly projectRootDir: string;
@@ -77,6 +79,9 @@ export class ScrcpyManager {
 
   private child: ScrcpyChildProcessLike | null = null;
   private lastError: string | null = null;
+  private cachedExecutablePath: string | null | undefined = undefined;
+  private cachedExecutableSetting: string | undefined = undefined;
+  private cachedExecutableCheckedAt = 0;
   private cachedStatus: ScrcpyStatus = {
     installed: false,
     executablePath: null,
@@ -106,26 +111,50 @@ export class ScrcpyManager {
     };
   }
 
+  clearExecutableCache(): void {
+    this.cachedExecutablePath = undefined;
+    this.cachedExecutableSetting = undefined;
+    this.cachedExecutableCheckedAt = 0;
+  }
+
+  private cacheExecutableResult(configured: string, resolved: string | null): string | null {
+    this.cachedExecutableSetting = configured;
+    this.cachedExecutablePath = resolved;
+    this.cachedExecutableCheckedAt = Date.now();
+    return resolved;
+  }
+
   /**
    * 設定パス → pc/bin/scrcpy/scrcpy.exe → PATH の順に scrcpy 実行ファイルを探索する。
+   * 未検出結果は 60 秒キャッシュし、検出済みパスは設定変更や実体消失までキャッシュして where 連打を防ぐ。
    */
   async resolveExecutablePath(): Promise<string | null> {
     const exeName = this.platform === 'win32' ? 'scrcpy.exe' : 'scrcpy';
-    const configured = this.getSettings().scrcpyPath?.trim();
+    const configured = this.getSettings().scrcpyPath?.trim() ?? '';
+
+    if (this.cachedExecutableSetting === configured && this.cachedExecutablePath !== undefined) {
+      if (this.cachedExecutablePath !== null) {
+        if (this.fileExists(this.cachedExecutablePath)) {
+          return this.cachedExecutablePath;
+        }
+      } else if (Date.now() - this.cachedExecutableCheckedAt < SCRCPY_MISSING_CACHE_TTL_MS) {
+        return null;
+      }
+    }
 
     if (configured) {
       if (this.fileExists(configured)) {
-        return configured;
+        return this.cacheExecutableResult(configured, configured);
       }
       const inConfiguredDir = path.join(configured, exeName);
       if (this.fileExists(inConfiguredDir)) {
-        return inConfiguredDir;
+        return this.cacheExecutableResult(configured, inConfiguredDir);
       }
     }
 
     const bundledPath = path.join(this.projectRootDir, 'bin', 'scrcpy', 'scrcpy.exe');
     if (this.fileExists(bundledPath)) {
-      return bundledPath;
+      return this.cacheExecutableResult(configured, bundledPath);
     }
 
     const lookupCmd = this.platform === 'win32' ? 'where' : 'which';
@@ -136,13 +165,13 @@ export class ScrcpyManager {
         .map((line) => line.trim())
         .find((line) => line.length > 0);
       if (firstLine) {
-        return firstLine;
+        return this.cacheExecutableResult(configured, firstLine);
       }
     } catch {
       // PATH に存在しない場合
     }
 
-    return null;
+    return this.cacheExecutableResult(configured, null);
   }
 
   resolveAdbCommand(scrcpyExePath: string | null): string {

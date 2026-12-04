@@ -161,9 +161,20 @@ function execFileText(command: string, args: string[], timeoutMs = 4000): Promis
 
 /**
  * Windows の Wi-Fi デフォルトゲートウェイ IP を自動検出する（テザリング時用）。
+ * 高速な ipconfig を先に試し、取得できない場合のみ PowerShell へフォールバックする。
  */
 export async function detectWifiGatewayIp(): Promise<string | null> {
   if (process.platform !== 'win32') return null;
+
+  try {
+    const ipconfigOut = await execFileText('ipconfig', []);
+    const parsed = parseWifiGatewayFromIpconfig(ipconfigOut);
+    if (parsed) {
+      return parsed;
+    }
+  } catch {
+    // ipconfig 取得失敗時は PowerShell へフォールバック
+  }
 
   try {
     const psOut = await execFileText('powershell.exe', [
@@ -177,15 +188,10 @@ export async function detectWifiGatewayIp(): Promise<string | null> {
       return candidate;
     }
   } catch {
-    // PowerShell 取得失敗時は ipconfig へフォールバック
+    // PowerShell 取得も失敗した場合は null
   }
 
-  try {
-    const ipconfigOut = await execFileText('ipconfig', []);
-    return parseWifiGatewayFromIpconfig(ipconfigOut);
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export interface CandidateResolutionInput {
@@ -292,6 +298,7 @@ export class DiscoveryManager {
   private androidReachable = false;
   private lastKnockAt: number | null = null;
   private resolvedTransport: TransportType | null = null;
+  private lastEmittedStateKey: string | null = null;
 
   constructor(
     security: SecurityManager,
@@ -338,11 +345,11 @@ export class DiscoveryManager {
   }
 
   /**
-   * mDNS (_linkflow._tcp) 広告と定期ノックループを開始する。
+   * mDNS (_linkflow._tcp) 広告と定期ノックループを開始する（画面表示を待たせずバックグラウンドで探索開始）。
    */
   async start(pcPort = PC_SERVER_PORT): Promise<void> {
     this.refreshLocalHosts();
-    await this.refreshGateway(true);
+    this.lastEmittedStateKey = null;
 
     const identity = this.security.getOrCreateIdentity();
     try {
@@ -364,8 +371,9 @@ export class DiscoveryManager {
     this.emitStatus();
     this.running = true;
     this.knockPort = pcPort;
-    void this.knockOnce(pcPort);
-    this.scheduleNextKnock();
+    void this.refreshGateway(true)
+      .then(() => this.knockOnce(pcPort))
+      .finally(() => this.scheduleNextKnock());
   }
 
   /**
@@ -416,6 +424,7 @@ export class DiscoveryManager {
 
   stop(): void {
     this.running = false;
+    this.lastEmittedStateKey = null;
     if (this.knockTimer) {
       clearTimeout(this.knockTimer);
       this.knockTimer = null;
@@ -501,7 +510,20 @@ export class DiscoveryManager {
   }
 
   private emitStatus(): void {
-    this.events.onStatusChanged?.(this.getNetworkSnapshot());
+    const snapshot = this.getNetworkSnapshot();
+    const stateKey = [
+      snapshot.androidReachable ? '1' : '0',
+      snapshot.activeHost ?? '',
+      snapshot.resolvedTransport ?? '',
+      snapshot.pcTailscaleIp ?? '',
+      snapshot.tetheringGatewayIp ?? '',
+      snapshot.pcHosts.join(',')
+    ].join('|');
+    if (this.lastEmittedStateKey === stateKey) {
+      return;
+    }
+    this.lastEmittedStateKey = stateKey;
+    this.events.onStatusChanged?.(snapshot);
   }
 }
 

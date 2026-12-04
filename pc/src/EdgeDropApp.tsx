@@ -79,11 +79,14 @@ export const EdgeDropApp: React.FC = () => {
     let mounted = true;
     const apply = (s: { settings: { edgeDropSide: 'right' | 'left'; edgeDropVerticalPos: number; edgeDropHeight: number } }) => {
       if (!mounted) return;
-      setLayout({
-        side: s.settings.edgeDropSide === 'left' ? 'left' : 'right',
-        verticalPos: s.settings.edgeDropVerticalPos,
-        barHeight: s.settings.edgeDropHeight
-      });
+      const nextSide: 'right' | 'left' = s.settings.edgeDropSide === 'left' ? 'left' : 'right';
+      const nextVPos = s.settings.edgeDropVerticalPos;
+      const nextHeight = s.settings.edgeDropHeight;
+      setLayout((prev) =>
+        prev.side === nextSide && prev.verticalPos === nextVPos && prev.barHeight === nextHeight
+          ? prev
+          : { side: nextSide, verticalPos: nextVPos, barHeight: nextHeight }
+      );
     };
     void window.linkflow.getState().then(apply);
     const unsubscribe = window.linkflow.onStateUpdated(apply);

@@ -1,8 +1,59 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { PhotoItem } from '../electron/protocol';
 import type { LinkFlowStateSnapshot, PhotoTrayItem } from '../electron/types';
 import { Icon } from './ui/Icon';
 import { useToast } from './ui/Toast';
+
+interface PhotoTileProps {
+  photo: PhotoTrayItem;
+  isSaving: boolean;
+  isSaved: boolean;
+  onSelect: (photo: PhotoItem) => void;
+  onDrag: (e: React.DragEvent, photo: PhotoItem) => void;
+}
+
+const PhotoTile = memo<PhotoTileProps>(({ photo, isSaving, isSaved, onSelect, onDrag }) => (
+  <button
+    type="button"
+    className={`photo${isSaving ? ' saving' : isSaved ? ' saved' : ''}`}
+    disabled={isSaving}
+    draggable={!isSaving}
+    aria-busy={isSaving}
+    onClick={() => onSelect(photo)}
+    onDragStart={(e) => onDrag(e, photo)}
+    aria-label={
+      isSaving
+        ? `${photo.name} を保存中です`
+        : `${photo.name} をクリップボードにコピー（ドラッグで PC へ保存）`
+    }
+    title={
+      isSaving
+        ? `${photo.name} を保存中...`
+        : `${photo.name} (${Math.round(photo.size / 1024)} KB)・クリックでコピー、ドラッグで保存`
+    }
+  >
+    {photo.thumbDataUrl ? (
+      <img src={photo.thumbDataUrl} alt="" draggable={false} decoding="async" />
+    ) : (
+      <span>サムネイルなし</span>
+    )}
+    <span className="photo-ov">
+      {isSaving ? (
+        <>
+          <span className="photo-spinner" aria-hidden="true" />
+          <span className="photo-ov-label">保存中...</span>
+        </>
+      ) : isSaved ? (
+        <>
+          <Icon name="check" size={22} />
+          <span className="photo-ov-label">保存済み</span>
+        </>
+      ) : (
+        <Icon name="copy" size={22} />
+      )}
+    </span>
+  </button>
+));
 
 interface PhotoTrayProps {
   state: LinkFlowStateSnapshot;
@@ -78,7 +129,7 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
     return unsubscribe;
   }, [state.pairedDevice?.deviceId, isManualBlocked, effectiveMetered, syncMode]);
 
-  const handleClickPhoto = async (photo: PhotoItem) => {
+  const handleClickPhoto = useCallback(async (photo: PhotoItem) => {
     if (savingIdsRef.current.has(photo.id)) return;
     savingIdsRef.current.add(photo.id);
     setSavingIds((prev) => new Set(prev).add(photo.id));
@@ -116,13 +167,13 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
         return next;
       });
     }
-  };
+  }, [say]);
 
-  const handleDragStart = (e: React.DragEvent, photo: PhotoItem) => {
+  const handleDragStart = useCallback((e: React.DragEvent, photo: PhotoItem) => {
     e.preventDefault();
     if (savingIdsRef.current.has(photo.id)) return;
     void window.linkflow.startPhotoDrag(photo);
-  };
+  }, []);
 
   if (!state.pairedDevice) {
     return (
@@ -177,47 +228,14 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
             const isSaving = savingIds.has(photo.id);
             const isSaved = !isSaving && savedIds.has(photo.id);
             return (
-              <button
+              <PhotoTile
                 key={photo.id}
-                type="button"
-                className={`photo${isSaving ? ' saving' : isSaved ? ' saved' : ''}`}
-                disabled={isSaving}
-                draggable={!isSaving}
-                aria-busy={isSaving}
-                onClick={() => void handleClickPhoto(photo)}
-                onDragStart={(e) => handleDragStart(e, photo)}
-                aria-label={
-                  isSaving
-                    ? `${photo.name} を保存中です`
-                    : `${photo.name} をクリップボードにコピー（ドラッグで PC へ保存）`
-                }
-                title={
-                  isSaving
-                    ? `${photo.name} を保存中...`
-                    : `${photo.name} (${Math.round(photo.size / 1024)} KB)・クリックでコピー、ドラッグで保存`
-                }
-              >
-                {photo.thumbDataUrl ? (
-                  <img src={photo.thumbDataUrl} alt="" draggable={false} />
-                ) : (
-                  <span>サムネイルなし</span>
-                )}
-                <span className="photo-ov">
-                  {isSaving ? (
-                    <>
-                      <span className="photo-spinner" aria-hidden="true" />
-                      <span className="photo-ov-label">保存中...</span>
-                    </>
-                  ) : isSaved ? (
-                    <>
-                      <Icon name="check" size={22} />
-                      <span className="photo-ov-label">保存済み</span>
-                    </>
-                  ) : (
-                    <Icon name="copy" size={22} />
-                  )}
-                </span>
-              </button>
+                photo={photo}
+                isSaving={isSaving}
+                isSaved={isSaved}
+                onSelect={handleClickPhoto}
+                onDrag={handleDragStart}
+              />
             );
           })}
         </div>

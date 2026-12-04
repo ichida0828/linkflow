@@ -160,6 +160,9 @@ class LinkFlowAppController {
   private rebuildTrayMenu: (() => void) | null = null;
   private seamlessStandbyPromise: Promise<ScrcpyStatus> | null = null;
   private photoCacheDir = '';
+  private stateDirtyWhileHidden = false;
+  private lastDeviceStatusKey: string | null = null;
+  private lastWsNetworkKey: string | null = null;
 
   private readonly devServerUrl = process.env.VITE_DEV_SERVER_URL;
   private readonly distHtmlPath = path.resolve(__dirname, '..', 'dist', 'index.html');
@@ -244,17 +247,20 @@ class LinkFlowAppController {
     });
 
     // ADB でつながっている間だけ、スマホでコピーした文字をすぐ PC に入れる
+    // scrcpy が未導入の間はキャッシュ判定だけで即 return し、adb.exe 起動を抑える
     this.phoneClipboardWatcher = new PhoneClipboardWatcher({
       isEnabled: () => this.security.getSettings().clipboardSyncEnabled,
       resolveTarget: async () => {
+        const executablePath = await this.scrcpyManager.resolveExecutablePath();
+        if (!executablePath) return null;
         const status = await this.scrcpyManager.getStatus();
         const serial = this.scrcpyManager.getPreferredAdbSerial(status);
         if (!serial) return null;
-        const scrcpyServerPath = this.scrcpyManager.resolveScrcpyServerPath(status.executablePath);
+        const scrcpyServerPath = this.scrcpyManager.resolveScrcpyServerPath(executablePath);
         if (!scrcpyServerPath) return null;
         return {
           serial,
-          adbCommand: this.scrcpyManager.resolveAdbCommand(status.executablePath),
+          adbCommand: this.scrcpyManager.resolveAdbCommand(executablePath),
           scrcpyServerPath
         };
       },
@@ -306,6 +312,9 @@ class LinkFlowAppController {
           notifySimple('LinkFlow', 'Android 端末とペアリングしました');
         },
         onFileReceived: ({ transferId, fileName, kind, size, scanRequestId, result }) => {
+          if (result.copiedToClipboard) {
+            this.clipboardSync.syncCurrentImageBaseline();
+          }
           this.pushHistory({
             id: transferId,
             direction: 'receive',
@@ -350,11 +359,11 @@ class LinkFlowAppController {
         onWsConnected: () => {
           this.wsConnected = true;
           this.lastSeenAt = Date.now();
-          void this.remoteControl.warmup().catch(() => undefined);
           this.broadcastState();
         },
         onWsDisconnected: () => {
           this.wsConnected = false;
+          this.lastWsNetworkKey = null;
           this.phoneScreenState = {
             ...this.phoneScreenState,
             active: false
@@ -367,14 +376,20 @@ class LinkFlowAppController {
           this.wsConnected = true;
           this.transport = msg.transport;
           this.isMetered = msg.isMetered;
+          this.lastWsNetworkKey = `${msg.transport}|${msg.isMetered ? 1 : 0}`;
           this.lastSeenAt = Date.now();
           this.broadcastState();
         },
         onWsNetworkStatus: (msg) => {
+          const nextKey = `${msg.transport}|${msg.isMetered ? 1 : 0}`;
+          const changed = this.lastWsNetworkKey !== nextKey;
+          this.lastWsNetworkKey = nextKey;
           this.transport = msg.transport;
           this.isMetered = msg.isMetered;
           this.lastSeenAt = Date.now();
-          this.broadcastState();
+          if (changed) {
+            this.broadcastState();
+          }
         },
         onWsPhotoAdded: (item) => {
           this.lastSeenAt = Date.now();
@@ -407,9 +422,14 @@ class LinkFlowAppController {
         },
         onDeviceStatus: (msg) => {
           this.lastSeenAt = Date.now();
+          const deviceKey = `${Math.round(msg.batteryLevel)}|${msg.isCharging ? 1 : 0}`;
+          const changed = this.lastDeviceStatusKey !== deviceKey;
+          this.lastDeviceStatusKey = deviceKey;
           this.lowBattery.update(msg);
-          this.updateTrayTooltip();
-          this.broadcastState();
+          if (changed) {
+            this.updateTrayTooltip();
+            this.broadcastState();
+          }
         },
         onRemoteInput: async (cmd) => {
           this.lastSeenAt = Date.now();
@@ -429,21 +449,10 @@ class LinkFlowAppController {
     });
 
     await this.server.start();
-    // remoteControl.warmup() は onWsConnected でスマホ接続時に初めて起動する
-    await this.discovery.start(this.server.listeningPort);
-    this.clipboardSync.start();
-    this.phoneClipboardWatcher.start();
 
     const settings = this.security.getSettings();
     this.applyOpenAtLogin(settings.openAtLogin);
     this.syncGlobalHotkeys(settings);
-
-    void this.scrcpyManager.refreshStatus().then((scrcpyStatus) => {
-      if (settings.seamlessCursorEnabled && scrcpyStatus.adbDevices.length > 0 && !scrcpyStatus.running) {
-        void this.tryAutoStartSeamlessStandby();
-      }
-      this.broadcastState();
-    });
 
     this.edgeDrop = new EdgeDropWindowManager({
       preloadPath: this.preloadPath,
@@ -455,10 +464,22 @@ class LinkFlowAppController {
       barHeight: settings.edgeDropHeight
     });
 
+    // ウィンドウ・トレイ・IPC を先に立ち上げて起動体感を最速化する
     this.registerIpcHandlers();
     this.createMainWindow();
     this.createTray();
     this.edgeDrop.create();
+
+    this.clipboardSync.start();
+    void this.discovery.start(this.server.listeningPort);
+    this.phoneClipboardWatcher.start();
+
+    void this.scrcpyManager.refreshStatus().then((scrcpyStatus) => {
+      if (settings.seamlessCursorEnabled && scrcpyStatus.adbDevices.length > 0 && !scrcpyStatus.running) {
+        void this.tryAutoStartSeamlessStandby();
+      }
+      this.broadcastState();
+    });
   }
 
   shutdown(): void {
@@ -470,6 +491,7 @@ class LinkFlowAppController {
     this.scrcpyManager?.shutdown();
     void this.remoteControl?.shutdown();
     this.discovery?.stop();
+    this.client?.destroy();
     void this.server?.stop();
     this.edgeDrop?.destroy();
     this.tray?.destroy();
@@ -486,6 +508,7 @@ class LinkFlowAppController {
     this.mainWindow.show();
     this.mainWindow.moveTop();
     this.mainWindow.focus();
+    this.flushPendingStateToMainWindow();
   }
 
   private syncClientFromPaired(): void {
@@ -609,22 +632,39 @@ class LinkFlowAppController {
 
   /**
    * 状態スナップショットの配信を予約する。
-   * 同一ティック内の連続呼び出しは 1 回の送信にまとめる。
+   * 同一ティック内の連続呼び出しは 1 回の送信にまとめ、非表示/最小化中は送信を保留する。
    */
   private broadcastState(): void {
     if (this.broadcastStateScheduled) return;
     this.broadcastStateScheduled = true;
     setImmediate(() => {
       this.broadcastStateScheduled = false;
-      const wins = BrowserWindow.getAllWindows().filter(
-        (win) => !win.isDestroyed() && !win.webContents.isDestroyed()
-      );
-      if (wins.length === 0) return;
-      const snapshot = this.getSnapshot();
-      for (const win of wins) {
-        win.webContents.send('linkflow:state-updated', snapshot);
+      const win = this.mainWindow;
+      if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
+        return;
       }
+      if (!win.isVisible() || win.isMinimized()) {
+        this.stateDirtyWhileHidden = true;
+        return;
+      }
+      this.stateDirtyWhileHidden = false;
+      win.webContents.send('linkflow:state-updated', this.getSnapshot());
     });
+  }
+
+  private flushPendingStateToMainWindow(): void {
+    if (!this.stateDirtyWhileHidden) return;
+    const win = this.mainWindow;
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    if (!win.isVisible() || win.isMinimized()) return;
+    this.stateDirtyWhileHidden = false;
+    win.webContents.send('linkflow:state-updated', this.getSnapshot());
+  }
+
+  private notifyEdgeDropLayout(): void {
+    const edgeWin = this.edgeDrop?.getWindow();
+    if (!edgeWin || edgeWin.isDestroyed() || edgeWin.webContents.isDestroyed()) return;
+    edgeWin.webContents.send('linkflow:state-updated', this.getSnapshot());
   }
 
   private broadcastPhotoAdded(item: PhotoItem): void {
@@ -1158,9 +1198,12 @@ class LinkFlowAppController {
       await this.seamlessCursor.stopStandby('unpaired');
       this.security.clearPairedDevice();
       this.thumbCache.clear();
+      this.client?.destroy();
       this.client = null;
       this.wsConnected = false;
       this.transport = null;
+      this.lastDeviceStatusKey = null;
+      this.lastWsNetworkKey = null;
       this.findPhoneActive = false;
       this.phoneScreenState = { active: false, width: 0, height: 0, reason: null };
       this.pendingScanRequestId = null;
@@ -1187,6 +1230,9 @@ class LinkFlowAppController {
       ) {
         this.syncGlobalHotkeys(updated);
       }
+      if (partial.clipboardSyncEnabled === true) {
+        this.clipboardSync.captureBaseline();
+      }
       if (partial.clipboardSyncEnabled !== undefined || partial.scrcpyPath !== undefined) {
         void this.phoneClipboardWatcher.check();
       }
@@ -1211,11 +1257,13 @@ class LinkFlowAppController {
           updated.edgeDropVerticalPos,
           updated.edgeDropHeight
         );
+        this.notifyEdgeDropLayout();
       }
       if (partial.manualTailscaleIp !== undefined) {
         this.discovery.refreshLocalHosts();
       }
       if (partial.scrcpyPath !== undefined) {
+        this.scrcpyManager.clearExecutableCache();
         void this.scrcpyManager.refreshStatus().then(() => this.broadcastState());
       }
       if (
@@ -1317,6 +1365,9 @@ class LinkFlowAppController {
             clipboard.writeImage(img);
             copied = true;
           }
+        }
+        if (copied) {
+          this.clipboardSync.syncCurrentImageBaseline();
         }
 
         this.pushHistory({
@@ -1498,7 +1549,16 @@ class LinkFlowAppController {
       if (!win.isDestroyed()) {
         win.show();
         win.focus();
+        this.flushPendingStateToMainWindow();
       }
+    });
+
+    win.on('show', () => {
+      this.flushPendingStateToMainWindow();
+    });
+
+    win.on('restore', () => {
+      this.flushPendingStateToMainWindow();
     });
 
     if (this.devServerUrl) {
