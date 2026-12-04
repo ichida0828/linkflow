@@ -133,6 +133,29 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(legacyPaired?.lastLanIp).toBe('192.168.1.50');
   });
 
+  it('保存済みの旧既定の中継 URL は新しい既定に置き換わり、自前の URL はそのまま残る', () => {
+    const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-oldrelay-'));
+    tempDirs.push(oldDir);
+    fs.writeFileSync(
+      path.join(oldDir, 'settings.json'),
+      JSON.stringify({ relayUrl: 'https://linkflow-relay.linkflow-ichida.workers.dev/' }),
+      'utf8'
+    );
+    const oldManager = new SecurityManager({ storageDir: oldDir, safeStorageOverride: null });
+    expect(oldManager.getSettings().relayUrl).toBe(DEFAULT_RELAY_URL);
+    expect(DEFAULT_RELAY_URL).toBe('https://linkflow-relay.linkflow.workers.dev');
+
+    const customDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-customrelay-'));
+    tempDirs.push(customDir);
+    fs.writeFileSync(
+      path.join(customDir, 'settings.json'),
+      JSON.stringify({ relayUrl: 'https://relay.example.com' }),
+      'utf8'
+    );
+    const customManager = new SecurityManager({ storageDir: customDir, safeStorageOverride: null });
+    expect(customManager.getSettings().relayUrl).toBe('https://relay.example.com');
+  });
+
   it('onboardingShown の既定は false で、更新後は作り直した SecurityManager でも true になる', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-onboarding-'));
     tempDirs.push(dir);

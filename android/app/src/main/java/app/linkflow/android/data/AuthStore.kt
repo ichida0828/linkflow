@@ -68,7 +68,10 @@ class AuthStore(private val prefs: SharedPreferences) {
 
         const val FILTER_MODE_ALL = "all"
         const val FILTER_MODE_ALLOWLIST = "allowlist"
-        const val DEFAULT_RELAY_URL = "https://linkflow-relay.linkflow-ichida.workers.dev"
+        const val DEFAULT_RELAY_URL = "https://linkflow-relay.linkflow.workers.dev"
+
+        // 以前の既定の中継 URL。保存済みの設定やペアリング情報に残っていたら新しい既定へ置き換える
+        val LEGACY_RELAY_URLS = setOf("https://linkflow-relay.linkflow-ichida.workers.dev")
     }
 
     @Synchronized
@@ -113,9 +116,17 @@ class AuthStore(private val prefs: SharedPreferences) {
         set(value) = prefs.edit().putBoolean(KEY_RELAY_ENABLED, value).apply()
 
     var relayUrl: String
-        get() = prefs.getString(KEY_RELAY_URL, null)?.trim() ?: DEFAULT_RELAY_URL
+        get() {
+            val stored = prefs.getString(KEY_RELAY_URL, null)?.trim() ?: return DEFAULT_RELAY_URL
+            if (stored.trimEnd('/') in LEGACY_RELAY_URLS) {
+                prefs.edit().putString(KEY_RELAY_URL, DEFAULT_RELAY_URL).apply()
+                return DEFAULT_RELAY_URL
+            }
+            return stored
+        }
         set(value) {
-            val normalized = Protocol.normalizeHttpUrl(value)?.trimEnd('/').orEmpty()
+            var normalized = Protocol.normalizeHttpUrl(value)?.trimEnd('/').orEmpty()
+            if (normalized in LEGACY_RELAY_URLS) normalized = DEFAULT_RELAY_URL
             prefs.edit().putString(KEY_RELAY_URL, normalized).apply()
         }
 

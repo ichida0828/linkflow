@@ -16,7 +16,9 @@ import type {
 } from './types';
 
 export const DEFAULT_SEAMLESS_CURSOR_HOTKEY = 'CommandOrControl+Alt+Right';
-export const DEFAULT_RELAY_URL = 'https://linkflow-relay.linkflow-ichida.workers.dev';
+export const DEFAULT_RELAY_URL = 'https://linkflow-relay.linkflow.workers.dev';
+// 以前の既定の中継 URL。保存済みの設定に残っていたら新しい既定へ置き換える
+export const LEGACY_RELAY_URLS = ['https://linkflow-relay.linkflow-ichida.workers.dev'];
 
 export function createDefaultAppSettings(): AppSettings {
   const homeDir = os.homedir();
@@ -81,6 +83,9 @@ function normalizeAppSettings(candidate: AppSettings): AppSettings {
     typeof normalized.relayEnabled === 'boolean' ? normalized.relayEnabled : true;
   normalized.relayUrl =
     typeof normalized.relayUrl === 'string' ? normalized.relayUrl.trim() : DEFAULT_RELAY_URL;
+  if (LEGACY_RELAY_URLS.includes(normalized.relayUrl.replace(/\/+$/, ''))) {
+    normalized.relayUrl = DEFAULT_RELAY_URL;
+  }
   normalized.seamlessCursorEnabled =
     typeof normalized.seamlessCursorEnabled === 'boolean' ? normalized.seamlessCursorEnabled : true;
   normalized.seamlessCursorTriggerMode = normalizeSeamlessCursorTriggerMode(

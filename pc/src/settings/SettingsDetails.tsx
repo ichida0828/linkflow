@@ -86,7 +86,7 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
           desc="既定の共有中継サーバー（Cloudflare Workers・E2E 暗号化）が設定済みです。自前サーバーを使う場合のみ書き換えてください。"
           value={relayUrlInput}
           onChange={setRelayUrlInput}
-          placeholder="https://linkflow-relay.linkflow-ichida.workers.dev"
+          placeholder="https://linkflow-relay.linkflow.workers.dev"
           disabled={!settings.relayEnabled}
           buttonLabel="保存"
           onSubmit={handleSaveRelayUrl}
