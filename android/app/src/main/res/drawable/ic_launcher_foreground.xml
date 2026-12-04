@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- アプリアイコンの絵柄：行き来する矢印（白）。テーマアイコン用のモノクロにも使う -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M34,54c0,-5.5 4.5,-10 10,-10h8v-6h-8c-8.8,0 -16,7.2 -16,16s7.2,16 16,16h8v-6h-8c-5.5,0 -10,-4.5 -10,-10zM45,57h18v-6H45v6zM64,38h-8v6h8c5.5,0 10,4.5 10,10s-4.5,10 -10,10h-8v6h8c8.8,0 16,-7.2 16,-16s-7.2,-16 -16,-16z" />
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M44.63,49.42H70.67L62.96,41.71" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M63.37,58.58H37.33L45.04,66.29" />
 </vector>
