@@ -390,11 +390,11 @@ describe('Phase 2: プロトコル・クリップボード同期・通知・リ�
     expect(monitor.update({ type: 'device_status', batteryLevel: 15, isCharging: false, ts: 7 }).notified).toBe(false);
     expect(osNotifs).toHaveLength(2);
 
-    expect(formatTrayTooltip('Xperia 1 VI', { batteryLevel: 15, isCharging: false, updatedAt: 7 })).toBe(
-      'LinkFlow - Xperia 1 VI (電池: 15%)'
+    expect(formatTrayTooltip('Test Phone', { batteryLevel: 15, isCharging: false, updatedAt: 7 })).toBe(
+      'LinkFlow - Test Phone (電池: 15%)'
     );
-    expect(formatTrayTooltip('Xperia 1 VI', { batteryLevel: 85, isCharging: true, updatedAt: 8 })).toBe(
-      'LinkFlow - Xperia 1 VI (電池: 85% 充電中)'
+    expect(formatTrayTooltip('Test Phone', { batteryLevel: 85, isCharging: true, updatedAt: 8 })).toBe(
+      'LinkFlow - Test Phone (電池: 85% 充電中)'
     );
   });
 
@@ -598,7 +598,7 @@ describe('Phase 2: プロトコル・クリップボード同期・通知・リ�
       JSON.stringify({
         pairToken: issued.token,
         deviceId: 'android-p2',
-        deviceName: 'Xperia 1 VI',
+        deviceName: 'Test Phone',
         androidPort: 51821,
         androidCertFingerprint: androidCert.certFingerprint
       })

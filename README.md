@@ -93,7 +93,7 @@ $env:JAVA_HOME = "$env:USERPROFILE\.jdks\jbr-21.0.11"
 .\gradlew.bat assembleDebug assembleRelease --no-daemon --console=plain
 ```
 
-- 現在のアプリバージョン: **`v2.0.0`（`versionCode = 200`）**。APK を更新する際は `android/app/build.gradle.kts` の `versionCode` / `versionName` を進めて再ビルドし、Google ドライブ（マイドライブ直下）へ配置して配布します。
+- 現在のアプリバージョン: **`v2.0.0`（`versionCode = 200`）**。APK を更新する際は `android/app/build.gradle.kts` の `versionCode` / `versionName` を進めて再ビルドします。
 - ビルド成果物（`.gitignore` 対象）:
   - Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`
   - Release APK: `android/app/build/outputs/apk/release/app-release.apk`

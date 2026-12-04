@@ -4,7 +4,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseAdbDevicesOutput, sendApk } from '../electron/apkInstaller';
 import type { AndroidHttpsClient } from '../electron/client';
-import { DEFAULT_RELAY_URL, SecurityManager } from '../electron/security';
+import {
+  DEFAULT_RELAY_URL,
+  LEGACY_RELAY_URL_SHA256,
+  SecurityManager,
+  isLegacyRelayUrl
+} from '../electron/security';
 
 describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト', () => {
   const tempDirs: string[] = [];
@@ -133,18 +138,18 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(legacyPaired?.lastLanIp).toBe('192.168.1.50');
   });
 
-  it('保存済みの旧既定の中継 URL は新しい既定に置き換わり、自前の URL はそのまま残る', () => {
-    const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-oldrelay-'));
-    tempDirs.push(oldDir);
-    fs.writeFileSync(
-      path.join(oldDir, 'settings.json'),
-      JSON.stringify({ relayUrl: 'https://linkflow-relay.linkflow-ichida.workers.dev/' }),
-      'utf8'
-    );
-    const oldManager = new SecurityManager({ storageDir: oldDir, safeStorageOverride: null });
-    expect(oldManager.getSettings().relayUrl).toBe(DEFAULT_RELAY_URL);
-    expect(DEFAULT_RELAY_URL).toBe('https://linkflow-relay.linkflow.workers.dev');
+  it('isLegacyRelayUrl は旧既定のハッシュ一覧にあれば true（末尾 / 付きでも true）、なければ false', () => {
+    const hashes = ['1f5de126b7a88d9379ca970e2ff26148ae9366dd7a1588bf9bcab6c5a37ec079'];
+    expect(isLegacyRelayUrl('https://relay.example.com', hashes)).toBe(true);
+    expect(isLegacyRelayUrl('https://relay.example.com/', hashes)).toBe(true);
+    expect(isLegacyRelayUrl('https://other.example.com', hashes)).toBe(false);
+    expect(isLegacyRelayUrl('https://relay.example.com', [])).toBe(false);
+    // 既定 URL は旧扱いにならない
+    expect(isLegacyRelayUrl(DEFAULT_RELAY_URL)).toBe(false);
+    expect(LEGACY_RELAY_URL_SHA256.length).toBeGreaterThan(0);
+  });
 
+  it('settings.json の自前の中継 URL はそのまま残る', () => {
     const customDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-customrelay-'));
     tempDirs.push(customDir);
     fs.writeFileSync(

@@ -381,7 +381,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
   const handleConnect = () => {
     const addr = addressInput.trim();
     if (!addr) {
-      say('接続先の IP:ポート（例: 192.168.11.20:5555）を入力してください');
+      say('接続先の IP:ポート（例: 192.168.1.101:5555）を入力してください');
       return;
     }
     void run(async () => {
@@ -430,7 +430,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
           desc={`${connectedText}。スマートフォンの「開発者向けオプション > ワイヤレスデバッグ」に出る「IP アドレスとポート」を入れます。`}
           value={addressInput}
           onChange={setAddressInput}
-          placeholder="192.168.11.20:5555"
+          placeholder="192.168.1.101:5555"
           buttonLabel="接続"
           primary
           buttonDisabled={busy || !addressInput.trim()}

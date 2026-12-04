@@ -261,22 +261,22 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
       relayHealthChecker: async () => ({ ok: true, latencyMs: 42, detail: '疎通 OK (42 ms)' }),
       pairedDevice: {
         deviceId: 'android-diag-1',
-        deviceName: 'Xperia 1 VI',
+        deviceName: 'Test Phone',
         androidPort: 51821,
         androidCertFingerprint: 'a'.repeat(64),
-        lastLanIp: '192.168.1.88',
+        lastLanIp: '192.168.1.102',
         authToken: 'b'.repeat(64),
         pairedAt: 1000
       },
       serverListening: true,
       pcPort: 51820,
       healthChecker: async (host) => {
-        if (host === '192.168.1.88') {
+        if (host === '192.168.1.102') {
           return {
             service: 'linkflow',
             role: 'android',
             deviceId: 'android-diag-1',
-            deviceName: 'Xperia 1 VI',
+            deviceName: 'Test Phone',
             protocolVersion: 1
           };
         }
@@ -314,10 +314,10 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
       relayHealthChecker: async () => ({ ok: true, latencyMs: 35, detail: '疎通 OK (35 ms)' }),
       pairedDevice: {
         deviceId: 'android-diag-2',
-        deviceName: 'Xperia 1 VI',
+        deviceName: 'Test Phone',
         androidPort: 51821,
         androidCertFingerprint: 'a'.repeat(64),
-        lastLanIp: '192.168.1.88',
+        lastLanIp: '192.168.1.102',
         authToken: 'b'.repeat(64),
         pairedAt: 1000
       },
@@ -381,7 +381,7 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     const authToken = security.generateAuthToken();
     security.savePairedDevice({
       deviceId: 'android-p4',
-      deviceName: 'Xperia 1 VI',
+      deviceName: 'Test Phone',
       androidPort: 51821,
       androidCertFingerprint: 'a'.repeat(64),
       lastLanIp: null,
@@ -528,14 +528,14 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
       seamlessCursorHotkey: 'Alt+Shift+Right',
       seamlessCursorSide: 'left',
       seamlessCursorBackend: 'accessibility' as never,
-      wirelessAdbAddress: '  192.168.11.20:5555  '
+      wirelessAdbAddress: '  192.168.1.101:5555  '
     });
     expect(updated.seamlessCursorEnabled).toBe(false);
     expect(updated.seamlessCursorTriggerMode).toBe('edge_dwell');
     expect(updated.seamlessCursorHotkey).toBe('Alt+Shift+Right');
     expect(updated.seamlessCursorSide).toBe('left');
     expect(updated.seamlessCursorBackend).toBe('scrcpy_uhid');
-    expect(updated.wirelessAdbAddress).toBe('192.168.11.20:5555');
+    expect(updated.wirelessAdbAddress).toBe('192.168.1.101:5555');
 
     // 不正値・空文字は安全に既定値へ正規化される
     const normalized = manager.updateSettings({
@@ -635,7 +635,7 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     expect(calMoves[1]).toEqual({ dx: 12, dy: 1170 });
     expect(tracker.getPosition()).toEqual({ x: 12, y: 1170 });
 
-    // Xperia 内を右→下に移動
+    // スマホ内を右→下に移動
     const m1 = tracker.applyMove(200, 117);
     expect(m1.returnedToPc).toBe(false);
     expect(tracker.getPosition()).toEqual({ x: 212, y: 1287 });
@@ -709,7 +709,7 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
 
     const fakeSession: UhidSessionLike = {
       isConnected: () => connected,
-      getSerial: () => '192.168.11.20:5555',
+      getSerial: () => '192.168.1.101:5555',
       getDisplaySize: () => ({ width: 1080, height: 2340 }),
       connect: async () => {
         connected = true;
@@ -760,14 +760,14 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     });
 
     const standbyStatus = await service.startStandby({
-      serial: '192.168.11.20:5555',
+      serial: '192.168.1.101:5555',
       adbCommand: 'adb.exe',
       scrcpyServerPath: 'scrcpy-server'
     });
     expect(standbyStatus.standby).toBe(true);
     expect(standbyStatus.active).toBe(false);
 
-    // PC 右端の高さ 50% を越えて Xperia へ進入
+    // PC 右端の高さ 50% を越えてスマホへ進入
     emitHook({
       event: 'edge_enter',
       yRatio: 0.5,
@@ -781,7 +781,7 @@ describe('Phase 4: シームレスカーソル・書類スキャン・接続診�
     expect(service.getStatus().active).toBe(true);
     expect(shieldEvents).toContain('show:960,540,right');
 
-    // Xperia 左端から左へ押し戻して PC へ自動復帰（standby は維持）
+    // スマホ左端から左へ押し戻して PC へ自動復帰（standby は維持）
     emitHook({ event: 'move', dx: -40, dy: 0 });
     expect(service.getStatus().active).toBe(false);
     expect(service.getStatus().standby).toBe(true);

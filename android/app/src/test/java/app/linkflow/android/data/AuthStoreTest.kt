@@ -90,13 +90,13 @@ class AuthStoreTest {
         assertTrue(authStore.effectiveMeteredForPc(true))
         assertFalse(authStore.shouldSuppressAutoPhotoPush(true))
 
-        authStore.setDeviceName("Xperia 1 VI")
-        authStore.manualPcIp = "192.168.10.5"
+        authStore.setDeviceName("Test Phone")
+        authStore.manualPcIp = "192.168.1.103"
         authStore.meteredSyncMode = AuthStore.MeteredSyncMode.FULL_SYNC
         authStore.serviceEnabled = false
 
-        assertEquals("Xperia 1 VI", authStore.getDeviceName())
-        assertEquals("192.168.10.5", authStore.manualPcIp)
+        assertEquals("Test Phone", authStore.getDeviceName())
+        assertEquals("192.168.1.103", authStore.manualPcIp)
         assertEquals(AuthStore.MeteredSyncMode.FULL_SYNC, authStore.meteredSyncMode)
         assertFalse(authStore.effectiveMeteredForPc(true))
         assertFalse(authStore.shouldSuppressAutoPhotoPush(true))
@@ -155,18 +155,18 @@ class AuthStoreTest {
     }
 
     @Test
-    fun relayUrl_保存済みの旧既定URLは新しい既定に置き換わる() {
-        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("test_auth_prefs", Context.MODE_PRIVATE)
-        prefs.edit().putString("relay_url", "https://linkflow-relay.linkflow-ichida.workers.dev").commit()
-        assertEquals("https://linkflow-relay.linkflow.workers.dev", authStore.relayUrl)
-        // 置き換えた値が保存し直されている
-        assertEquals(AuthStore.DEFAULT_RELAY_URL, prefs.getString("relay_url", null))
+    fun isLegacyRelayUrl_ハッシュ一覧にあればtrue_末尾スラッシュ付きでもtrue() {
+        val hashes = setOf("1f5de126b7a88d9379ca970e2ff26148ae9366dd7a1588bf9bcab6c5a37ec079")
+        assertTrue(AuthStore.isLegacyRelayUrl("https://relay.example.com", hashes))
+        assertTrue(AuthStore.isLegacyRelayUrl("https://relay.example.com/", hashes))
+        assertFalse(AuthStore.isLegacyRelayUrl("https://other.example.com", hashes))
+        assertFalse(AuthStore.isLegacyRelayUrl("https://relay.example.com", emptySet()))
     }
 
     @Test
-    fun relayUrl_旧既定URLを設定しても新しい既定で保存される() {
-        authStore.relayUrl = "https://linkflow-relay.linkflow-ichida.workers.dev/"
-        assertEquals(AuthStore.DEFAULT_RELAY_URL, authStore.relayUrl)
+    fun isLegacyRelayUrl_既定URLは旧扱いにならない() {
+        assertFalse(AuthStore.isLegacyRelayUrl(AuthStore.DEFAULT_RELAY_URL))
+        assertTrue(AuthStore.LEGACY_RELAY_URL_SHA256.isNotEmpty())
     }
 
     @Test

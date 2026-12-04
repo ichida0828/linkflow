@@ -97,7 +97,7 @@ class ProtocolTest {
         val hello = JSONObject(
             Protocol.buildHelloJson(
                 deviceId = "dev-1",
-                deviceName = "Xperia 1 VI",
+                deviceName = "Test Phone",
                 transport = Protocol.TransportType.LAN,
                 isMetered = false,
                 androidPort = 51821,
