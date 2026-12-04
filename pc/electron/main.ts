@@ -18,7 +18,7 @@ import {
 } from 'electron';
 import QRCode from 'qrcode';
 import { sendApk } from './apkInstaller';
-import { AndroidHttpsClient } from './client';
+import { AndroidHttpsClient, RELAY_VIRTUAL_HOST } from './client';
 import { ClipboardSyncManager } from './clipboardSync';
 import { PhoneClipboardWatcher } from './phoneClipboardWatcher';
 import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
@@ -44,6 +44,7 @@ import {
 } from './protocol';
 import { PcScreenStreamer } from './pcScreenStreamer';
 import { LruCache, mapWithConcurrency } from './photoThumbCache';
+import { RelayTunnelClient, type RelayConnectionState } from './relayTunnel';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
 import { resolveSeamlessHotkeyAction, SeamlessUhidCursorService } from './seamlessCursor';
@@ -141,6 +142,12 @@ class LinkFlowAppController {
   private phoneClipboardWatcher!: PhoneClipboardWatcher;
   private seamlessCursor!: SeamlessUhidCursorService;
   private client: AndroidHttpsClient | null = null;
+  private relayTunnel: RelayTunnelClient | null = null;
+  private relayTunnelConfigKey: string | null = null;
+  private relayState: RelayConnectionState = 'idle';
+  private relayError: string | null = null;
+  private relayScreenSubscribed = false;
+  private lastRelayScreenFrameAt = 0;
 
   private wsConnected = false;
   private transport: TransportType | null = null;
@@ -193,11 +200,11 @@ class LinkFlowAppController {
       getSettings: () => this.security.getSettings(),
       isMetered: () => this.isMetered,
       sendTextToAndroid: async (text, hash) => {
-        if (this.server.hasActiveWsClient && this.server.sendWsClipboardText(text, hash)) {
+        if (this.server.sendWsClipboardText(text, hash)) {
           return true;
         }
         const paired = this.security.getPairedDevice();
-        const targetHost = this.discovery.resolveBestTargetHost();
+        const targetHost = this.resolveTargetHostOrRelay();
         if (paired && this.client && targetHost) {
           try {
             await this.client.pushClipboardText(targetHost, paired.androidPort, text, hash);
@@ -210,7 +217,7 @@ class LinkFlowAppController {
       },
       sendImageToAndroid: async (pngBuffer, hash) => {
         const paired = this.security.getPairedDevice();
-        const targetHost = this.discovery.resolveBestTargetHost();
+        const targetHost = this.resolveTargetHostOrRelay();
         if (paired && this.client && targetHost) {
           try {
             await this.client.pushClipboardImage(targetHost, paired.androidPort, pngBuffer, hash);
@@ -304,9 +311,9 @@ class LinkFlowAppController {
       transfer: this.transfer,
       pcScreenStreamer: this.pcScreenStreamer,
       callbacks: {
-        getPcTailscaleIp: () => this.discovery.getNetworkSnapshot().pcTailscaleIp,
         onPaired: () => {
           this.syncClientFromPaired();
+          this.syncRelayConnection();
           void this.discovery.knockOnce(this.server.listeningPort);
           this.broadcastState();
           notifySimple('LinkFlow', 'Android 端末とペアリングしました');
@@ -359,21 +366,28 @@ class LinkFlowAppController {
         onWsConnected: () => {
           this.wsConnected = true;
           this.lastSeenAt = Date.now();
+          // 直結 WS が張られたら即座にリレーを切断して無料枠を節約する
+          this.setRelayScreenSubscribed(false);
+          this.syncRelayConnection();
           this.broadcastState();
         },
         onWsDisconnected: () => {
           this.wsConnected = false;
+          this.transport = null;
           this.lastWsNetworkKey = null;
           this.phoneScreenState = {
             ...this.phoneScreenState,
             active: false
           };
+          this.syncRelayConnection();
           this.broadcastState();
           // 切断後の復旧を早めるため、即ノックして間隔を 15 秒に戻す
           this.discovery.kick();
         },
         onWsHello: (msg) => {
-          this.wsConnected = true;
+          if (this.server.hasActiveWsClient) {
+            this.wsConnected = true;
+          }
           this.transport = msg.transport;
           this.isMetered = msg.isMetered;
           this.lastWsNetworkKey = `${msg.transport}|${msg.isMetered ? 1 : 0}`;
@@ -444,11 +458,29 @@ class LinkFlowAppController {
             reason: msg.reason
           };
           this.broadcastState();
+        },
+        onPcScreenFrame: (packedFrame) => {
+          if (
+            !this.relayScreenSubscribed ||
+            this.server.hasActiveWsClient ||
+            !this.relayTunnel?.isConnected()
+          ) {
+            return;
+          }
+          // リレー時は最大 4fps（250ms スロットル）に制限して無料枠を節約する
+          const now = Date.now();
+          if (now - this.lastRelayScreenFrameAt < 250) {
+            return;
+          }
+          this.lastRelayScreenFrameAt = now;
+          this.relayTunnel.sendPcScreenFrame(packedFrame);
         }
       }
     });
 
+    this.server.setRelaySender((rawText) => this.relayTunnel?.sendWsJson(rawText) ?? false);
     await this.server.start();
+    this.syncRelayConnection();
 
     const settings = this.security.getSettings();
     this.applyOpenAtLogin(settings.openAtLogin);
@@ -484,6 +516,10 @@ class LinkFlowAppController {
 
   shutdown(): void {
     globalShortcut.unregisterAll();
+    this.setRelayScreenSubscribed(false);
+    this.relayTunnel?.stop('idle');
+    this.relayTunnel = null;
+    this.relayTunnelConfigKey = null;
     this.seamlessCursor?.destroy();
     this.clipboardSync?.stop();
     void this.phoneClipboardWatcher?.stop();
@@ -514,6 +550,7 @@ class LinkFlowAppController {
   private syncClientFromPaired(): void {
     const paired = this.security.getPairedDevice();
     if (!paired) {
+      this.client?.setRelayRequester(null);
       this.client = null;
       return;
     }
@@ -525,24 +562,154 @@ class LinkFlowAppController {
         authToken: paired.authToken
       });
     }
+    this.client.setRelayRequester((params) => {
+      if (!this.relayTunnel || !this.relayTunnel.isConnected()) {
+        return Promise.reject(new Error('クラウド中継経由でスマートフォンに接続されていません。'));
+      }
+      return this.relayTunnel.sendHttpRequest(params);
+    });
+  }
+
+  /**
+   * 直結ターゲット（LAN / テザリング）が利用不可かつリレー相手在室中であれば
+   * 仮想ホスト RELAY_VIRTUAL_HOST を返す。
+   */
+  private resolveTargetHostOrRelay(): string | null {
+    const net = this.discovery.getNetworkSnapshot();
+    if (net.activeHost) {
+      return net.activeHost;
+    }
+    if (!this.server.hasActiveWsClient && this.relayTunnel?.isConnected()) {
+      return RELAY_VIRTUAL_HOST;
+    }
+    return this.discovery.resolveBestTargetHost();
+  }
+
+  private setRelayScreenSubscribed(active: boolean): void {
+    if (this.relayScreenSubscribed === active) return;
+    this.relayScreenSubscribed = active;
+    this.lastRelayScreenFrameAt = 0;
+    if (active) {
+      // リレー時は常に low 画質固定
+      this.pcScreenStreamer.setQuality('low');
+    }
+    this.server?.setExternalPcScreenSubscriber(active);
+  }
+
+  /**
+   * 無料枠節約ルールに従ってリレー接続を管理する:
+   * - 直結 WS 接続中、未ペアリング、relayEnabled=false、relayUrl 未設定時は即切断
+   * - 未接続＆ペア済み＆relayEnabled＆relayUrl 非空時のみ接続
+   */
+  private syncRelayConnection(): void {
+    const paired = this.security.getPairedDevice();
+    const settings = this.security.getSettings();
+    const relayUrl = settings.relayUrl.trim();
+    const directWsActive = this.server?.hasActiveWsClient ?? false;
+
+    if (!settings.relayEnabled) {
+      this.setRelayScreenSubscribed(false);
+      this.relayTunnel?.stop('disabled');
+      this.relayTunnel = null;
+      this.relayTunnelConfigKey = null;
+      this.relayState = 'disabled';
+      this.relayError = null;
+      return;
+    }
+
+    if (!paired || !relayUrl || !isValidHttpUrl(relayUrl) || directWsActive) {
+      this.setRelayScreenSubscribed(false);
+      this.relayTunnel?.stop('idle');
+      this.relayTunnel = null;
+      this.relayTunnelConfigKey = null;
+      this.relayState = 'idle';
+      this.relayError =
+        relayUrl && !isValidHttpUrl(relayUrl) ? '中継サーバー URL の形式が不正です。' : null;
+      return;
+    }
+
+    const configKey = `${relayUrl}|${paired.authToken}`;
+    if (this.relayTunnel && this.relayTunnelConfigKey === configKey) {
+      this.relayTunnel.start();
+      return;
+    }
+
+    this.setRelayScreenSubscribed(false);
+    this.relayTunnel?.stop('idle');
+    this.relayTunnelConfigKey = configKey;
+
+    const tunnel = new RelayTunnelClient({
+      relayUrl,
+      authToken: paired.authToken,
+      localPcPort: () => this.server.listeningPort,
+      pcCertFingerprint: () => this.security.getOrCreateIdentity().certFingerprint,
+      onStateChange: (nextState, err) => {
+        if (this.relayTunnel !== tunnel) return;
+        this.relayState = nextState;
+        this.relayError = err;
+        this.broadcastState();
+      },
+      onPeerOnlineChange: (peerOnline) => {
+        if (this.relayTunnel !== tunnel) return;
+        if (peerOnline) {
+          this.lastSeenAt = Date.now();
+          if (!this.server.hasActiveWsClient) {
+            this.transport = 'relay';
+            this.isMetered = true;
+          }
+        } else {
+          this.setRelayScreenSubscribed(false);
+          if (!this.server.hasActiveWsClient && this.transport === 'relay') {
+            this.transport = null;
+            this.lastWsNetworkKey = null;
+            this.phoneScreenState = {
+              ...this.phoneScreenState,
+              active: false
+            };
+          }
+        }
+        this.broadcastState();
+      },
+      onWsJson: (rawText) => {
+        if (this.relayTunnel !== tunnel) return;
+        this.server.dispatchExternalWsMessage(rawText);
+      },
+      onPcScreenControl: (ctrl) => {
+        if (this.relayTunnel !== tunnel) return;
+        if (ctrl.action === 'start') {
+          this.pcScreenStreamer.setQuality('low');
+          this.setRelayScreenSubscribed(true);
+        } else if (ctrl.action === 'stop') {
+          this.setRelayScreenSubscribed(false);
+        } else if (ctrl.action === 'quality') {
+          // リレー時は常に low 画質を維持する
+          this.pcScreenStreamer.setQuality('low');
+        }
+      }
+    });
+
+    this.relayTunnel = tunnel;
+    tunnel.start();
   }
 
   private getSnapshot(): LinkFlowStateSnapshot {
     const identity = this.security.getOrCreateIdentity();
     const paired = this.security.getPairedDevice();
     const net = this.discovery.getNetworkSnapshot();
+    const relayConnected = Boolean(!this.server?.hasActiveWsClient && this.relayTunnel?.isConnected());
 
     const connection: ConnectionState = {
-      wsConnected: this.wsConnected,
-      transport: this.transport ?? net.resolvedTransport,
+      wsConnected: this.wsConnected || relayConnected,
+      transport: this.transport ?? (relayConnected ? 'relay' : net.resolvedTransport),
       isMetered: this.isMetered,
-      androidReachable: net.androidReachable,
-      activeHost: net.activeHost,
+      androidReachable: net.androidReachable || relayConnected,
+      activeHost: net.activeHost ?? (relayConnected ? RELAY_VIRTUAL_HOST : null),
       lastKnockAt: net.lastKnockAt,
       lastSeenAt: this.lastSeenAt,
       pcHosts: net.pcHosts,
-      pcTailscaleIp: net.pcTailscaleIp,
-      tetheringGatewayIp: net.tetheringGatewayIp
+      tetheringGatewayIp: net.tetheringGatewayIp,
+      relayState: this.relayState,
+      relayError: this.relayError
     };
 
     const cursorStatus = this.seamlessCursor.getStatus();
@@ -593,7 +760,7 @@ class LinkFlowAppController {
 
     if (!delivered) {
       const paired = this.security.getPairedDevice();
-      const targetHost = this.discovery.resolveBestTargetHost();
+      const targetHost = this.resolveTargetHostOrRelay();
       if (paired && this.client && targetHost) {
         const res = await this.client.findPhone(targetHost, paired.androidPort, nextAction);
         this.findPhoneActive = res.active;
@@ -617,12 +784,12 @@ class LinkFlowAppController {
     const trimmed = text.trim();
     if (!key || !trimmed) return false;
 
-    if (this.server.hasActiveWsClient && this.server.sendWsNotificationReply(key, trimmed)) {
+    if (this.server.sendWsNotificationReply(key, trimmed)) {
       return true;
     }
 
     const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
+    const targetHost = this.resolveTargetHostOrRelay();
     if (!paired || !this.client || !targetHost) {
       throw new Error('Android 端末に接続できていません');
     }
@@ -840,12 +1007,12 @@ class LinkFlowAppController {
     this.pendingScanMode = mode;
     this.broadcastState();
 
-    if (this.server.hasActiveWsClient && this.server.sendWsCameraScanRequest(requestId, mode)) {
+    if (this.server.sendWsCameraScanRequest(requestId, mode)) {
       return { ok: true, requestId, via: 'ws' };
     }
 
     const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
+    const targetHost = this.resolveTargetHostOrRelay();
     if (paired && this.client && targetHost) {
       try {
         const res = await this.client.requestCameraScan(
@@ -905,7 +1072,7 @@ class LinkFlowAppController {
     kind: TransferKind
   ): Promise<TransferRecord> {
     const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
+    const targetHost = this.resolveTargetHostOrRelay();
     if (!paired || !this.client || !targetHost) {
       const errRec: TransferRecord = {
         id: crypto.randomUUID(),
@@ -937,7 +1104,10 @@ class LinkFlowAppController {
         size: buffer.length,
         savedPath: res.savedPath,
         status: 'success',
-        detail: `スマホへ送信しました (${targetHost})`,
+        detail:
+          targetHost === RELAY_VIRTUAL_HOST
+            ? 'スマートフォンへ送信しました（クラウド中継）'
+            : `スマートフォンへ送信しました (${targetHost})`,
         timestamp: Date.now()
       };
       this.pushHistory(rec);
@@ -965,7 +1135,7 @@ class LinkFlowAppController {
     const results: TransferRecord[] = [];
     const settings = this.security.getSettings();
     const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
+    const targetHost = this.resolveTargetHostOrRelay();
 
     for (const filePath of filePaths) {
       if (!filePath || !fs.existsSync(filePath)) continue;
@@ -1047,7 +1217,10 @@ class LinkFlowAppController {
           size: stat.size,
           savedPath: uploadRes.savedPath,
           status: 'success',
-          detail: `スマホへ送信しました (${targetHost})`,
+          detail:
+            targetHost === RELAY_VIRTUAL_HOST
+              ? 'スマートフォンへ送信しました（クラウド中継）'
+              : `スマートフォンへ送信しました (${targetHost})`,
           timestamp: Date.now()
         };
         this.pushHistory(rec);
@@ -1090,7 +1263,7 @@ class LinkFlowAppController {
     }
 
     const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
+    const targetHost = this.resolveTargetHostOrRelay();
 
     if (paired && this.client && targetHost) {
       try {
@@ -1102,7 +1275,10 @@ class LinkFlowAppController {
           name: trimmed,
           url: trimmed,
           status: 'success',
-          detail: 'HTTPS でスマホへ送信しました',
+          detail:
+            targetHost === RELAY_VIRTUAL_HOST
+              ? 'クラウド中継でスマートフォンへ送信しました'
+              : 'HTTPS でスマホへ送信しました',
           timestamp: Date.now()
         };
         this.pushHistory(rec);
@@ -1149,7 +1325,7 @@ class LinkFlowAppController {
     }
 
     const paired = this.security.getPairedDevice();
-    const targetHost = this.discovery.resolveBestTargetHost();
+    const targetHost = this.resolveTargetHostOrRelay();
     if (!paired || !this.client || !targetHost) {
       throw new Error('スマホに接続できていません');
     }
@@ -1166,6 +1342,8 @@ class LinkFlowAppController {
       const identity = this.security.getOrCreateIdentity();
       const { pcHosts } = this.discovery.refreshLocalHosts();
       const { token, expiresAt } = this.security.issuePairToken();
+      const settings = this.security.getSettings();
+      const trimmedRelayUrl = settings.relayUrl.trim();
 
       const payload: PairingQrPayload = {
         v: PROTOCOL_VERSION,
@@ -1174,7 +1352,8 @@ class LinkFlowAppController {
         hosts: pcHosts.length > 0 ? pcHosts : ['127.0.0.1'],
         port: this.server.listeningPort,
         pairToken: token,
-        certFingerprint: identity.certFingerprint
+        certFingerprint: identity.certFingerprint,
+        ...(trimmedRelayUrl && isValidHttpUrl(trimmedRelayUrl) ? { relayUrl: trimmedRelayUrl } : {})
       };
 
       const uri = encodePairingUri(payload);
@@ -1196,8 +1375,15 @@ class LinkFlowAppController {
 
     ipcMain.handle('linkflow:unpair-device', async () => {
       await this.seamlessCursor.stopStandby('unpaired');
+      this.setRelayScreenSubscribed(false);
+      this.relayTunnel?.stop('idle');
+      this.relayTunnel = null;
+      this.relayTunnelConfigKey = null;
+      this.relayError = null;
       this.security.clearPairedDevice();
+      this.syncRelayConnection();
       this.thumbCache.clear();
+      this.client?.setRelayRequester(null);
       this.client?.destroy();
       this.client = null;
       this.wsConnected = false;
@@ -1259,8 +1445,8 @@ class LinkFlowAppController {
         );
         this.notifyEdgeDropLayout();
       }
-      if (partial.manualTailscaleIp !== undefined) {
-        this.discovery.refreshLocalHosts();
+      if (partial.relayEnabled !== undefined || partial.relayUrl !== undefined) {
+        this.syncRelayConnection();
       }
       if (partial.scrcpyPath !== undefined) {
         this.scrcpyManager.clearExecutableCache();
@@ -1297,7 +1483,7 @@ class LinkFlowAppController {
 
     ipcMain.handle('linkflow:fetch-recent-photos', async (_event, limit = 24) => {
       const paired = this.security.getPairedDevice();
-      const targetHost = this.discovery.resolveBestTargetHost();
+      const targetHost = this.resolveTargetHostOrRelay();
       if (!paired || !this.client || !targetHost) {
         throw new Error('Android 端末に接続できていません');
       }
@@ -1344,7 +1530,7 @@ class LinkFlowAppController {
 
       const task = (async (): Promise<{ savedPath: string; copied: boolean }> => {
         const paired = this.security.getPairedDevice();
-        const targetHost = this.discovery.resolveBestTargetHost();
+        const targetHost = this.resolveTargetHostOrRelay();
         if (!paired || !this.client || !targetHost) {
           throw new Error('Android 端末に接続できていません');
         }
@@ -1517,7 +1703,9 @@ class LinkFlowAppController {
       const settings = this.security.getSettings();
       return runConnectionDiagnostics({
         pairedDevice: this.security.getPairedDevice(),
-        manualTailscaleIp: settings.manualTailscaleIp,
+        relayEnabled: settings.relayEnabled,
+        relayUrl: settings.relayUrl,
+        relayPeerOnline: this.relayTunnel?.isConnected() ?? false,
         serverListening: true,
         pcPort: this.server.listeningPort,
         client: this.client

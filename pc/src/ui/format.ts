@@ -1,7 +1,7 @@
 import type { TransportType } from '../../electron/protocol';
 
 /** 経路の種類（接続チップ・ポップオーバー用） */
-export type RouteKey = 'lan' | 'tethering' | 'tailscale' | 'none' | 'other';
+export type RouteKey = 'lan' | 'tethering' | 'relay' | 'none' | 'other';
 
 export interface RouteInfo {
   key: RouteKey;
@@ -19,7 +19,7 @@ export function describeRoute(connected: boolean, transport: TransportType | nul
       short: '未接続',
       color: 'var(--r-none)',
       soft: 'var(--r-none-soft)',
-      path: 'LAN → テザリング → Tailscale の順に探しています'
+      path: 'LAN → テザリング → クラウド中継 の順に探しています'
     };
   }
   switch (transport) {
@@ -37,15 +37,15 @@ export function describeRoute(connected: boolean, transport: TransportType | nul
         short: 'テザリング',
         color: 'var(--r-tether)',
         soft: 'var(--r-tether-soft)',
-        path: 'スマホのテザリングに PC が直結'
+        path: 'スマートフォンのテザリングに PC が直結'
       };
-    case 'tailscale':
+    case 'relay':
       return {
-        key: 'tailscale',
-        short: 'Tailscale',
+        key: 'relay',
+        short: 'クラウド中継',
         color: 'var(--r-ts)',
         soft: 'var(--r-ts-soft)',
-        path: 'Tailscale 経由（外出先）'
+        path: 'E2E 暗号化クラウド中継（外出先）'
       };
     default:
       return {

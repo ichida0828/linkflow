@@ -84,7 +84,7 @@ internal fun rememberRouteUi(
     val host = connectionState.connectedHost
     val targetLabel = buildString {
         append(pcName ?: "ペアリング済み PC")
-        if (!host.isNullOrBlank()) append("（$host）")
+        if (!host.isNullOrBlank() && host != Protocol.RELAY_VIRTUAL_HOST) append("（$host）")
     }
 
     if (!isPaired) {
@@ -104,7 +104,7 @@ internal fun rememberRouteUi(
         val (colors, name, path) = when (transport) {
             Protocol.TransportType.LAN -> Triple(extra.lan, "LAN", "同じ Wi-Fi（mDNS で発見）")
             Protocol.TransportType.TETHERING -> Triple(extra.tethering, "テザリング", "スマホのテザリングに PC が直結")
-            Protocol.TransportType.TAILSCALE -> Triple(extra.tailscale, "Tailscale", "Tailscale 経由（外出先）")
+            Protocol.TransportType.RELAY -> Triple(extra.relay, "クラウド中継", "E2E 暗号化クラウド中継（外出先）")
             Protocol.TransportType.DISCONNECTED -> Triple(extra.disconnected, "未接続", "")
         }
         return RouteUi(
@@ -124,7 +124,7 @@ internal fun rememberRouteUi(
         label = if (connecting) "接続中..." else "未接続（再接続を待っています）",
         peer = "",
         target = if (pcName != null) targetLabel else "探索中",
-        path = "LAN → テザリング → Tailscale の順に探しています",
+        path = "LAN → テザリング → クラウド中継 の順に探しています",
     )
 }
 
@@ -393,7 +393,12 @@ private fun ConnectionSection(
         ) {
             InfoLine("接続先", route.target)
             InfoLine("経路", route.path)
-            InfoLine("この端末の Tailscale IP", networkSnapshot.tailscaleIp ?: "検出なし")
+            val networkLabel = when {
+                networkSnapshot.isWifiConnected -> "Wi-Fi"
+                networkSnapshot.hasCellular -> "モバイル回線"
+                else -> "未検出"
+            }
+            InfoLine("端末の回線", networkLabel)
         }
 
         Row(

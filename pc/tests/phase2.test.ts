@@ -49,7 +49,8 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     edgeDropSide: 'right',
     edgeDropVerticalPos: 50,
     edgeDropHeight: 180,
-    manualTailscaleIp: '',
+    relayEnabled: true,
+    relayUrl: '',
     adbSilentInstall: false,
     hotkeyEnabled: true,
     hotkey: 'CommandOrControl+Shift+S',
@@ -598,8 +599,7 @@ describe('Phase 2: プロトコル・クリップボード同期・通知・リ�
         deviceId: 'android-p2',
         deviceName: 'Xperia 1 VI',
         androidPort: 51821,
-        androidCertFingerprint: androidCert.certFingerprint,
-        tailscaleIp: null
+        androidCertFingerprint: androidCert.certFingerprint
       })
     );
     const pairRes = await pinnedHttpsRequest(

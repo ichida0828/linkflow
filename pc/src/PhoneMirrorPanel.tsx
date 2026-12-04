@@ -156,7 +156,9 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
             <Pill tone="warn" small>β版</Pill>
             <Pill tone={curTone}>{curState}</Pill>
           </div>
-          <div className="text-13 muted">{curDesc}</div>
+          <div className="text-13 muted">
+            {curDesc} ※ 同一 Wi-Fi / テザリング / USB 接続時のみ利用可能です。
+          </div>
           <div className="muted small" style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
             {hotkeyParts(cursor.hotkey).map((k, i) => (
               <React.Fragment key={`${k}-${i}`}>
@@ -195,7 +197,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
         right={<Pill tone={scrcpyStatus.running ? 'ok' : 'mute'}>{scrcpyStatus.running ? 'ミラー中' : '停止中'}</Pill>}
       >
         <div className="text-13 muted">
-          スマホの画面を PC の別ウィンドウに映して、マウスとキーボードで操作します。
+          スマートフォンの画面を PC の別ウィンドウに映して、マウスとキーボードで操作します（同一 Wi-Fi / テザリング / USB 接続時のみ利用可能）。
         </div>
         {scrcpyStatus.running ? (
           <button

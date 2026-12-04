@@ -150,7 +150,7 @@ fun PairingScreen(
                     Text(
                         text = "1. PC 版 LinkFlow で「ペアリングコードを表示」を開きます。\n" +
                             "2. 下の「QR コードをスキャン」を押すか、コードを貼り付けて接続します。\n" +
-                            "3. 同一 Wi-Fi / テザリング / Tailscale のいずれかで PC に到達できる状態にしてください。",
+                            "3. 同一 Wi-Fi / テザリング / クラウド中継（外出先）のいずれかで PC に到達できる状態にしてください。",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

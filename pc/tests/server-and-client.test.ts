@@ -111,7 +111,6 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
       security,
       transfer,
       callbacks: {
-        getPcTailscaleIp: () => '100.64.0.10',
         onOpenUrl: (url) => {
           openedUrls.push(url);
         }
@@ -164,8 +163,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
         deviceId: 'android-uuid-1',
         deviceName: 'Xperia 1 VI',
         androidPort: 51821,
-        androidCertFingerprint: androidCert.certFingerprint,
-        tailscaleIp: '100.64.0.22'
+        androidCertFingerprint: androidCert.certFingerprint
       }),
       'utf8'
     );
@@ -183,11 +181,10 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
       authToken: string;
       pcId: string;
       pcName: string;
-      pcTailscaleIp: string | null;
     };
     expect(pairJson.authToken).toMatch(/^[0-9a-f]{64}$/);
     expect(pairJson.pcId).toBe(identity.pcId);
-    expect(pairJson.pcTailscaleIp).toBe('100.64.0.10');
+    expect(pairJson.pcName).toBe('TEST-PC');
 
     // 1回限りのため同じ pairToken は 401 で拒否される
     const replayRes = await pinnedHttpsRequest(
@@ -215,8 +212,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
         deviceId: 'android-uuid-2',
         deviceName: 'Xperia 1 VI',
         androidPort: 51821,
-        androidCertFingerprint: androidCert.certFingerprint,
-        tailscaleIp: null
+        androidCertFingerprint: androidCert.certFingerprint
       })
     );
     const pairRes = await pinnedHttpsRequest(
@@ -337,8 +333,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
         deviceId: 'android-photo',
         deviceName: 'Xperia 1 VI',
         androidPort: 51821,
-        androidCertFingerprint: androidCert.certFingerprint,
-        tailscaleIp: null
+        androidCertFingerprint: androidCert.certFingerprint
       })
     );
     const pairRes = await pinnedHttpsRequest(
@@ -410,7 +405,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
         }
         if (req.url === '/api/knock') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, androidPort: 51821, tailscaleIp: '100.64.0.99' }));
+          res.end(JSON.stringify({ ok: true, androidPort: 51821 }));
           return;
         }
         if (req.url?.startsWith('/api/photos/recent')) {
@@ -479,7 +474,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
 
     const knock = await trustedClient.knock('127.0.0.1', port, ['192.168.1.10'], 51820);
     expect(knock.ok).toBe(true);
-    expect(knock.tailscaleIp).toBe('100.64.0.99');
+    expect(knock.androidPort).toBe(51821);
 
     const recent = await trustedClient.fetchRecentPhotos('127.0.0.1', port, 24);
     expect(recent.isMetered).toBe(true);

@@ -68,7 +68,6 @@ class LocalHttpServerTest {
             authTokenProvider = { expectedToken },
             deviceIdProvider = { "android-dev-1" },
             deviceNameProvider = { "Xperia 1 VI" },
-            tailscaleIpProvider = { "100.64.0.99" },
             isMeteredProvider = { true },
             photoProvider = fakePhotoProvider,
             onKnock = { hosts, _, _ -> knockedHosts = hosts },
@@ -231,7 +230,6 @@ class LocalHttpServerTest {
             assertEquals(200, resp.code)
             val json = JSONObject(resp.body!!.string())
             assertTrue(json.getBoolean("ok"))
-            assertEquals("100.64.0.99", json.getString("tailscaleIp"))
             assertTrue("192.168.1.10" in knockedHosts)
         }
 

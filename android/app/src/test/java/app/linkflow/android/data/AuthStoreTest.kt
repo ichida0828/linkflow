@@ -37,15 +37,17 @@ class AuthStoreTest {
     @Test
     fun saveAndClearPairing_persistsAndRemovesPcInfo() {
         assertFalse(authStore.isPaired())
+        assertTrue(authStore.relayEnabled)
+        assertEquals("", authStore.relayUrl)
 
         authStore.savePairing(
             pcId = "pc-001",
             pcName = "MY-WIN-PC",
             authToken = "token-secret-123",
             pcCertFingerprint = "AB".repeat(32),
-            hosts = listOf("192.168.1.50", "100.64.0.8"),
+            hosts = listOf("192.168.1.50", "192.168.43.2"),
             pcPort = 51820,
-            pcTailscaleIp = "100.64.0.8",
+            relayUrl = "https://relay.example.workers.dev/",
         )
 
         assertTrue(authStore.isPaired())
@@ -53,16 +55,32 @@ class AuthStoreTest {
         assertEquals("MY-WIN-PC", authStore.pcName)
         assertEquals("token-secret-123", authStore.authToken)
         assertEquals("ab".repeat(32), authStore.pcCertFingerprint)
-        assertEquals(listOf("192.168.1.50", "100.64.0.8"), authStore.getLastHosts())
-        assertEquals("100.64.0.8", authStore.pcTailscaleIp)
+        assertEquals(listOf("192.168.1.50", "192.168.43.2"), authStore.getLastHosts())
+        assertEquals("https://relay.example.workers.dev", authStore.relayUrl)
 
-        authStore.addOrPromoteHost("100.64.0.8")
-        assertEquals(listOf("100.64.0.8", "192.168.1.50"), authStore.getLastHosts())
+        // relayUrl が空の再ペアリングでは既存の中継 URL を上書きしない
+        authStore.savePairing(
+            pcId = "pc-001",
+            pcName = "MY-WIN-PC",
+            authToken = "token-secret-123",
+            pcCertFingerprint = "AB".repeat(32),
+            hosts = listOf("192.168.1.50"),
+            pcPort = 51820,
+            relayUrl = null,
+        )
+        assertEquals("https://relay.example.workers.dev", authStore.relayUrl)
+
+        authStore.addOrPromoteHost("192.168.43.2")
+        assertEquals(listOf("192.168.43.2", "192.168.1.50"), authStore.getLastHosts())
+
+        authStore.relayEnabled = false
+        assertFalse(authStore.relayEnabled)
 
         authStore.clearPairing()
         assertFalse(authStore.isPaired())
         assertNull(authStore.pcId)
         assertNull(authStore.authToken)
+        assertEquals("", authStore.relayUrl)
         assertTrue(authStore.getLastHosts().isEmpty())
     }
 

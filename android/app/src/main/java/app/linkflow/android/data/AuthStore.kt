@@ -51,7 +51,8 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_AUTH_TOKEN = "auth_token"
         private const val KEY_PC_CERT_FINGERPRINT = "pc_cert_fingerprint"
         private const val KEY_LAST_HOSTS = "last_hosts"
-        private const val KEY_PC_TAILSCALE_IP = "pc_tailscale_ip"
+        private const val KEY_RELAY_ENABLED = "relay_enabled"
+        private const val KEY_RELAY_URL = "relay_url"
         private const val KEY_MANUAL_PC_IP = "manual_pc_ip"
         private const val KEY_PC_PORT = "pc_port"
         private const val KEY_METERED_SYNC_MODE = "metered_sync_mode"
@@ -105,9 +106,16 @@ class AuthStore(private val prefs: SharedPreferences) {
         get() = prefs.getString(KEY_PC_CERT_FINGERPRINT, null)?.takeIf { it.isNotBlank() }
         private set(value) = prefs.edit().putString(KEY_PC_CERT_FINGERPRINT, value).apply()
 
-    var pcTailscaleIp: String?
-        get() = prefs.getString(KEY_PC_TAILSCALE_IP, null)?.takeIf { it.isNotBlank() }
-        set(value) = prefs.edit().putString(KEY_PC_TAILSCALE_IP, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+    var relayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_RELAY_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_RELAY_ENABLED, value).apply()
+
+    var relayUrl: String
+        get() = prefs.getString(KEY_RELAY_URL, "").orEmpty().trim()
+        set(value) {
+            val normalized = Protocol.normalizeHttpUrl(value)?.trimEnd('/').orEmpty()
+            prefs.edit().putString(KEY_RELAY_URL, normalized).apply()
+        }
 
     var manualPcIp: String?
         get() = prefs.getString(KEY_MANUAL_PC_IP, null)?.takeIf { it.isNotBlank() }
@@ -234,10 +242,11 @@ class AuthStore(private val prefs: SharedPreferences) {
         pcCertFingerprint: String,
         hosts: List<String>,
         pcPort: Int = Protocol.PC_PORT,
-        pcTailscaleIp: String? = null,
+        relayUrl: String? = null,
     ) {
         val distinctHosts = hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_SAVED_HOSTS)
         val arr = JSONArray().apply { distinctHosts.forEach { put(it) } }
+        val normalizedRelayUrl = Protocol.normalizeHttpUrl(relayUrl)?.trimEnd('/')
         prefs.edit()
             .putString(KEY_PC_ID, pcId.trim())
             .putString(KEY_PC_NAME, pcName.trim())
@@ -245,7 +254,11 @@ class AuthStore(private val prefs: SharedPreferences) {
             .putString(KEY_PC_CERT_FINGERPRINT, Protocol.normalizeFingerprint(pcCertFingerprint))
             .putString(KEY_LAST_HOSTS, arr.toString())
             .putInt(KEY_PC_PORT, pcPort.takeIf { it in 1..65535 } ?: Protocol.PC_PORT)
-            .putString(KEY_PC_TAILSCALE_IP, pcTailscaleIp?.trim()?.takeIf { it.isNotEmpty() })
+            .apply {
+                if (!normalizedRelayUrl.isNullOrEmpty()) {
+                    putString(KEY_RELAY_URL, normalizedRelayUrl)
+                }
+            }
             .apply()
     }
 
@@ -257,7 +270,7 @@ class AuthStore(private val prefs: SharedPreferences) {
             .remove(KEY_AUTH_TOKEN)
             .remove(KEY_PC_CERT_FINGERPRINT)
             .remove(KEY_LAST_HOSTS)
-            .remove(KEY_PC_TAILSCALE_IP)
+            .remove(KEY_RELAY_URL)
             .remove(KEY_MANUAL_PC_IP)
             .remove(KEY_PC_PORT)
             .apply()

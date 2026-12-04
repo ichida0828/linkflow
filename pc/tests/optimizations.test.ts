@@ -36,7 +36,7 @@ describe('DiscoveryManager: ゲートウェイキャッシュ', () => {
   it('knock を繰り返しても検出は 1 回だけ（IP 不変・TTL 内）', async () => {
     const detector = vi.fn(async () => '192.168.43.1');
     const security = {
-      getSettings: () => ({ manualTailscaleIp: '' }),
+      getSettings: () => ({ relayEnabled: true, relayUrl: '' }),
       getPairedDevice: () => null
     };
     const dm = new DiscoveryManager(security as never, () => null, {}, { gatewayDetector: detector });
@@ -300,7 +300,7 @@ describe('DiscoveryManager: 同一状態での重複通知スキップ', () => {
   it('状態が変わらない 2 回目以降の knockOnce() では onStatusChanged を発火しない', async () => {
     const changes: number[] = [];
     const security = {
-      getSettings: () => ({ manualTailscaleIp: '' }),
+      getSettings: () => ({ relayEnabled: true, relayUrl: '' }),
       getPairedDevice: () => null
     };
     const dm = new DiscoveryManager(

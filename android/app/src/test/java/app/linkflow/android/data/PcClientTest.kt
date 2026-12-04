@@ -1,9 +1,17 @@
 package app.linkflow.android.data
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -16,6 +24,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -62,7 +71,7 @@ class PcClientTest {
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
-                    """{"authToken":"tok-64hex","pcId":"pc-uuid","pcName":"WORK-PC","pcTailscaleIp":"100.64.0.2"}""",
+                    """{"authToken":"tok-64hex","pcId":"pc-uuid","pcName":"WORK-PC"}""",
                 ),
         )
 
@@ -74,6 +83,7 @@ class PcClientTest {
             port = mockServer.port,
             pairToken = "pair-token-abc",
             certFingerprint = pcIdentity.fingerprint,
+            relayUrl = "https://relay.example.workers.dev",
         )
 
         val result = pcClient.pair(payload)
@@ -81,7 +91,7 @@ class PcClientTest {
         assertTrue(authStore.isPaired())
         assertEquals("tok-64hex", authStore.authToken)
         assertEquals("WORK-PC", authStore.pcName)
-        assertEquals("100.64.0.2", authStore.pcTailscaleIp)
+        assertEquals("https://relay.example.workers.dev", authStore.relayUrl)
 
         val recorded = mockServer.takeRequest()
         assertEquals("POST", recorded.method)
@@ -250,5 +260,115 @@ class PcClientTest {
         assertEquals("scan-req-999", recorded.getHeader(Protocol.HEADER_SCAN_REQUEST_ID))
         assertEquals("application/pdf", recorded.getHeader("X-Mime-Type"))
         assertEquals("file", recorded.getHeader("X-Transfer-Kind"))
+    }
+
+    @Test
+    fun relayFallback_coalescesMouseMoveAndPromotesToDirect() = runBlocking<Unit> {
+        val relayServer = MockWebServer()
+        relayServer.start()
+        val testToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val keys = RelayCrypto.deriveKeys(testToken)
+        val pcCipher = RelayCrypto.RelayCipher(
+            e2eKey = keys.e2eKey,
+            outboundDirection = RelayCrypto.DIR_PC_TO_ANDROID,
+            inboundDirection = RelayCrypto.DIR_ANDROID_TO_PC,
+        )
+
+        val relayConnected = CompletableDeferred<Unit>()
+        val relayClosedByPromotion = CompletableDeferred<Unit>()
+        val mouseMovePayloads = CopyOnWriteArrayList<JSONObject>()
+        var relayServerWs: WebSocket? = null
+
+        relayServer.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        relayServerWs = webSocket
+                        webSocket.send("""{"relay":"status","peerOnline":true}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        val plain = pcCipher.decrypt(bytes.toByteArray())
+                        val frame = RelayCrypto.unpackFrame(plain)
+                        if (frame.type == RelayCrypto.FRAME_WS_JSON) {
+                            val json = JSONObject(String(frame.payload, StandardCharsets.UTF_8))
+                            if (json.optString("type") == "hello") {
+                                relayConnected.complete(Unit)
+                            } else if (json.optString("type") == "remote_input" &&
+                                json.optString("action") == "mouse_move"
+                            ) {
+                                mouseMovePayloads.add(json)
+                            }
+                        }
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(1000, null)
+                        relayClosedByPromotion.complete(Unit)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        relayClosedByPromotion.complete(Unit)
+                    }
+                },
+            ),
+        )
+
+        try {
+            val relayUrl = relayServer.url("/").toString().trimEnd('/')
+            authStore.savePairing(
+                pcId = "pc-uuid",
+                pcName = "WORK-PC",
+                authToken = testToken,
+                pcCertFingerprint = pcIdentity.fingerprint,
+                hosts = emptyList(),
+                pcPort = mockServer.port,
+                relayUrl = relayUrl,
+            )
+            authStore.relayEnabled = true
+
+            pcClient.start()
+            withTimeout(5_000L) { relayConnected.await() }
+
+            assertEquals(PcClient.ConnectionStatus.CONNECTED, pcClient.connectionState.value.status)
+            assertEquals(Protocol.TransportType.RELAY, pcClient.connectionState.value.transport)
+            assertTrue(pcClient.isRelayConnected())
+
+            // 40ms 窓で連続 mouse_move が合算送信されること
+            pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.MouseMove(5, -3))
+            pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.MouseMove(7, 10))
+            delay(150L)
+            assertEquals(1, mouseMovePayloads.size)
+            assertEquals(12, mouseMovePayloads[0].getInt("dx"))
+            assertEquals(7, mouseMovePayloads[0].getInt("dy"))
+
+            // 直結先が見つかったらヘルスプローブ成功後にリレーを閉じて昇格すること
+            val directConnected = CompletableDeferred<Unit>()
+            var directServerWs: WebSocket? = null
+            mockServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            mockServer.enqueue(
+                MockResponse().withWebSocketUpgrade(
+                    object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            directServerWs = webSocket
+                            directConnected.complete(Unit)
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(1000, null)
+                        }
+                    },
+                ),
+            )
+
+            pcClient.onMdnsHostFound("127.0.0.1", mockServer.port, "pc-uuid")
+            withTimeout(5_000L) { relayClosedByPromotion.await() }
+            withTimeout(5_000L) { directConnected.await() }
+            runCatching { directServerWs?.close(1000, "test_done") }
+        } finally {
+            pcClient.stop()
+            runCatching { relayServerWs?.close(1000, "test_done") }
+            runCatching { relayServer.shutdown() }
+        }
     }
 }

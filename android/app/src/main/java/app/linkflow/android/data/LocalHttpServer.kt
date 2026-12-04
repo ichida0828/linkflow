@@ -20,7 +20,6 @@ class LocalHttpServer(
     private val authTokenProvider: () -> String?,
     private val deviceIdProvider: () -> String,
     private val deviceNameProvider: () -> String,
-    private val tailscaleIpProvider: () -> String?,
     private val isMeteredProvider: () -> Boolean,
     private val photoProvider: PhotoProvider,
     private val onKnock: (pcHosts: List<String>, pcPort: Int, remoteIp: String?) -> Unit,
@@ -145,7 +144,6 @@ class LocalHttpServer(
         val res = Protocol.KnockResponse(
             ok = true,
             androidPort = port,
-            tailscaleIp = tailscaleIpProvider(),
         ).toJson()
         return jsonOk(res)
     }

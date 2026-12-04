@@ -1,7 +1,23 @@
 import React, { useEffect } from 'react';
+import type { RelayConnectionState } from '../electron/relayTunnel';
 import type { LinkFlowStateSnapshot } from '../electron/types';
 import { BatteryIcon } from './ui/Icon';
 import { describeRoute } from './ui/format';
+
+function describeRelayStatus(relayState: RelayConnectionState, relayError: string | null): string | null {
+  switch (relayState) {
+    case 'connecting':
+      return '中継サーバーへ接続中...';
+    case 'waiting_peer':
+      return 'スマートフォンの参加を待機中';
+    case 'connected':
+      return 'クラウド中継で接続中';
+    case 'error':
+      return relayError ? `接続エラー: ${relayError}` : '接続エラー';
+    default:
+      return null;
+  }
+}
 
 interface ConnectionChipProps {
   state: LinkFlowStateSnapshot;
@@ -27,7 +43,9 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
   const battery = connected ? state.deviceStatus : null;
   const lowBattery = !!battery && battery.batteryLevel <= 20 && !battery.isCharging;
   const targetName = state.pairedDevice?.deviceName ?? '未ペアリング';
-  const host = connected ? state.connection.activeHost : null;
+  const rawHost = connected ? state.connection.activeHost : null;
+  const hostLabel = rawHost === '__relay__' ? 'クラウド中継' : rawHost;
+  const relayDetail = describeRelayStatus(state.connection.relayState, state.connection.relayError);
 
   useEffect(() => {
     if (!open) return;
@@ -85,9 +103,15 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
             </div>
             <div className="kv">
               <span>接続先</span>
-              <span>{host ? `${targetName}（${host}）` : targetName}</span>
+              <span>{hostLabel ? `${targetName}（${hostLabel}）` : targetName}</span>
               <span>経路</span>
               <span>{route.path}</span>
+              {relayDetail && (
+                <>
+                  <span>中継</span>
+                  <span>{relayDetail}</span>
+                </>
+              )}
               {battery && (
                 <>
                   <span>電池</span>

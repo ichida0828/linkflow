@@ -35,6 +35,8 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(defaults.meteredSyncMode).toBe('thumbnail_only');
     expect(defaults.openAtLogin).toBe(true);
     expect(defaults.adbSilentInstall).toBe(false);
+    expect(defaults.relayEnabled).toBe(true);
+    expect(defaults.relayUrl).toBe('');
     expect(defaults.clipboardSyncEnabled).toBe(true);
     expect(defaults.notificationMirrorEnabled).toBe(true);
     expect(defaults.privacyMode).toBe(false);
@@ -53,7 +55,8 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
       meteredSyncMode: 'manual_only',
       openAtLogin: false,
       adbSilentInstall: true,
-      manualTailscaleIp: '100.64.0.55',
+      relayEnabled: false,
+      relayUrl: 'https://relay.example.com',
       clipboardSyncEnabled: false,
       notificationMirrorEnabled: false,
       privacyMode: true,
@@ -85,13 +88,49 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(reloaded.meteredSyncMode).toBe('manual_only');
     expect(reloaded.openAtLogin).toBe(false);
     expect(reloaded.adbSilentInstall).toBe(true);
-    expect(reloaded.manualTailscaleIp).toBe('100.64.0.55');
+    expect(reloaded.relayEnabled).toBe(false);
+    expect(reloaded.relayUrl).toBe('https://relay.example.com');
     expect(reloaded.clipboardSyncEnabled).toBe(false);
     expect(reloaded.notificationMirrorEnabled).toBe(false);
     expect(reloaded.privacyMode).toBe(true);
     expect(reloaded.autoCopyOtp).toBe(false);
     expect(reloaded.lowBatteryNotifyEnabled).toBe(false);
     expect(reloaded.allowRemotePowerControl).toBe(false);
+
+    // 旧 settings.json / paired.dat に manualTailscaleIp / tailscaleIp が残っていても安全に読み込めること
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-legacy-'));
+    tempDirs.push(legacyDir);
+    fs.writeFileSync(
+      path.join(legacyDir, 'settings.json'),
+      JSON.stringify({ manualTailscaleIp: '100.64.0.99', openAtLogin: false }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(legacyDir, 'paired.dat'),
+      JSON.stringify({
+        encrypted: false,
+        payload: {
+          deviceId: 'old-1',
+          deviceName: 'Old Phone',
+          androidPort: 51821,
+          androidCertFingerprint: 'a'.repeat(64),
+          tailscaleIp: '100.64.0.88',
+          lastLanIp: '192.168.1.50',
+          authToken: 'b'.repeat(64),
+          pairedAt: 1000
+        }
+      }),
+      'utf8'
+    );
+    const legacyManager = new SecurityManager({ storageDir: legacyDir, safeStorageOverride: null });
+    const legacySettings = legacyManager.getSettings();
+    expect(legacySettings.openAtLogin).toBe(false);
+    expect(legacySettings.relayEnabled).toBe(true);
+    expect(legacySettings.relayUrl).toBe('');
+    expect((legacySettings as unknown as Record<string, unknown>).manualTailscaleIp).toBeUndefined();
+    const legacyPaired = legacyManager.getPairedDevice();
+    expect(legacyPaired?.deviceId).toBe('old-1');
+    expect(legacyPaired?.lastLanIp).toBe('192.168.1.50');
   });
 
   it('adb devices 出力からオンライン端末のみを抽出する', () => {
