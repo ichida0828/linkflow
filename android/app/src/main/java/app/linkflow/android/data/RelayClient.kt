@@ -147,8 +147,13 @@ class RelayClient(
     @Volatile
     private var activeWebSocket: WebSocket? = null
 
+    /** 現在の WebSocket 接続に紐づく E2E セッション（接続ごとに新しい nonce で作り直す） */
     @Volatile
-    private var cipher: RelayCrypto.RelayCipher? = null
+    private var session: RelayCrypto.RelaySession? = null
+
+    /** 中継サーバーが報告する相手のオンライン状態（ハンドシェイク完了とは別） */
+    @Volatile
+    private var relayPeerOnline: Boolean = false
 
     @Volatile
     private var currentStatus = RelayStatus()
@@ -156,6 +161,7 @@ class RelayClient(
     private var cachedLocalFingerprint: String? = null
     private var cachedLocalClient: OkHttpClient? = null
 
+    /** 相手がオンラインで、かつ E2E ハンドシェイクが完了している（= 通信可能）か */
     fun isPeerOnline(): Boolean = currentStatus.peerOnline && activeWebSocket != null
 
     fun currentStatus(): RelayStatus = currentStatus
@@ -175,11 +181,14 @@ class RelayClient(
             return false
         }
 
-        val sessionCipher = this.cipher ?: RelayCrypto.RelayCipher(
-            e2eKey = keys.e2eKey,
-            outboundDirection = RelayCrypto.DIR_ANDROID_TO_PC,
-            inboundDirection = RelayCrypto.DIR_PC_TO_ANDROID,
-        ).also { this.cipher = it }
+        // 接続ごとに新しい 32 バイト nonce でセッションを作る（再接続で必ず変わる）
+        val newSession = RelayCrypto.RelaySession(
+            helloMacKey = keys.helloMacKey,
+            baseKey = keys.baseKey,
+            localRole = RelayCrypto.ROLE_ANDROID,
+        )
+        this.session = newSession
+        this.relayPeerOnline = false
 
         updateStatus(RelayStatus(RelayState.CONNECTING, false, null))
 
@@ -219,25 +228,32 @@ class RelayClient(
                     val json = runCatching { JSONObject(text) }.getOrNull() ?: return
                     if (json.optString("relay") == "status") {
                         val online = json.optBoolean("peerOnline", false)
-                        val prevOnline = currentStatus.peerOnline
-                        updateStatus(
-                            RelayStatus(
-                                state = if (online) RelayState.CONNECTED else RelayState.WAITING_PEER,
-                                peerOnline = online,
-                                error = null,
-                            ),
-                        )
-                        if (!online) {
-                            failPendingTunnels("相手 PC が中継から切断されました")
+                        relayPeerOnline = online
+                        if (online) {
+                            // 相手がオンラインになったら HELLO を送ってハンドシェイクを始める
+                            webSocket.send(newSession.createHello().toByteString())
+                        } else {
+                            // 相手が落ちたらセッションを破棄（古い鍵・相手 nonce は使い回さない）
+                            newSession.dropSession()
                         }
-                        if (prevOnline != online) {
-                            onPeerOnlineChanged(online)
-                        }
+                        refreshConnectivity(newSession)
                     }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    val plaintext = runCatching { sessionCipher.decrypt(bytes.toByteArray()) }.getOrNull()
+                    val packet = bytes.toByteArray()
+                    if (RelayCrypto.looksLikeHello(packet)) {
+                        val result = newSession.handleHello(packet)
+                        if (!result.valid) return
+                        result.reply?.let { webSocket.send(it.toByteString()) }
+                        if (result.newSession) {
+                            // 新セッションに切り替わったので、旧セッションの途中経過は破棄する
+                            failPendingTunnels("E2E セッションが切り替わりました")
+                        }
+                        refreshConnectivity(newSession)
+                        return
+                    }
+                    val plaintext = runCatching { newSession.decrypt(packet) }.getOrNull()
                         ?: return
                     val frame = runCatching { RelayCrypto.unpackFrame(plaintext) }.getOrNull()
                         ?: return
@@ -279,6 +295,8 @@ class RelayClient(
         val wasPeerOnline = currentStatus.peerOnline
         activeWebSocket?.close(1000, "client_closed")
         activeWebSocket = null
+        relayPeerOnline = false
+        session?.dropSession()
         failPendingTunnels("クラウド中継を終了しました")
         updateStatus(RelayStatus(RelayState.IDLE, peerOnline = false, error = null))
         if (wasPeerOnline) {
@@ -385,10 +403,34 @@ class RelayClient(
         }
     }
 
+    /**
+     * 「相手オンライン」かつ「ハンドシェイク完了」のときだけ通信可能（CONNECTED）とみなし、状態と通知を更新する。
+     */
+    private fun refreshConnectivity(target: RelayCrypto.RelaySession) {
+        if (session !== target || activeWebSocket == null) return
+        val usable = relayPeerOnline && target.isEstablished
+        val prev = currentStatus.peerOnline
+        updateStatus(
+            RelayStatus(
+                state = if (usable) RelayState.CONNECTED else RelayState.WAITING_PEER,
+                peerOnline = usable,
+                error = null,
+            ),
+        )
+        if (!usable && prev) {
+            failPendingTunnels("相手 PC が中継から切断されました")
+        }
+        if (prev != usable) {
+            onPeerOnlineChanged(usable)
+        }
+    }
+
     private fun handleSocketGone(webSocket: WebSocket, pingJob: Job?, errorMessage: String?) {
         pingJob?.cancel()
         if (activeWebSocket === webSocket) {
             activeWebSocket = null
+            relayPeerOnline = false
+            session?.dropSession()
         }
         val wasPeerOnline = currentStatus.peerOnline
         failPendingTunnels(errorMessage ?: "クラウド中継から切断されました")
@@ -428,7 +470,8 @@ class RelayClient(
 
     private fun sendEncryptedFrame(plaintextFrame: ByteArray): Boolean = synchronized(sendLock) {
         val ws = activeWebSocket ?: return@synchronized false
-        val c = cipher ?: return@synchronized false
+        val c = session ?: return@synchronized false
+        // セッション未確立の場合 encrypt が例外を投げるので false（静的鍵では暗号化しない）
         val encrypted = runCatching { c.encrypt(plaintextFrame) }.getOrNull() ?: return@synchronized false
         ws.send(encrypted.toByteString(0, encrypted.size))
     }

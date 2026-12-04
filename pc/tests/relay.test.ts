@@ -8,15 +8,22 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { AndroidHttpsClient, RELAY_VIRTUAL_HOST } from '../electron/client';
 import { packScreenFrame, unpackScreenFrame } from '../electron/protocol';
 import {
+  buildRelayHello,
   deriveRelayCredentials,
+  deriveRelaySessionKeys,
   packRelayChunkFrame,
   packRelayFrame,
   packRelayJsonFrame,
   RELAY_DIRECTION_ANDROID_TO_PC,
-  RELAY_DIRECTION_PC_TO_ANDROID,
   RELAY_FRAME_TYPES,
+  RELAY_HELLO_PACKET_BYTES,
+  RELAY_HELLO_TYPE,
   RELAY_HTTP_CHUNK_MAX_BYTES,
-  RelayCipher,
+  RELAY_ROLE_ANDROID,
+  RELAY_ROLE_PC,
+  parseRelayHello,
+  RelaySession,
+  type RelayRole,
   unpackRelayChunkPayload,
   unpackRelayFrame
 } from '../electron/relayCrypto';
@@ -212,6 +219,87 @@ async function startMockRelayServer(): Promise<{
   };
 }
 
+// ===== 固定テストベクタ（Android 側 RelayCryptoTest.kt と同一の値を持つこと） =====
+const VEC_AUTH_TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const VEC_N_PC = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 0x01));
+const VEC_N_ANDROID = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 0x21));
+const VEC_PLAINTEXT = 'hello-linkflow-e2e-v2';
+const VEC_ROOM_ID = '4ea1e7f8b70a81b2748474da836f955f6316da8d20c0eebbbe4d152a38222898';
+const VEC_AUTH_PROOF = 'fbceaea115f460641a4b7b2ddfab821b0630fa4756209b4828997cf12c297465';
+const VEC_HELLO_MAC_KEY = '4b018a1d2294dda73b88bb770641dce42f0c1ad2c6ef1f845e7c6a8d63eaa9f3';
+const VEC_BASE_KEY = '9970172e86e54769aced9ec9737ae0b07b43bb4c196f134ebeb006ef8cd4441f';
+const VEC_K_PC_TO_ANDROID = '754e6bd6b9a5ab2f9ff3f67d93a0a337252492a45a109d014090b3ba4b766461';
+const VEC_K_ANDROID_TO_PC = 'ae44ee314502588940e7f63be46fe0f259c816d188b0250ba8a80a7de753942b';
+const VEC_HELLO_PC =
+  '02f0000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000000000000000000000000000000000000000000000000000000000000000648af0cb1e0bc47ae825ac43805f3b0aac2e5313da522d2c6994c471f33f8f72';
+const VEC_HELLO_ANDROID =
+  '02f0012122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f400102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f204209a3c14a6b0d74da8c2178449f20607c19e0bd2146464a3518be74a1111548';
+const VEC_DATA_PC_TO_ANDROID =
+  '02000000000000000000000000013737d4435746452721a8049e72abb13a216a68c89f2478e27d3790a3f093523a75c8c00cf0';
+
+function makeSessionPair(
+  authToken: string,
+  nPc?: Buffer,
+  nAndroid?: Buffer
+): { pc: RelaySession; android: RelaySession } {
+  const creds = deriveRelayCredentials(authToken);
+  return {
+    pc: new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_PC,
+      localNonce: nPc
+    }),
+    android: new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_ANDROID,
+      localNonce: nAndroid
+    })
+  };
+}
+
+/** PC 先行のハンドシェイクを完了させる（PC: HELLO(seen=0) -> Android: 返信 -> PC: 受理） */
+function handshake(pc: RelaySession, android: RelaySession): void {
+  const reply = android.handleHello(pc.createHello()).reply;
+  if (!reply) throw new Error('Android が返信しませんでした');
+  const last = pc.handleHello(reply);
+  if (last.reply) throw new Error('PC が余計な返信を要求しました');
+}
+
+function isHelloPacket(buf: Buffer): boolean {
+  return buf.length === RELAY_HELLO_PACKET_BYTES && buf[1] === RELAY_HELLO_TYPE;
+}
+
+/**
+ * モック Android ピア用: relay status と HELLO に自動応答してハンドシェイクを完了させる。
+ * データパケットの処理は呼び出し側の別リスナーが行う（その際 isHelloPacket で HELLO を除外する）。
+ */
+function attachMockAndroidHandshake(ws: WebSocket, session: RelaySession): void {
+  ws.on('message', (raw, isBinary) => {
+    const buf = rawDataToBuffer(raw);
+    if (!isBinary) {
+      try {
+        const obj = JSON.parse(buf.toString('utf8')) as { relay?: string; peerOnline?: boolean };
+        if (obj.relay === 'status') {
+          if (obj.peerOnline) {
+            ws.send(session.createHello(), { binary: true });
+          } else {
+            session.dropSession();
+          }
+        }
+      } catch {
+        // 'pong' など
+      }
+      return;
+    }
+    if (isHelloPacket(buf)) {
+      const result = session.handleHello(buf);
+      if (result.reply) ws.send(result.reply, { binary: true });
+    }
+  });
+}
+
 describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直結昇格テスト', () => {
   const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -222,91 +310,262 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     }
   });
 
-  it('固定互換テストベクタ（roomId / authProof / e2eKey / AES-GCM 暗号化・復号）が 100% 一致する', () => {
-    const authToken = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-    const creds = deriveRelayCredentials(authToken);
+  it('固定互換テストベクタ（鍵導出・HELLO・DATA）が Android 実装と 100% 一致する', () => {
+    const creds = deriveRelayCredentials(VEC_AUTH_TOKEN);
 
-    expect(creds.roomId).toBe(
-      '4ea1e7f8b70a81b2748474da836f955f6316da8d20c0eebbbe4d152a38222898'
+    // roomId / authProof は v1 から不変
+    expect(creds.roomId).toBe(VEC_ROOM_ID);
+    expect(creds.authProof).toBe(VEC_AUTH_PROOF);
+    expect(creds.helloMacKey.toString('hex')).toBe(VEC_HELLO_MAC_KEY);
+    expect(creds.baseKey.toString('hex')).toBe(VEC_BASE_KEY);
+
+    const keys = deriveRelaySessionKeys(creds.baseKey, VEC_N_PC, VEC_N_ANDROID);
+    expect(keys.pcToAndroid.toString('hex')).toBe(VEC_K_PC_TO_ANDROID);
+    expect(keys.androidToPc.toString('hex')).toBe(VEC_K_ANDROID_TO_PC);
+
+    // HELLO（PC: seen=0 / Android: seen=N_pc）
+    expect(buildRelayHello(creds.helloMacKey, RELAY_ROLE_PC, VEC_N_PC, null).toString('hex')).toBe(
+      VEC_HELLO_PC
     );
-    expect(creds.authProof).toBe(
-      'fbceaea115f460641a4b7b2ddfab821b0630fa4756209b4828997cf12c297465'
+    expect(
+      buildRelayHello(creds.helloMacKey, RELAY_ROLE_ANDROID, VEC_N_ANDROID, VEC_N_PC).toString('hex')
+    ).toBe(VEC_HELLO_ANDROID);
+    expect(VEC_HELLO_PC.length / 2).toBe(99);
+
+    // DATA（PC -> Android, counter=1）
+    const { pc, android } = makeSessionPair(VEC_AUTH_TOKEN, VEC_N_PC, VEC_N_ANDROID);
+    handshake(pc, android);
+    const packet = pc.encrypt(Buffer.from(VEC_PLAINTEXT, 'utf8'));
+    expect(packet.toString('hex')).toBe(VEC_DATA_PC_TO_ANDROID);
+    expect(android.decrypt(Buffer.from(VEC_DATA_PC_TO_ANDROID, 'hex')).toString('utf8')).toBe(
+      VEC_PLAINTEXT
     );
-    expect(creds.e2eKey.toString('hex')).toBe(
-      '5278e29cabe2ef7018433bfd42b13638a002fe94c80cd3e89e1a80aace8c6ba8'
-    );
-
-    const pcCipher = new RelayCipher({
-      e2eKey: creds.e2eKey,
-      localDirection: RELAY_DIRECTION_PC_TO_ANDROID
-    });
-    const androidCipher = new RelayCipher({
-      e2eKey: creds.e2eKey,
-      localDirection: RELAY_DIRECTION_ANDROID_TO_PC
-    });
-
-    const fixedNonce = Buffer.from('00112233445566778899aabb', 'hex');
-    const plaintext = Buffer.from('hello-linkflow-e2e', 'utf8');
-    const packet = pcCipher.encrypt(plaintext, fixedNonce);
-
-    expect(packet.toString('hex')).toBe(
-      '010000112233445566778899aabbebdaddefb02cfe65cb4546302d7e541a972f1242104186f39bead38d5db5a71ddde6'
-    );
-
-    const decrypted = androidCipher.decrypt(packet);
-    expect(decrypted.toString('utf8')).toBe('hello-linkflow-e2e');
   });
 
-  it('リプレイ攻撃・改ざん・方向不一致・バージョン不一致・不正フレームをすべて拒否する', () => {
-    const { e2eKey } = deriveRelayCredentials('ab'.repeat(32));
-    const pcCipher = new RelayCipher({
-      e2eKey,
-      localDirection: RELAY_DIRECTION_PC_TO_ANDROID,
-      sessionPrefix: Buffer.from([0x10, 0x20, 0x30, 0x40])
+  it('HELLO の検証: 不正 MAC・role 違い・長さ違い・版違いを例外なく無視する', () => {
+    const creds = deriveRelayCredentials(VEC_AUTH_TOKEN);
+    const { pc, android } = makeSessionPair(VEC_AUTH_TOKEN, VEC_N_PC, VEC_N_ANDROID);
+    const good = pc.createHello();
+
+    // 正常
+    const parsed = parseRelayHello(creds.helloMacKey, good, RELAY_ROLE_PC);
+    expect(parsed?.nonce.equals(VEC_N_PC)).toBe(true);
+    expect(parsed?.seenPeerNonce.equals(Buffer.alloc(32))).toBe(true);
+
+    // MAC 改ざん
+    const badMac = Buffer.from(good);
+    badMac[badMac.length - 1] ^= 0x01;
+    expect(android.handleHello(badMac).valid).toBe(false);
+    // 本文改ざん（nonce 書き換え）
+    const badBody = Buffer.from(good);
+    badBody[10] ^= 0x01;
+    expect(android.handleHello(badBody).valid).toBe(false);
+    // 別の authToken の MAC
+    const other = deriveRelayCredentials('ab'.repeat(32));
+    const foreign = buildRelayHello(other.helloMacKey, RELAY_ROLE_PC, VEC_N_PC, null);
+    expect(android.handleHello(foreign).valid).toBe(false);
+    // role 違い（自分と同じ role の HELLO = 反射攻撃）
+    expect(pc.handleHello(good).valid).toBe(false);
+    // 長さ違い
+    expect(android.handleHello(good.subarray(0, 98)).valid).toBe(false);
+    expect(android.handleHello(Buffer.concat([good, Buffer.from([0])])).valid).toBe(false);
+    // 版違い
+    const v1 = Buffer.from(good);
+    v1[0] = 0x01;
+    expect(android.handleHello(v1).valid).toBe(false);
+
+    // 不正 HELLO を何度受けても未確立のまま
+    expect(android.isEstablished).toBe(false);
+    expect(android.handleHello(good).valid).toBe(true);
+    expect(android.isEstablished).toBe(true);
+  });
+
+  it('ハンドシェイクは片側先行・逆順・同時のいずれでも有限回で終了し、同じ鍵に到達する', () => {
+    const token = VEC_AUTH_TOKEN;
+
+    // 経路を模したキュー: 各送信 HELLO を相手に配送し、返信が出なくなるまで繰り返す
+    const run = (first: 'pc' | 'android' | 'both') => {
+      const { pc, android } = makeSessionPair(token);
+      const toPc: Buffer[] = [];
+      const toAndroid: Buffer[] = [];
+      if (first === 'pc' || first === 'both') toAndroid.push(pc.createHello());
+      if (first === 'android' || first === 'both') toPc.push(android.createHello());
+      let rounds = 0;
+      while (toPc.length > 0 || toAndroid.length > 0) {
+        rounds += 1;
+        expect(rounds).toBeLessThan(10);
+        const a = toAndroid.shift();
+        if (a) {
+          const r = android.handleHello(a);
+          if (r.reply) toPc.push(r.reply);
+        }
+        const p = toPc.shift();
+        if (p) {
+          const r = pc.handleHello(p);
+          if (r.reply) toAndroid.push(r.reply);
+        }
+      }
+      expect(pc.isEstablished).toBe(true);
+      expect(android.isEstablished).toBe(true);
+      expect(pc.getPeerNonce()?.equals(android.localNonce)).toBe(true);
+      expect(android.getPeerNonce()?.equals(pc.localNonce)).toBe(true);
+      // 双方向で実際に通信できる
+      expect(android.decrypt(pc.encrypt(Buffer.from('p2a'))).toString()).toBe('p2a');
+      expect(pc.decrypt(android.encrypt(Buffer.from('a2p'))).toString()).toBe('a2p');
+    };
+
+    run('pc');
+    run('android');
+    run('both');
+  });
+
+  it('未確立ではデータを送受信できず、静的鍵では暗号化しない', () => {
+    const { pc, android } = makeSessionPair(VEC_AUTH_TOKEN);
+    expect(() => pc.encrypt(Buffer.from('x'))).toThrow();
+    expect(() => android.decrypt(Buffer.alloc(64))).toThrow();
+    handshake(pc, android);
+    pc.dropSession();
+    expect(pc.isEstablished).toBe(false);
+    expect(() => pc.encrypt(Buffer.from('x'))).toThrow();
+  });
+
+  it('セッションごとにカウンタが 1 から振り直され、再ハンドシェイクで鍵が変わる', () => {
+    const creds = deriveRelayCredentials(VEC_AUTH_TOKEN);
+    const pc = new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_PC,
+      localNonce: VEC_N_PC
     });
-    const androidCipher = new RelayCipher({
-      e2eKey,
-      localDirection: RELAY_DIRECTION_ANDROID_TO_PC,
-      sessionPrefix: Buffer.from([0xaa, 0xbb, 0xcc, 0xdd])
+    const nonce2 = Buffer.alloc(32, 0x77);
+    const android1 = new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_ANDROID,
+      localNonce: VEC_N_ANDROID
+    });
+    const android2 = new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_ANDROID,
+      localNonce: nonce2
     });
 
-    const pkt1 = pcCipher.encrypt(Buffer.from('msg-1', 'utf8'));
-    const pkt2 = pcCipher.encrypt(Buffer.from('msg-2', 'utf8'));
-    const pkt3 = pcCipher.encrypt(Buffer.from('msg-3', 'utf8'));
+    handshake(pc, android1);
+    const s1p1 = pc.encrypt(Buffer.from('s1-1'));
+    const s1p2 = pc.encrypt(Buffer.from('s1-2'));
+    expect(s1p1.readBigUInt64BE(6)).toBe(1n);
+    expect(s1p2.readBigUInt64BE(6)).toBe(2n);
+    const a1p1 = android1.encrypt(Buffer.from('a1'));
+    expect(pc.decrypt(a1p1).toString()).toBe('a1');
 
-    // 1. 順序通りの復号は成功
-    expect(androidCipher.decrypt(pkt1).toString('utf8')).toBe('msg-1');
+    // Android が再接続（新 nonce）。PC は同じ接続のまま、新 HELLO を受けて鍵を張り直す
+    const r = pc.handleHello(android2.createHello());
+    expect(r.newSession).toBe(true);
+    expect(r.reply).not.toBeNull();
+    android2.handleHello(r.reply!);
+    const s2p1 = pc.encrypt(Buffer.from('s2-1'));
+    expect(s2p1.readBigUInt64BE(6)).toBe(1n); // カウンタが 1 に戻る
+    expect(android2.decrypt(s2p1).toString()).toBe('s2-1');
+    // 同じ counter=1 でも鍵が違うので暗号文の本体が異なる
+    expect(s2p1.subarray(14).equals(s1p1.subarray(14))).toBe(false);
 
-    // 2. 同一パケットのリプレイは拒否
-    expect(() => androidCipher.decrypt(pkt1)).toThrow();
+    // 受信カウンタも新セッションで 0 に戻る（Android2 -> PC の counter=1 を再度受理できる）
+    const a2p1 = android2.encrypt(Buffer.from('a2-1'));
+    expect(a2p1.readBigUInt64BE(6)).toBe(1n);
+    expect(pc.decrypt(a2p1).toString()).toBe('a2-1');
+  });
 
-    // 3. counter=3 を先に受け取った後、過去の counter=2 はリプレイとして拒否
-    expect(androidCipher.decrypt(pkt3).toString('utf8')).toBe('msg-3');
-    expect(() => androidCipher.decrypt(pkt2)).toThrow();
+  it('同一セッション内のリプレイ・改ざん・方向不一致・v1 パケットを拒否し、カウンタを汚染しない', () => {
+    const { pc, android } = makeSessionPair(VEC_AUTH_TOKEN);
+    handshake(pc, android);
 
-    // 4. 改ざんパケット（末尾タグ改変・ヘッダ改変・暗号文改変）は拒否しカウンタを汚染しない
-    const pkt4 = pcCipher.encrypt(Buffer.from('msg-4', 'utf8'));
-    const tamperedTag = Buffer.from(pkt4);
-    tamperedTag[tamperedTag.length - 1] ^= 0xff;
-    expect(() => androidCipher.decrypt(tamperedTag)).toThrow();
+    const pkt1 = pc.encrypt(Buffer.from('msg-1'));
+    const pkt2 = pc.encrypt(Buffer.from('msg-2'));
+    const pkt3 = pc.encrypt(Buffer.from('msg-3'));
 
-    const tamperedBody = Buffer.from(pkt4);
-    tamperedBody[14] ^= 0x01;
-    expect(() => androidCipher.decrypt(tamperedBody)).toThrow();
+    expect(android.decrypt(pkt1).toString()).toBe('msg-1');
+    // 同一パケットの再送
+    expect(() => android.decrypt(pkt1)).toThrow();
+    // counter=3 を受理した後の counter=2（古い）
+    expect(android.decrypt(pkt3).toString()).toBe('msg-3');
+    expect(() => android.decrypt(pkt2)).toThrow();
 
-    // 改ざん拒否後でも正規の pkt4 は受理される（カウンタ非汚染の確認）
-    expect(androidCipher.decrypt(pkt4).toString('utf8')).toBe('msg-4');
+    // 改ざん（タグ・暗号文・AAD）は拒否され、正規パケットは後から受理できる
+    const pkt4 = pc.encrypt(Buffer.from('msg-4'));
+    const badTag = Buffer.from(pkt4);
+    badTag[badTag.length - 1] ^= 0xff;
+    expect(() => android.decrypt(badTag)).toThrow();
+    const badBody = Buffer.from(pkt4);
+    badBody[14] ^= 0x01;
+    expect(() => android.decrypt(badBody)).toThrow();
+    expect(android.decrypt(pkt4).toString()).toBe('msg-4');
 
-    // 5. 方向不一致（PC 送信パケットを PC 側が復号）は拒否
-    const pkt5 = pcCipher.encrypt(Buffer.from('wrong-dir', 'utf8'));
-    expect(() => pcCipher.decrypt(pkt5)).toThrow();
+    // 方向不一致: 自分が送ったパケットを自分で復号 / 方向バイト書き換え
+    const pkt5 = pc.encrypt(Buffer.from('wrong-dir'));
+    expect(() => pc.decrypt(pkt5)).toThrow();
+    const flipped = Buffer.from(pkt5);
+    flipped[1] = RELAY_DIRECTION_ANDROID_TO_PC;
+    expect(() => android.decrypt(flipped)).toThrow();
 
-    // 6. バージョン不一致は拒否
-    const pkt6 = pcCipher.encrypt(Buffer.from('bad-ver', 'utf8'));
-    pkt6[0] = 0x02;
-    expect(() => androidCipher.decrypt(pkt6)).toThrow();
+    // v1 パケット（版バイト 0x01）は拒否
+    const pkt6 = pc.encrypt(Buffer.from('v1'));
+    const asV1 = Buffer.from(pkt6);
+    asV1[0] = 0x01;
+    expect(() => android.decrypt(asV1)).toThrow();
 
-    // 7. 内部フレーム・チャンクの pack/unpack
+    // counter=0 / nonce 先頭が非 0 は拒否
+    const zeroCounter = Buffer.from(pkt6);
+    zeroCounter.fill(0, 6, 14);
+    expect(() => android.decrypt(zeroCounter)).toThrow();
+    const badPrefix = Buffer.from(pkt6);
+    badPrefix[2] = 0x01;
+    expect(() => android.decrypt(badPrefix)).toThrow();
+
+    // 長さ不足
+    expect(() => android.decrypt(Buffer.alloc(10))).toThrow();
+
+    // ここまでの失敗で汚染されていなければ、まだ未使用の pkt6 は受理できる
+    expect(android.decrypt(pkt6).toString()).toBe('v1');
+  });
+
+  it('旧セッションのパケットは再ハンドシェイク後に認証失敗で捨てられる（セッション丸ごとのリプレイ防止）', () => {
+    const creds = deriveRelayCredentials(VEC_AUTH_TOKEN);
+    const mk = (role: RelayRole, nonceByte: number) =>
+      new RelaySession({
+        helloMacKey: creds.helloMacKey,
+        baseKey: creds.baseKey,
+        localRole: role,
+        localNonce: Buffer.alloc(32, nonceByte)
+      });
+
+    const pcOld = mk(RELAY_ROLE_PC, 0x01);
+    const andOld = mk(RELAY_ROLE_ANDROID, 0x02);
+    handshake(pcOld, andOld);
+    const recordedFromPc = pcOld.encrypt(Buffer.from('recorded-pc'));
+    const recordedFromAndroid = andOld.encrypt(Buffer.from('recorded-android'));
+
+    // PC・Android がともに再接続（新 nonce）した新セッション
+    const pcNew = mk(RELAY_ROLE_PC, 0x03);
+    const andNew = mk(RELAY_ROLE_ANDROID, 0x04);
+    handshake(pcNew, andNew);
+
+    // 悪意ある中継が旧セッションの録画を流し込む
+    expect(() => andNew.decrypt(recordedFromPc)).toThrow();
+    expect(() => pcNew.decrypt(recordedFromAndroid)).toThrow();
+
+    // 新セッションは影響を受けず通信できる
+    expect(andNew.decrypt(pcNew.encrypt(Buffer.from('fresh'))).toString()).toBe('fresh');
+
+    // PC だけが同じ接続のまま、Android が新 nonce で再接続した場合も、旧 Android セッションの録画は通らない
+    const andNew2 = mk(RELAY_ROLE_ANDROID, 0x05);
+    const r = pcNew.handleHello(andNew2.createHello());
+    andNew2.handleHello(r.reply!);
+    expect(() => pcNew.decrypt(recordedFromAndroid)).toThrow();
+    expect(andNew2.decrypt(pcNew.encrypt(Buffer.from('again'))).toString()).toBe('again');
+  });
+
+  it('内部フレーム・チャンクの pack/unpack が動作する', () => {
     const wsRaw = packRelayFrame(RELAY_FRAME_TYPES.WS_JSON, Buffer.from('{"type":"ping"}', 'utf8'));
     const wsUnpacked = unpackRelayFrame(wsRaw);
     expect(wsUnpacked.frameType).toBe(RELAY_FRAME_TYPES.WS_JSON);
@@ -433,19 +692,22 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     await waitForCondition(() => relayServer.pingCount() >= 1);
 
     // Android モックピアをリレーに接続
-    const { roomId, authProof, e2eKey } = deriveRelayCredentials(authToken);
+    const creds = deriveRelayCredentials(authToken);
+    const { roomId, authProof } = creds;
     const androidRelayWsUrl = buildRelayWsUrl(relayServer.baseUrl, roomId).replace(
       'role=pc',
       'role=android'
     );
-    const androidCipher = new RelayCipher({
-      e2eKey,
-      localDirection: RELAY_DIRECTION_ANDROID_TO_PC
+    const androidCipher = new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_ANDROID
     });
 
     const androidWs = new WebSocket(androidRelayWsUrl, {
       headers: { Authorization: `Bearer ${authProof}` }
     });
+    attachMockAndroidHandshake(androidWs, androidCipher);
     await new Promise<void>((resolve, reject) => {
       androidWs.once('open', () => resolve());
       androidWs.once('error', reject);
@@ -478,6 +740,7 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
 
     androidWs.on('message', (raw, isBinary) => {
       if (!isBinary) return;
+      if (isHelloPacket(rawDataToBuffer(raw))) return;
       const plain = androidCipher.decrypt(rawDataToBuffer(raw));
       const frame = unpackRelayFrame(plain);
 
@@ -743,15 +1006,18 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     tunnel.start();
     await waitForCondition(() => tunnel.isWsOpen());
 
-    const { roomId, authProof, e2eKey } = deriveRelayCredentials(authToken);
-    const androidCipher = new RelayCipher({
-      e2eKey,
-      localDirection: RELAY_DIRECTION_ANDROID_TO_PC
+    const creds = deriveRelayCredentials(authToken);
+    const { roomId, authProof } = creds;
+    const androidCipher = new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_ANDROID
     });
     const androidWs = new WebSocket(
       buildRelayWsUrl(relayServer.baseUrl, roomId).replace('role=pc', 'role=android'),
       { headers: { Authorization: `Bearer ${authProof}` } }
     );
+    attachMockAndroidHandshake(androidWs, androidCipher);
     await new Promise<void>((resolve, reject) => {
       androidWs.once('open', () => resolve());
       androidWs.once('error', reject);
@@ -764,6 +1030,7 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     const errPromise = new Promise<{ id: string; message: string }>((resolve) => {
       androidWs.on('message', (raw, isBinary) => {
         if (!isBinary) return;
+        if (isHelloPacket(rawDataToBuffer(raw))) return;
         const plain = androidCipher.decrypt(rawDataToBuffer(raw));
         const frame = unpackRelayFrame(plain);
         if (frame.frameType === RELAY_FRAME_TYPES.HTTP_ERR) {
@@ -794,6 +1061,111 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     const err = await errPromise;
     expect(err.id).toBe('pin-check-1');
     expect(err.message).toContain('フィンガープリント');
+  });
+
+  it('ハンドシェイク完了までは connected にならず送信不可で、Android 再接続後は新セッションで再開できる', async () => {
+    const relayServer = await startMockRelayServer();
+    cleanups.push(() => relayServer.close());
+
+    const authToken = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const changes: boolean[] = [];
+    const received: string[] = [];
+    const tunnel = new RelayTunnelClient({
+      relayUrl: relayServer.baseUrl,
+      authToken,
+      localPcPort: 51820,
+      pcCertFingerprint: 'a'.repeat(64),
+      onPeerOnlineChange: (online) => changes.push(online),
+      onWsJson: (text) => received.push(text)
+    });
+    cleanups.push(() => tunnel.stop('idle'));
+    tunnel.start();
+    await waitForCondition(() => tunnel.isWsOpen());
+
+    const creds = deriveRelayCredentials(authToken);
+    const wsUrl = buildRelayWsUrl(relayServer.baseUrl, creds.roomId).replace('role=pc', 'role=android');
+    const headers = { Authorization: `Bearer ${creds.authProof}` };
+    const mkAndroid = () =>
+      new RelaySession({
+        helloMacKey: creds.helloMacKey,
+        baseKey: creds.baseKey,
+        localRole: RELAY_ROLE_ANDROID
+      });
+
+    // 1. HELLO に応答しない Android: 相手はオンラインでも connected にならず送れない
+    const silentWs = new WebSocket(wsUrl, { headers });
+    await new Promise<void>((resolve, reject) => {
+      silentWs.once('open', () => resolve());
+      silentWs.once('error', reject);
+    });
+    await waitForCondition(() => relayServer.getRoomPeers(creds.roomId).android);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(tunnel.isPeerOnline()).toBe(true);
+    expect(tunnel.isConnected()).toBe(false);
+    expect(tunnel.getState()).toBe('waiting_peer');
+    expect(tunnel.sendWsJson({ type: 'x' })).toBe(false);
+    await expect(tunnel.sendHttpRequest({ method: 'GET', path: '/api/health' })).rejects.toThrow();
+    expect(changes).toEqual([]);
+    silentWs.close();
+    await waitForCondition(() => !relayServer.getRoomPeers(creds.roomId).android);
+
+    // 2. 正常な Android がハンドシェイクして通信できる
+    const android1 = mkAndroid();
+    const ws1 = new WebSocket(wsUrl, { headers });
+    attachMockAndroidHandshake(ws1, android1);
+    const got1: string[] = [];
+    ws1.on('message', (raw, isBinary) => {
+      const buf = rawDataToBuffer(raw);
+      if (!isBinary || isHelloPacket(buf)) return;
+      const frame = unpackRelayFrame(android1.decrypt(buf));
+      got1.push(frame.payload.toString('utf8'));
+    });
+    await waitForCondition(() => tunnel.isConnected());
+    expect(tunnel.getState()).toBe('connected');
+    expect(changes).toEqual([true]);
+    expect(tunnel.sendWsJson({ type: 'one' })).toBe(true);
+    await waitForCondition(() => got1.length === 1);
+    ws1.send(android1.encrypt(packRelayJsonFrame(RELAY_FRAME_TYPES.WS_JSON, { type: 'up1' })), {
+      binary: true
+    });
+    await waitForCondition(() => received.length === 1);
+    const recordedFromOldAndroid = android1.encrypt(
+      packRelayJsonFrame(RELAY_FRAME_TYPES.WS_JSON, { type: 'recorded' })
+    );
+
+    // 3. Android が再接続（新 nonce）。PC はオフライン通知 -> 再ハンドシェイクで復帰する
+    ws1.close();
+    await waitForCondition(() => !tunnel.isConnected());
+    expect(changes).toEqual([true, false]);
+
+    const android2 = mkAndroid();
+    const ws2 = new WebSocket(wsUrl, { headers });
+    attachMockAndroidHandshake(ws2, android2);
+    const got2: string[] = [];
+    ws2.on('message', (raw, isBinary) => {
+      const buf = rawDataToBuffer(raw);
+      if (!isBinary || isHelloPacket(buf)) return;
+      const frame = unpackRelayFrame(android2.decrypt(buf));
+      got2.push(frame.payload.toString('utf8'));
+    });
+    cleanups.push(() => {
+      if (ws2.readyState === WebSocket.OPEN) ws2.close();
+    });
+    await waitForCondition(() => tunnel.isConnected());
+    expect(changes).toEqual([true, false, true]);
+    expect(android2.localNonce.equals(android1.localNonce)).toBe(false);
+
+    // 旧セッションの録画を中継が再生しても PC は受理しない（認証失敗で破棄）
+    ws2.send(recordedFromOldAndroid, { binary: true });
+    ws2.send(android2.encrypt(packRelayJsonFrame(RELAY_FRAME_TYPES.WS_JSON, { type: 'up2' })), {
+      binary: true
+    });
+    await waitForCondition(() => received.length === 2);
+    expect(received.map((t) => JSON.parse(t).type)).toEqual(['up1', 'up2']);
+
+    expect(tunnel.sendWsJson({ type: 'two' })).toBe(true);
+    await waitForCondition(() => got2.length === 1);
+    expect(JSON.parse(got2[0]).type).toBe('two');
   });
 
   it('CONNECTING 状態の途中で stop() を呼んでも uncaughtException を起こさず停止できる', async () => {
