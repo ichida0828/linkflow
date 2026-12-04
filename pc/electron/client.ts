@@ -79,6 +79,7 @@ export class AndroidHttpsClient {
   private expectedCertFingerprint: string;
   private authToken: string | undefined;
   private readonly timeoutMs: number;
+  private pinnedAgent: https.Agent | null = null;
 
   constructor(options: AndroidClientOptions) {
     if (!isValidCertFingerprint(options.expectedCertFingerprint)) {
@@ -93,15 +94,28 @@ export class AndroidHttpsClient {
     if (!isValidCertFingerprint(expectedCertFingerprint)) {
       throw new Error('Android 証明書フィンガープリントの形式が不正です。');
     }
+    if (this.expectedCertFingerprint !== expectedCertFingerprint) {
+      this.destroy();
+    }
     this.expectedCertFingerprint = expectedCertFingerprint;
     this.authToken = authToken;
   }
 
+  destroy(): void {
+    if (this.pinnedAgent) {
+      this.pinnedAgent.destroy();
+      this.pinnedAgent = null;
+    }
+  }
+
   /**
-   * TLS ハンドシェイク完了後にピア証明書の DER SHA-256 フィンガープリントを厳格検証する。
-   * 不一致時は HTTP リクエスト送信前に即座にソケットを破棄する。
+   * TLS ハンドシェイク完了後にピア証明書の DER SHA-256 フィンガープリントを厳格検証する共有 Agent。
+   * Keep-Alive でソケットを再利用し、サムネイル連続取得時の RSA-2048 ハンドシェイク負荷を抑える。
    */
-  private createPinnedAgent(): https.Agent {
+  private getOrCreatePinnedAgent(): https.Agent {
+    if (this.pinnedAgent) {
+      return this.pinnedAgent;
+    }
     const expectedFp = this.expectedCertFingerprint;
     const timeoutMs = this.timeoutMs;
 
@@ -157,8 +171,9 @@ export class AndroidHttpsClient {
               finish(err);
               return;
             }
-            // 検証通過後は通常のリクエストタイムアウト処理へ移行
+            // Keep-Alive プール上のソケットがプロセス/テスト終了を妨げないようにしつつ通常タイムアウト解除
             socket.setTimeout(0);
+            socket.unref?.();
             finish(null, socket);
           } catch (e) {
             const err = e instanceof Error ? e : new Error(String(e));
@@ -171,7 +186,14 @@ export class AndroidHttpsClient {
       }
     }
 
-    return new PinnedHttpsAgent({ keepAlive: false });
+    const agent = new PinnedHttpsAgent({
+      keepAlive: true,
+      maxSockets: 4,
+      maxFreeSockets: 4,
+      keepAliveMsecs: 10_000
+    });
+    this.pinnedAgent = agent;
+    return agent;
   }
 
   private requestRaw(
@@ -196,7 +218,7 @@ export class AndroidHttpsClient {
         finalHeaders['Content-Length'] = String(body.length);
       }
 
-      const agent = this.createPinnedAgent();
+      const agent = this.getOrCreatePinnedAgent();
       const req = https.request(
         {
           host,
@@ -213,7 +235,6 @@ export class AndroidHttpsClient {
             chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
           });
           res.on('end', () => {
-            agent.destroy();
             resolve({
               statusCode: res.statusCode ?? 0,
               headers: res.headers,
@@ -228,7 +249,6 @@ export class AndroidHttpsClient {
       });
 
       req.on('error', (err) => {
-        agent.destroy();
         reject(err);
       });
 

@@ -9,6 +9,11 @@ import {
 } from './protocol';
 import type { AppSettings, ClipboardHistoryItem } from './types';
 
+export interface ClipboardImageSnapshot {
+  fingerprint: string;
+  toPng: () => Buffer | null;
+}
+
 export interface ClipboardAdapter {
   readText(): string;
   writeText(text: string): void;
@@ -16,9 +21,14 @@ export interface ClipboardAdapter {
   writeImagePng(pngBuffer: Buffer): void;
   /**
    * 画像が載っているかの軽量判定（任意）。
-   * false のときだけ画像なしと見なし、PNG 変換とハッシュ計算を省く。
+   * false のときだけ画像なしと見なし、読み取りとハッシュ計算を省く。
    */
   hasImage?(): boolean;
+  /**
+   * PNG 圧縮なしで画像の変化だけを判定するための軽量スナップショット（任意）。
+   * fingerprint が変わったときだけ toPng() を呼ぶ。
+   */
+  readImageSnapshot?(): ClipboardImageSnapshot | null;
 }
 
 /**
@@ -30,31 +40,59 @@ export function formatsIndicateImage(formats: readonly string[]): boolean {
   return formats.some((f) => f.startsWith('image/'));
 }
 
+interface ElectronNativeImageLike {
+  isEmpty(): boolean;
+  getSize?(): { width: number; height: number };
+  toBitmap?(): Buffer;
+  toPNG(): Buffer;
+  resize(opts: { width: number }): { toDataURL(): string };
+  toDataURL(): string;
+}
+
 interface ElectronClipboardModules {
   clipboard: {
     readText(): string;
     writeText(text: string): void;
-    readImage(): { isEmpty(): boolean; toPNG(): Buffer };
+    readImage(): ElectronNativeImageLike;
     writeImage(img: unknown): void;
     availableFormats(): string[];
   };
   nativeImage: {
-    createFromBuffer(buf: Buffer): {
-      isEmpty(): boolean;
-      resize(opts: { width: number }): { toDataURL(): string };
-      toDataURL(): string;
-    };
+    createFromBuffer(buf: Buffer): ElectronNativeImageLike;
   };
 }
 
+let cachedElectronClipboard: ElectronClipboardModules | null | undefined;
+
 function resolveElectronClipboard(): ElectronClipboardModules | null {
+  if (cachedElectronClipboard !== undefined) {
+    return cachedElectronClipboard;
+  }
   try {
-    if (!process.versions?.electron) return null;
+    if (!process.versions?.electron) {
+      cachedElectronClipboard = null;
+      return null;
+    }
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require('electron') as ElectronClipboardModules;
+    cachedElectronClipboard = require('electron') as ElectronClipboardModules;
+    return cachedElectronClipboard;
   } catch {
+    cachedElectronClipboard = null;
     return null;
   }
+}
+
+function computeBitmapFingerprint(img: ElectronNativeImageLike): string | null {
+  if (typeof img.toBitmap === 'function' && typeof img.getSize === 'function') {
+    const size = img.getSize();
+    const bitmap = img.toBitmap();
+    return crypto
+      .createHash('sha256')
+      .update(`${size.width}x${size.height}:`)
+      .update(bitmap)
+      .digest('hex');
+  }
+  return null;
 }
 
 /**
@@ -82,6 +120,34 @@ export class ElectronClipboardAdapter implements ClipboardAdapter {
       // 判定に失敗したら従来どおり読み取りに進む
       return true;
     }
+  }
+
+  readImageSnapshot(): ClipboardImageSnapshot | null {
+    const mod = resolveElectronClipboard();
+    if (!mod) return null;
+    const img = mod.clipboard.readImage();
+    if (img.isEmpty()) return null;
+
+    const bitmapFp = computeBitmapFingerprint(img);
+    if (bitmapFp) {
+      let cachedPng: Buffer | null | undefined;
+      return {
+        fingerprint: bitmapFp,
+        toPng: () => {
+          if (cachedPng !== undefined) return cachedPng;
+          const png = img.toPNG();
+          cachedPng = png.length > 0 ? png : null;
+          return cachedPng;
+        }
+      };
+    }
+
+    const png = img.toPNG();
+    if (png.length === 0) return null;
+    return {
+      fingerprint: hashClipboardBuffer(png),
+      toPng: () => png
+    };
   }
 
   readImagePng(): Buffer | null {
@@ -132,21 +198,27 @@ export interface ClipboardSyncCallbacks {
 export interface ClipboardSyncOptions {
   adapter?: ClipboardAdapter;
   pollIntervalMs?: number;
+  /** readImageSnapshot 対応時に同一画像の指紋を再確認する最小間隔（ms） */
+  imageRecheckIntervalMs?: number;
   cooldownMs?: number;
   now?: () => number;
   makeImagePreviewDataUrl?: (pngBuffer: Buffer) => string | undefined;
 }
 
 const MAX_CLIPBOARD_HISTORY = 20;
+const DEFAULT_IMAGE_RECHECK_INTERVAL_MS = 1500;
 
 /**
  * 500ms 間隔の双方向クリップボード監視・ループ防止・履歴管理を行うクラス。
+ * readImageSnapshot に対応したアダプターでは、画像指紋（生ビットマップ）が変化したときだけ
+ * 高コストな PNG 圧縮と履歴・送信を行う。
  */
 export class ClipboardSyncManager {
   private readonly adapter: ClipboardAdapter;
-  private readonly callbacks: ClipboardSyncCallbacks;
   private readonly pollIntervalMs: number;
+  private readonly imageRecheckIntervalMs: number;
   private readonly cooldownMs: number;
+  private readonly callbacks: ClipboardSyncCallbacks;
   private readonly now: () => number;
   private readonly makeImagePreviewDataUrl: (pngBuffer: Buffer) => string | undefined;
 
@@ -154,6 +226,9 @@ export class ClipboardSyncManager {
   private pollingInFlight = false;
   private lastTextHash: string | null = null;
   private lastImageHash: string | null = null;
+  private lastImageFingerprint: string | null = null;
+  private lastImageCheckedAt = 0;
+  private lastHadImage = false;
   private lastAppliedHash: string | null = null;
   private lastAppliedAt = 0;
   private history: ClipboardHistoryItem[] = [];
@@ -162,6 +237,9 @@ export class ClipboardSyncManager {
     this.callbacks = callbacks;
     this.adapter = options.adapter ?? new ElectronClipboardAdapter();
     this.pollIntervalMs = options.pollIntervalMs ?? 500;
+    this.imageRecheckIntervalMs =
+      options.imageRecheckIntervalMs ??
+      (this.adapter.readImageSnapshot ? DEFAULT_IMAGE_RECHECK_INTERVAL_MS : 0);
     this.cooldownMs = options.cooldownMs ?? CLIPBOARD_LOOP_COOLDOWN_MS;
     this.now = options.now ?? (() => Date.now());
     this.makeImagePreviewDataUrl = options.makeImagePreviewDataUrl ?? defaultMakeImagePreviewDataUrl;
@@ -172,7 +250,7 @@ export class ClipboardSyncManager {
   }
 
   /**
-   * 現在のクリップボードを初期ベースラインとして取り込み、500ms ポーリングを開始する。
+   * 現在のクリップボードを初期ベースラインとして取り込み、ポーリングを開始する。
    */
   start(): void {
     if (this.pollTimer) return;
@@ -189,6 +267,23 @@ export class ClipboardSyncManager {
     }
   }
 
+  private checkHasImage(): boolean {
+    if (!this.adapter.hasImage) return true;
+    try {
+      return this.adapter.hasImage();
+    } catch {
+      // 判定に失敗したら従来どおり読み取りに進む
+      return true;
+    }
+  }
+
+  private clearImageBaseline(): void {
+    this.lastHadImage = false;
+    this.lastImageHash = null;
+    this.lastImageFingerprint = null;
+    this.lastImageCheckedAt = this.now();
+  }
+
   /**
    * 現在のクリップボード状態を未送信のままベースラインとして記録する。
    */
@@ -196,10 +291,39 @@ export class ClipboardSyncManager {
     const text = this.adapter.readText();
     this.lastTextHash =
       text && Buffer.byteLength(text, 'utf8') <= CLIPBOARD_TEXT_MAX_BYTES ? hashClipboardText(text) : null;
+    this.syncCurrentImageBaseline();
+  }
+
+  /**
+   * 現在のクリップボード画像の指紋だけを未送信ベースラインとして記録する。
+   * 受信画像や写真トレイ画像を PC クリップボードへコピーした直後の再圧縮・再送ループを防ぐ。
+   */
+  syncCurrentImageBaseline(): void {
+    if (!this.checkHasImage()) {
+      this.clearImageBaseline();
+      return;
+    }
+    const ts = this.now();
+    if (this.adapter.readImageSnapshot) {
+      const snap = this.adapter.readImageSnapshot();
+      if (!snap) {
+        this.clearImageBaseline();
+        return;
+      }
+      this.lastHadImage = true;
+      this.lastImageFingerprint = snap.fingerprint;
+      this.lastImageCheckedAt = ts;
+      return;
+    }
 
     const png = this.adapter.readImagePng();
-    this.lastImageHash =
-      png && png.length > 0 && png.length <= CLIPBOARD_IMAGE_MAX_BYTES ? hashClipboardBuffer(png) : null;
+    if (png && png.length > 0 && png.length <= CLIPBOARD_IMAGE_MAX_BYTES) {
+      this.lastHadImage = true;
+      this.lastImageHash = hashClipboardBuffer(png);
+      this.lastImageCheckedAt = ts;
+    } else {
+      this.clearImageBaseline();
+    }
   }
 
   private isSuppressedByCooldown(hash: string): boolean {
@@ -211,6 +335,28 @@ export class ClipboardSyncManager {
   private recordHistory(item: ClipboardHistoryItem): void {
     this.history = [item, ...this.history].slice(0, MAX_CLIPBOARD_HISTORY);
     this.callbacks.onHistoryUpdated?.(this.getHistory());
+  }
+
+  private async processImagePng(png: Buffer, settings: AppSettings): Promise<void> {
+    if (png.length === 0 || png.length > CLIPBOARD_IMAGE_MAX_BYTES) return;
+    const hash = hashClipboardBuffer(png);
+    if (hash === this.lastImageHash) return;
+    this.lastImageHash = hash;
+
+    const blockedByMetered =
+      this.callbacks.isMetered() && settings.meteredSyncMode === 'manual_only';
+    if (settings.clipboardSyncEnabled && !blockedByMetered && !this.isSuppressedByCooldown(hash)) {
+      this.recordHistory({
+        id: crypto.randomUUID(),
+        kind: 'image',
+        origin: 'pc',
+        hash,
+        imageDataUrl: this.makeImagePreviewDataUrl(png),
+        byteLength: png.length,
+        ts: this.now()
+      });
+      await this.callbacks.sendImageToAndroid(png, hash);
+    }
   }
 
   /**
@@ -247,39 +393,52 @@ export class ClipboardSyncManager {
         this.lastTextHash = null;
       }
 
-      // 画像形式が無いと分かれば高コストな PNG 変換を省く
-      let hasImage = true;
-      if (this.adapter.hasImage) {
-        try {
-          hasImage = this.adapter.hasImage();
-        } catch {
-          hasImage = true;
-        }
+      // 同期 OFF 中は画像読み取り・ビットマップ指紋計算を完全にスキップする
+      if (!settings.clipboardSyncEnabled) {
+        return;
       }
-      const png = hasImage ? this.adapter.readImagePng() : null;
-      if (png && png.length > 0) {
-        if (png.length <= CLIPBOARD_IMAGE_MAX_BYTES) {
-          const hash = hashClipboardBuffer(png);
-          if (hash !== this.lastImageHash) {
-            this.lastImageHash = hash;
-            const blockedByMetered =
-              this.callbacks.isMetered() && settings.meteredSyncMode === 'manual_only';
-            if (settings.clipboardSyncEnabled && !blockedByMetered && !this.isSuppressedByCooldown(hash)) {
-              this.recordHistory({
-                id: crypto.randomUUID(),
-                kind: 'image',
-                origin: 'pc',
-                hash,
-                imageDataUrl: this.makeImagePreviewDataUrl(png),
-                byteLength: png.length,
-                ts: this.now()
-              });
-              await this.callbacks.sendImageToAndroid(png, hash);
-            }
-          }
+
+      // 画像形式が無いと分かれば高コストな読み取りを省く
+      if (!this.checkHasImage()) {
+        this.clearImageBaseline();
+        return;
+      }
+
+      const now = this.now();
+      if (this.adapter.readImageSnapshot) {
+        if (
+          this.lastHadImage &&
+          this.lastImageFingerprint !== null &&
+          this.imageRecheckIntervalMs > 0 &&
+          now - this.lastImageCheckedAt < this.imageRecheckIntervalMs
+        ) {
+          return;
         }
+        const snap = this.adapter.readImageSnapshot();
+        if (!snap) {
+          this.clearImageBaseline();
+          return;
+        }
+        this.lastHadImage = true;
+        this.lastImageCheckedAt = now;
+        if (snap.fingerprint === this.lastImageFingerprint) {
+          return;
+        }
+        this.lastImageFingerprint = snap.fingerprint;
+        const png = snap.toPng();
+        if (png) {
+          await this.processImagePng(png, settings);
+        }
+        return;
+      }
+
+      const png = this.adapter.readImagePng();
+      if (png && png.length > 0) {
+        this.lastHadImage = true;
+        this.lastImageCheckedAt = now;
+        await this.processImagePng(png, settings);
       } else {
-        this.lastImageHash = null;
+        this.clearImageBaseline();
       }
     } finally {
       this.pollingInFlight = false;
@@ -360,6 +519,15 @@ export class ClipboardSyncManager {
     this.lastAppliedAt = this.now();
     this.lastImageHash = computedHash;
     this.adapter.writeImagePng(pngBuffer);
+    if (this.adapter.readImageSnapshot) {
+      const snap = this.adapter.readImageSnapshot();
+      this.lastHadImage = snap !== null;
+      this.lastImageFingerprint = snap?.fingerprint ?? null;
+      this.lastImageCheckedAt = this.now();
+    } else {
+      this.lastHadImage = true;
+      this.lastImageCheckedAt = this.now();
+    }
 
     this.recordHistory({
       id: crypto.randomUUID(),

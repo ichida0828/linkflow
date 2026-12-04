@@ -48,6 +48,8 @@ export interface PowerShellRemoteInputRunnerOptions {
   spawnRunner?: SpawnRemoteWorkerRunner;
   startupTimeoutMs?: number;
   commandTimeoutMs?: number;
+  /** 無操作が続いたときに常駐 PowerShell ワーカーを自動終了する時間（ms、0 以下で無効、既定 3 分） */
+  idleTimeoutMs?: number;
 }
 
 /**
@@ -614,15 +616,19 @@ interface InFlightRequest {
   timer: NodeJS.Timeout;
 }
 
+const DEFAULT_REMOTE_WORKER_IDLE_MS = 3 * 60 * 1000;
+
 /**
  * 遅延／事前起動対応の常駐 PowerShell + C# Win32 入力ワーカー。
  * 一時 .ps1 経由で起動し（ENAMETOOLONG 回避）、マウス移動・スクロールをコアレッシングして低遅延実行する。
+ * 無操作時はアイドルタイマーでワーカーを自動終了し、次の入力時に透過的に再起動する。
  */
 export class PowerShellRemoteInputRunner implements RemoteInputRunner {
   private readonly platform: NodeJS.Platform;
   private readonly spawnRunner: SpawnRemoteWorkerRunner;
   private readonly startupTimeoutMs: number;
   private readonly commandTimeoutMs: number;
+  private readonly idleTimeoutMs: number;
 
   private child: RemoteWorkerProcessLike | null = null;
   private rl: readline.Interface | null = null;
@@ -637,12 +643,64 @@ export class PowerShellRemoteInputRunner implements RemoteInputRunner {
   private processing = false;
   private closed = false;
   private stderrTail = '';
+  private idleTimer: NodeJS.Timeout | null = null;
 
   constructor(options: PowerShellRemoteInputRunnerOptions = {}) {
     this.platform = options.platform ?? process.platform;
     this.spawnRunner = options.spawnRunner ?? defaultSpawnRemoteWorker;
     this.startupTimeoutMs = options.startupTimeoutMs ?? 15000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 5000;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_REMOTE_WORKER_IDLE_MS;
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleShutdown(): void {
+    this.clearIdleTimer();
+    if (this.closed || this.idleTimeoutMs <= 0) return;
+    if (!this.child || this.queued.length > 0 || this.inFlight.size > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      void this.shutdownWorkerOnly();
+    }, this.idleTimeoutMs);
+  }
+
+  private async shutdownWorkerOnly(): Promise<void> {
+    if (this.closed || !this.child || this.queued.length > 0 || this.inFlight.size > 0) {
+      return;
+    }
+    const child = this.child;
+    const exitSeq = ++this.seq;
+    try {
+      if (child.stdin.writable) {
+        child.stdin.write(`${exitSeq}\t__exit__\n`, 'utf8');
+        child.stdin.end();
+      }
+    } catch {
+      // 終了時の書き込み失敗は無視
+    }
+    await new Promise<void>((resolve) => {
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        resolve();
+      }, 1000);
+      child.once('exit', () => {
+        clearTimeout(killTimer);
+        resolve();
+      });
+    });
+    if (this.child === child) {
+      this.cleanupWorker(new Error('リモート入力ワーカーは待機終了しました。'));
+    }
   }
 
   private appendStderr(chunk: string): void {
@@ -650,6 +708,7 @@ export class PowerShellRemoteInputRunner implements RemoteInputRunner {
   }
 
   private cleanupWorker(reasonError: Error): void {
+    this.clearIdleTimer();
     const rejectReady = this.rejectReady;
     this.resolveReady = null;
     this.rejectReady = null;
@@ -671,6 +730,7 @@ export class PowerShellRemoteInputRunner implements RemoteInputRunner {
   }
 
   private ensureReady(): Promise<void> {
+    this.clearIdleTimer();
     if (this.closed) {
       return Promise.reject(new Error('リモート入力ワーカーは既に終了しています。'));
     }
@@ -861,6 +921,7 @@ export class PowerShellRemoteInputRunner implements RemoteInputRunner {
   private async drainQueue(): Promise<void> {
     if (this.processing) return;
     this.processing = true;
+    this.clearIdleTimer();
     try {
       while (this.queued.length > 0) {
         const item = this.queued.shift()!;
@@ -880,18 +941,22 @@ export class PowerShellRemoteInputRunner implements RemoteInputRunner {
       this.processing = false;
       if (this.queued.length > 0) {
         void this.drainQueue();
+      } else if (this.inFlight.size === 0) {
+        this.scheduleIdleShutdown();
       }
     }
   }
 
   async warmup(): Promise<void> {
     await this.ensureReady();
+    this.scheduleIdleShutdown();
   }
 
   execute(command: RemoteInputCommand): Promise<void> {
     if (this.closed) {
       return Promise.reject(new Error('リモート入力ワーカーは既に終了しています。'));
     }
+    this.clearIdleTimer();
 
     return new Promise<void>((resolve, reject) => {
       const waiter = { resolve, reject };
@@ -904,6 +969,7 @@ export class PowerShellRemoteInputRunner implements RemoteInputRunner {
 
   async shutdown(): Promise<void> {
     this.closed = true;
+    this.clearIdleTimer();
     const pendingQueued = this.queued.splice(0, this.queued.length);
     if (pendingQueued.length > 0) {
       const err = new Error('リモート入力ワーカーは終了しました。');

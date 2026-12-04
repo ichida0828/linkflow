@@ -242,6 +242,11 @@ public static class LinkFlowEdgeHook {
     private static int _releasedAtTick = unchecked(Environment.TickCount - 10000);
     private static long _edgeEnterTicks = 0;
     private static int _edgeHitCount = 0;
+    private static int _vLeft = 0;
+    private static int _vTop = 0;
+    private static int _vWidth = 1920;
+    private static int _vHeight = 1080;
+    private static int _vMetricsAtTick = unchecked(Environment.TickCount - 10000);
     private static uint _hookThreadId = 0;
     private static IntPtr _mouseHook = IntPtr.Zero;
     private static IntPtr _keyboardHook = IntPtr.Zero;
@@ -268,6 +273,7 @@ public static class LinkFlowEdgeHook {
         _dwellMs = Math.Max(50, Math.Min(3000, dwellMs));
         _edgeEnterTicks = 0;
         _edgeHitCount = 0;
+        RefreshVirtualScreenBounds();
     }
 
     public static void CaptureNow() {
@@ -303,11 +309,22 @@ public static class LinkFlowEdgeHook {
         _outQueue.TryAdd(jsonLine);
     }
 
+    private static void RefreshVirtualScreenBounds() {
+        _vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        _vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        _vWidth = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        _vHeight = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        _vMetricsAtTick = Environment.TickCount;
+    }
+
     private static void GetVirtualScreenBounds(out int vLeft, out int vTop, out int vWidth, out int vHeight) {
-        vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        vWidth = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
-        vHeight = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        if (unchecked(Environment.TickCount - _vMetricsAtTick) >= 2000) {
+            RefreshVirtualScreenBounds();
+        }
+        vLeft = _vLeft;
+        vTop = _vTop;
+        vWidth = _vWidth;
+        vHeight = _vHeight;
     }
 
     private static void ComputeAnchorForPoint(POINT pt, out int ax, out int ay) {
@@ -326,8 +343,8 @@ public static class LinkFlowEdgeHook {
     }
 
     private static void EnterCaptured(POINT pt, string eventName) {
-        int vLeft, vTop, vWidth, vHeight;
-        GetVirtualScreenBounds(out vLeft, out vTop, out vWidth, out vHeight);
+        RefreshVirtualScreenBounds();
+        int vLeft = _vLeft, vTop = _vTop, vWidth = _vWidth, vHeight = _vHeight;
 
         double yRatio = (double)(pt.Y - vTop) / Math.Max(1, vHeight - 1);
         if (yRatio < 0.0) yRatio = 0.0;
@@ -356,38 +373,44 @@ public static class LinkFlowEdgeHook {
 
     private static IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam) {
         if (nCode >= 0) {
-            MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-            if ((info.flags & LLMHF_INJECTED) != 0) {
-                return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
-            }
             int msg = wParam.ToInt32();
-
             if (!_captured) {
-                if (msg == WM_MOUSEMOVE && _enabled && _triggerMode != "hotkey_only") {
-                    if (unchecked(Environment.TickCount - _releasedAtTick) >= 500 &&
-                        (GetAsyncKeyState(0x01) & 0x8000) == 0) {
-                        int vLeft, vTop, vWidth, vHeight;
-                        GetVirtualScreenBounds(out vLeft, out vTop, out vWidth, out vHeight);
-                        bool inDeadCorner = (info.pt.Y <= vTop + 32) || (info.pt.Y >= vTop + vHeight - 48);
-                        bool atEdge = !inDeadCorner && (
-                            (_side == "right")
-                                ? (info.pt.X >= vLeft + vWidth - 2)
-                                : (info.pt.X <= vLeft + 1)
-                        );
+                if (msg != WM_MOUSEMOVE || !_enabled || _triggerMode == "hotkey_only") {
+                    return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+                }
 
-                        if (atEdge) {
+                // 未キャプチャ時は Marshal.ReadInt32 でゼロアロケーション読み取りし、画面端到達時のみ GetAsyncKeyState を呼ぶ
+                int flags = Marshal.ReadInt32(lParam, 12);
+                if ((flags & LLMHF_INJECTED) != 0) {
+                    return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+                }
+
+                if (unchecked(Environment.TickCount - _releasedAtTick) >= 500) {
+                    int ptX = Marshal.ReadInt32(lParam, 0);
+                    int ptY = Marshal.ReadInt32(lParam, 4);
+                    int vLeft, vTop, vWidth, vHeight;
+                    GetVirtualScreenBounds(out vLeft, out vTop, out vWidth, out vHeight);
+                    bool inDeadCorner = (ptY <= vTop + 32) || (ptY >= vTop + vHeight - 48);
+                    bool atEdge = !inDeadCorner && (
+                        (_side == "right")
+                            ? (ptX >= vLeft + vWidth - 2)
+                            : (ptX <= vLeft + 1)
+                    );
+
+                    if (atEdge) {
+                        if ((GetAsyncKeyState(0x01) & 0x8000) == 0) {
                             long nowMs = DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond;
                             if (_triggerMode == "edge_instant") {
                                 _edgeHitCount++;
                                 if (_edgeHitCount >= 1) {
-                                    EnterCaptured(info.pt, "edge_enter");
+                                    EnterCaptured(new POINT { X = ptX, Y = ptY }, "edge_enter");
                                     return new IntPtr(1);
                                 }
                             } else {
                                 if (_edgeEnterTicks == 0) {
                                     _edgeEnterTicks = nowMs;
                                 } else if (nowMs - _edgeEnterTicks >= _dwellMs) {
-                                    EnterCaptured(info.pt, "edge_enter");
+                                    EnterCaptured(new POINT { X = ptX, Y = ptY }, "edge_enter");
                                     return new IntPtr(1);
                                 }
                             }
@@ -399,7 +422,15 @@ public static class LinkFlowEdgeHook {
                         _edgeEnterTicks = 0;
                         _edgeHitCount = 0;
                     }
+                } else {
+                    _edgeEnterTicks = 0;
+                    _edgeHitCount = 0;
                 }
+                return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+            }
+
+            MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+            if ((info.flags & LLMHF_INJECTED) != 0) {
                 return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
             }
 
