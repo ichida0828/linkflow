@@ -159,7 +159,7 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
         />
         {state.settings.adbSilentInstall && (
           <div className="muted small" style={{ marginTop: 6, paddingLeft: 4 }}>
-            .apk は ADB 接続中なら自動でサイレント導入し、未接続ならワイヤレスで転送します。
+            .apk は ADB 接続中（β版）なら自動でサイレント導入し、未接続ならワイヤレスで転送します。
           </div>
         )}
       </div>

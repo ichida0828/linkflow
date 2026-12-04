@@ -440,7 +440,7 @@ export function parseWmSizeOutput(stdout: string): { width: number; height: numb
 }
 
 /**
- * Xperia 内の論理カーソル位置を追跡し、PC 端からの進入位置合わせと反対端でのシームレス復帰を判定する。
+ * スマートフォン内の論理カーソル位置を追跡し、PC 端からの進入位置合わせと反対端でのシームレス復帰を判定する。
  */
 export class PhoneCursorTracker {
   private displayWidth: number;
@@ -485,8 +485,8 @@ export class PhoneCursorTracker {
   }
 
   /**
-   * PC の画面端から Xperia へ入った瞬間の座標とキャリブレーション相対移動シーケンスを計算する。
-   * 右端配置なら Xperia 左端 (x=12)、左端配置なら Xperia 右端 (x=width-12) の同じ高さ (yRatio) へ合わせる。
+   * PC の画面端からスマートフォンへ入った瞬間の座標とキャリブレーション相対移動シーケンスを計算する。
+   * 右端配置ならスマートフォン左端 (x=12)、左端配置ならスマートフォン右端 (x=width-12) の同じ高さ (yRatio) へ合わせる。
    */
   enterFromPcEdge(
     pcEdgeSide: SeamlessCursorSide,

@@ -192,6 +192,7 @@ private fun LinkFlowMainScreen(
     var page by rememberSaveable { mutableIntStateOf(PAGE_PHOTOS) }
     val pagerState = rememberPagerState(initialPage = page) { 3 }
     var sheetExpanded by rememberSaveable { mutableStateOf(false) }
+    var settingsResetSignal by remember { mutableIntStateOf(0) }
     // タッチパッド・ミラー操作中、写真の長押しドラッグ中は左右スワイプでのページ移動を止める
     var isPointerBusy by remember { mutableStateOf(false) }
     var isPhotoDragging by remember { mutableStateOf(false) }
@@ -284,7 +285,12 @@ private fun LinkFlowMainScreen(
                             .selectable(
                                 selected = selected,
                                 role = Role.Tab,
-                                onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
+                                onClick = {
+                                    if (index == PAGE_SETTINGS) {
+                                        settingsResetSignal++
+                                    }
+                                    scope.launch { pagerState.animateScrollToPage(index) }
+                                },
                             )
                             .semantics { contentDescription = label },
                         contentAlignment = Alignment.Center,
@@ -345,6 +351,7 @@ private fun LinkFlowMainScreen(
                         onOpenPairing = { showPairingScreen = true },
                         onPairingCleared = { isPaired = false },
                         backEnabled = !sheetExpanded,
+                        resetSignal = settingsResetSignal,
                     )
                 }
             }

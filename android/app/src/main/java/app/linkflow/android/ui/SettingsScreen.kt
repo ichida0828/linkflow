@@ -52,6 +52,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,7 +92,7 @@ private enum class SettingsSub(val title: String) {
     SYNC("クリップボード・常駐"),
     NOTIF("通知ミラーリング"),
     REMOTE("リモコン"),
-    PHONE("PC からのスマホ操作"),
+    PHONE("PC からのスマホ操作（β版）"),
     PAIR("端末・ペアリング情報"),
 }
 
@@ -107,11 +108,19 @@ fun SettingsScreen(
     onOpenPairing: () -> Unit,
     onPairingCleared: () -> Unit,
     backEnabled: Boolean = true,
+    resetSignal: Int = 0,
 ) {
     val context = LocalContext.current
     val extra = LinkFlowTheme.extra
 
     var subName by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastResetSignal by remember { mutableIntStateOf(resetSignal) }
+    LaunchedEffect(resetSignal) {
+        if (resetSignal != lastResetSignal) {
+            lastResetSignal = resetSignal
+            subName = null
+        }
+    }
     val sub = subName?.let { n -> SettingsSub.entries.firstOrNull { it.name == n } }
 
     var deviceName by remember { mutableStateOf(authStore.getDeviceName()) }
@@ -225,7 +234,7 @@ fun SettingsScreen(
                     SettingsRow(
                         Icons.Default.PhoneAndroid,
                         SettingsSub.PHONE.title,
-                        "ワイヤレスデバッグで接続",
+                        "ワイヤレスデバッグで接続（β版機能）",
                     ) { subName = SettingsSub.PHONE.name },
                 ),
             )
@@ -587,7 +596,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("ワイヤレスデバッグ設定")
+                                Text("ワイヤレスデバッグ設定（β版機能）")
                                 Text(
                                     text = "開発者向けオプション → ワイヤレスデバッグを ON",
                                     fontSize = 13.sp,

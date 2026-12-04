@@ -124,6 +124,8 @@ class LinkFlowAppController {
   private broadcastStateScheduled = false;
   /** 写真サムネイルの data URL キャッシュ（キー: 写真 id:size） */
   private readonly thumbCache = new LruCache<string>(PHOTO_THUMB_CACHE_MAX);
+  /** 進行中の原本写真ダウンロード（同一写真の二重ダウンロード・重複保存を防止） */
+  private readonly inFlightPhotoDownloads = new Map<string, Promise<{ savedPath: string; copied: boolean }>>();
 
   private security!: SecurityManager;
   private transfer!: TransferManager;
@@ -718,7 +720,7 @@ class LinkFlowAppController {
     const serial = this.scrcpyManager.getPreferredAdbSerial(status);
     if (!serial) {
       throw new Error(
-        'ADB 接続された Xperia が見つかりません。「スマホ操作」タブからワイヤレス ADB 接続してください。'
+        'ADB 接続されたスマートフォンが見つかりません。設定の「ワイヤレス ADB（β版）」から接続してください。'
       );
     }
 
@@ -752,7 +754,7 @@ class LinkFlowAppController {
         const sideLabel = settings.seamlessCursorSide === 'left' ? '左端' : '右端';
         notifySimple(
           'LinkFlow シームレスカーソル',
-          `待機を開始しました（PC 画面の${sideLabel}を越えると Xperia へ移動します）`
+          `待機を開始しました（PC 画面の${sideLabel}を越えるとスマートフォンへ移動します）`
         );
         break;
       }
@@ -1287,43 +1289,57 @@ class LinkFlowAppController {
     });
 
     ipcMain.handle('linkflow:fetch-photo-full-and-copy', async (_event, photo: PhotoItem) => {
-      const paired = this.security.getPairedDevice();
-      const targetHost = this.discovery.resolveBestTargetHost();
-      if (!paired || !this.client || !targetHost) {
-        throw new Error('Android 端末に接続できていません');
+      const existing = this.inFlightPhotoDownloads.get(photo.id);
+      if (existing) {
+        return existing;
       }
 
-      const { buffer } = await this.client.fetchPhotoFull(targetHost, paired.androidPort, photo.id);
-      const saved = this.transfer.saveReceivedFile({
-        transferId: crypto.randomUUID(),
-        rawFileName: photo.name || `${photo.id}.jpg`,
-        mimeType: photo.mimeType || 'image/jpeg',
-        kind: 'photo',
-        data: buffer
-      });
-
-      let copied = saved.copiedToClipboard;
-      if (!copied) {
-        const img = nativeImage.createFromPath(saved.savedPath);
-        if (!img.isEmpty()) {
-          clipboard.writeImage(img);
-          copied = true;
+      const task = (async (): Promise<{ savedPath: string; copied: boolean }> => {
+        const paired = this.security.getPairedDevice();
+        const targetHost = this.discovery.resolveBestTargetHost();
+        if (!paired || !this.client || !targetHost) {
+          throw new Error('Android 端末に接続できていません');
         }
+
+        const { buffer } = await this.client.fetchPhotoFull(targetHost, paired.androidPort, photo.id);
+        const saved = this.transfer.saveReceivedFile({
+          transferId: crypto.randomUUID(),
+          rawFileName: photo.name || `${photo.id}.jpg`,
+          mimeType: photo.mimeType || 'image/jpeg',
+          kind: 'photo',
+          data: buffer
+        });
+
+        let copied = saved.copiedToClipboard;
+        if (!copied) {
+          const img = nativeImage.createFromPath(saved.savedPath);
+          if (!img.isEmpty()) {
+            clipboard.writeImage(img);
+            copied = true;
+          }
+        }
+
+        this.pushHistory({
+          id: saved.transferId,
+          direction: 'receive',
+          kind: 'photo',
+          name: photo.name,
+          size: buffer.length,
+          savedPath: saved.savedPath,
+          status: 'success',
+          detail: copied ? '原本取得・クリップボードへコピー済み' : '原本を保存しました',
+          timestamp: Date.now()
+        });
+
+        return { savedPath: saved.savedPath, copied };
+      })();
+
+      this.inFlightPhotoDownloads.set(photo.id, task);
+      try {
+        return await task;
+      } finally {
+        this.inFlightPhotoDownloads.delete(photo.id);
       }
-
-      this.pushHistory({
-        id: saved.transferId,
-        direction: 'receive',
-        kind: 'photo',
-        name: photo.name,
-        size: buffer.length,
-        savedPath: saved.savedPath,
-        status: 'success',
-        detail: copied ? '原本取得・クリップボードへコピー済み' : '原本を保存しました',
-        timestamp: Date.now()
-      });
-
-      return { savedPath: saved.savedPath, copied };
     });
 
     ipcMain.handle('linkflow:start-photo-drag', async (event, photo: PhotoItem) => {
@@ -1537,14 +1553,14 @@ class LinkFlowAppController {
           label: (() => {
             const cursorStatus = this.seamlessCursor.getStatus();
             if (cursorStatus.active) {
-              return 'Xperia 操作を終了して PC へ戻る';
+              return 'スマートフォン操作を終了して PC へ戻る（β版）';
             }
             if (cursorStatus.standby) {
               return settings.seamlessCursorTriggerMode === 'hotkey_only'
-                ? '今すぐ Xperia へカーソル移動'
-                : 'シームレスカーソル待機を停止';
+                ? '今すぐスマートフォンへカーソル移動（β版）'
+                : 'シームレスカーソル待機を停止（β版）';
             }
-            return 'シームレスカーソル待機を開始';
+            return 'シームレスカーソル待機を開始（β版）';
           })(),
           enabled: settings.seamlessCursorEnabled,
           click: () => {

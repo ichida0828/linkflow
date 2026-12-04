@@ -15,7 +15,20 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
   const [photos, setPhotos] = useState<PhotoTrayItem[]>([]);
   const [isMetered, setIsMetered] = useState(state.connection.isMetered);
   const [loading, setLoading] = useState(false);
+  const [savingIds, setSavingIds] = useState<Set<string>>(() => new Set());
+  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
+  const savingIdsRef = useRef<Set<string>>(new Set());
+  const savedTimersRef = useRef<Map<string, number>>(new Map());
   const lastSignalRef = useRef(reloadSignal);
+
+  useEffect(() => {
+    return () => {
+      for (const timerId of savedTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      savedTimersRef.current.clear();
+    };
+  }, []);
 
   const syncMode = state.settings.meteredSyncMode;
   const effectiveMetered = state.connection.isMetered || isMetered;
@@ -66,21 +79,48 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
   }, [state.pairedDevice?.deviceId, isManualBlocked, effectiveMetered, syncMode]);
 
   const handleClickPhoto = async (photo: PhotoItem) => {
-    say(`「${photo.name}」の原本を取得しています...`);
+    if (savingIdsRef.current.has(photo.id)) return;
+    savingIdsRef.current.add(photo.id);
+    setSavingIds((prev) => new Set(prev).add(photo.id));
+    say(`「${photo.name}」の原本を保存しています...`);
     try {
       const res = await window.linkflow.fetchPhotoFullAndCopy(photo);
+      const prevTimer = savedTimersRef.current.get(photo.id);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+      }
+      setSavedIds((prev) => new Set(prev).add(photo.id));
+      const timerId = window.setTimeout(() => {
+        savedTimersRef.current.delete(photo.id);
+        setSavedIds((prev) => {
+          if (!prev.has(photo.id)) return prev;
+          const next = new Set(prev);
+          next.delete(photo.id);
+          return next;
+        });
+      }, 1400);
+      savedTimersRef.current.set(photo.id, timerId);
       say(
         res.copied
-          ? `「${photo.name}」を取得しクリップボードへコピーしました`
+          ? `「${photo.name}」を保存しクリップボードへコピーしました`
           : `「${photo.name}」を保存しました (${res.savedPath})`
       );
     } catch (e) {
-      say(e instanceof Error ? e.message : '原本の取得に失敗しました');
+      say(e instanceof Error ? e.message : '原本の保存に失敗しました');
+    } finally {
+      savingIdsRef.current.delete(photo.id);
+      setSavingIds((prev) => {
+        if (!prev.has(photo.id)) return prev;
+        const next = new Set(prev);
+        next.delete(photo.id);
+        return next;
+      });
     }
   };
 
   const handleDragStart = (e: React.DragEvent, photo: PhotoItem) => {
     e.preventDefault();
+    if (savingIdsRef.current.has(photo.id)) return;
     void window.linkflow.startPhotoDrag(photo);
   };
 
@@ -133,27 +173,53 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
         </div>
       ) : (
         <div className="photo-grid">
-          {photos.map((photo) => (
-            <button
-              key={photo.id}
-              type="button"
-              className="photo"
-              draggable
-              onClick={() => void handleClickPhoto(photo)}
-              onDragStart={(e) => handleDragStart(e, photo)}
-              aria-label={`${photo.name} をクリップボードにコピー（ドラッグで PC へ保存）`}
-              title={`${photo.name} (${Math.round(photo.size / 1024)} KB)・クリックでコピー、ドラッグで保存`}
-            >
-              {photo.thumbDataUrl ? (
-                <img src={photo.thumbDataUrl} alt="" draggable={false} />
-              ) : (
-                <span>サムネイルなし</span>
-              )}
-              <span className="photo-ov">
-                <Icon name="copy" size={22} />
-              </span>
-            </button>
-          ))}
+          {photos.map((photo) => {
+            const isSaving = savingIds.has(photo.id);
+            const isSaved = !isSaving && savedIds.has(photo.id);
+            return (
+              <button
+                key={photo.id}
+                type="button"
+                className={`photo${isSaving ? ' saving' : isSaved ? ' saved' : ''}`}
+                disabled={isSaving}
+                draggable={!isSaving}
+                aria-busy={isSaving}
+                onClick={() => void handleClickPhoto(photo)}
+                onDragStart={(e) => handleDragStart(e, photo)}
+                aria-label={
+                  isSaving
+                    ? `${photo.name} を保存中です`
+                    : `${photo.name} をクリップボードにコピー（ドラッグで PC へ保存）`
+                }
+                title={
+                  isSaving
+                    ? `${photo.name} を保存中...`
+                    : `${photo.name} (${Math.round(photo.size / 1024)} KB)・クリックでコピー、ドラッグで保存`
+                }
+              >
+                {photo.thumbDataUrl ? (
+                  <img src={photo.thumbDataUrl} alt="" draggable={false} />
+                ) : (
+                  <span>サムネイルなし</span>
+                )}
+                <span className="photo-ov">
+                  {isSaving ? (
+                    <>
+                      <span className="photo-spinner" aria-hidden="true" />
+                      <span className="photo-ov-label">保存中...</span>
+                    </>
+                  ) : isSaved ? (
+                    <>
+                      <Icon name="check" size={22} />
+                      <span className="photo-ov-label">保存済み</span>
+                    </>
+                  ) : (
+                    <Icon name="copy" size={22} />
+                  )}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

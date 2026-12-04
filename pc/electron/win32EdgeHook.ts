@@ -403,7 +403,7 @@ public static class LinkFlowEdgeHook {
                 return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
             }
 
-            // Captured: block PC input and stream relative delta to Xperia
+            // Captured: block PC input and stream relative delta to Android smartphone
             switch (msg) {
                 case WM_MOUSEMOVE: {
                     int dx = info.pt.X - _anchorX;
