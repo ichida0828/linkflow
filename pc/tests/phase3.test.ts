@@ -380,23 +380,23 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
     expect(manager.resolveScrcpyServerPath(fakeExecutable)).toBe(fakeServer);
     expect(manager.getPreferredAdbSerial()).toBeNull();
 
-    const pairRes = await manager.adbPair('192.168.11.20:41234', '123456');
+    const pairRes = await manager.adbPair('192.168.1.101:41234', '123456');
     expect(pairRes.ok).toBe(true);
-    expect(execCalls.some((c) => c.args[0] === 'pair' && c.args[1] === '192.168.11.20:41234')).toBe(
+    expect(execCalls.some((c) => c.args[0] === 'pair' && c.args[1] === '192.168.1.101:41234')).toBe(
       true
     );
 
-    const connStatus = await manager.adbConnect('192.168.11.20:38451');
-    expect(connStatus.adbDevices).toEqual(['192.168.11.20:38451']);
-    expect(manager.getPreferredAdbSerial(connStatus)).toBe('192.168.11.20:38451');
+    const connStatus = await manager.adbConnect('192.168.1.101:38451');
+    expect(connStatus.adbDevices).toEqual(['192.168.1.101:38451']);
+    expect(manager.getPreferredAdbSerial(connStatus)).toBe('192.168.1.101:38451');
 
     const mirrorStatus = await manager.launch();
     expect(mirrorStatus.running).toBe(true);
     expect(spawnCalls[0].args).toContain('--keyboard=uhid');
 
-    const tcpRes = await manager.enableTcpip5555('192.168.11.20');
+    const tcpRes = await manager.enableTcpip5555('192.168.1.101');
     expect(tcpRes.ok).toBe(true);
-    expect(tcpRes.address).toBe('192.168.11.20:5555');
+    expect(tcpRes.address).toBe('192.168.1.101:5555');
 
     const discStatus = await manager.adbDisconnect();
     expect(discStatus.adbDevices).toEqual([]);
@@ -455,7 +455,7 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
     const authToken = security.generateAuthToken();
     security.savePairedDevice({
       deviceId: 'android-p3-1',
-      deviceName: 'Xperia Test',
+      deviceName: 'Test Phone',
       androidPort: 51821,
       androidCertFingerprint: 'AA:BB',
       lastLanIp: null,

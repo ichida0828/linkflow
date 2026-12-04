@@ -67,7 +67,7 @@ class LocalHttpServerTest {
             sslServerSocketFactory = TlsHelper.createServerSslSocketFactory(serverIdentity),
             authTokenProvider = { expectedToken },
             deviceIdProvider = { "android-dev-1" },
-            deviceNameProvider = { "Xperia 1 VI" },
+            deviceNameProvider = { "Test Phone" },
             isMeteredProvider = { true },
             photoProvider = fakePhotoProvider,
             onKnock = { hosts, _, _ -> knockedHosts = hosts },

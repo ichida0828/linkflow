@@ -14,7 +14,7 @@ describe('discovery: LAN とテザリング候補解決', () => {
       ],
       'Wi-Fi': [
         { address: 'fe80::1', family: 'IPv6', internal: false },
-        { address: '192.168.10.24', family: 'IPv4', internal: false }
+        { address: '192.168.1.104', family: 'IPv4', internal: false }
       ],
       vEthernet: [
         { address: '169.254.10.1', family: 'IPv4', internal: false }
@@ -22,7 +22,7 @@ describe('discovery: LAN とテザリング候補解決', () => {
     } as unknown as NodeJS.Dict<os.NetworkInterfaceInfo[]>;
 
     const result = extractLocalNetworkInfo(fakeInterfaces);
-    expect(result.lanIps).toEqual(['192.168.10.24']);
+    expect(result.lanIps).toEqual(['192.168.1.104']);
   });
 
   it('日本語・英語 Windows の ipconfig 出力から Wi-Fi デフォルトゲートウェイ IP を抽出する', () => {

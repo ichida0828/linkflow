@@ -17,8 +17,20 @@ import type {
 
 export const DEFAULT_SEAMLESS_CURSOR_HOTKEY = 'CommandOrControl+Alt+Right';
 export const DEFAULT_RELAY_URL = 'https://linkflow-relay.linkflow.workers.dev';
-// 以前の既定の中継 URL。保存済みの設定に残っていたら新しい既定へ置き換える
-export const LEGACY_RELAY_URLS = ['https://linkflow-relay.linkflow-ichida.workers.dev'];
+// 以前の既定の中継 URL（ハッシュで保持）。保存済みの設定に残っていたら新しい既定へ置き換える
+export const LEGACY_RELAY_URL_SHA256: readonly string[] = ['863beda35267889ceb8c5f05164700d7e44c701c46349227e875f68d2af87ac0'];
+
+// 末尾の / を除いた URL の SHA-256 が旧既定のハッシュ一覧にあれば true
+export function isLegacyRelayUrl(
+  url: string,
+  legacyHashes: readonly string[] = LEGACY_RELAY_URL_SHA256
+): boolean {
+  const hash = crypto
+    .createHash('sha256')
+    .update(url.replace(/\/+$/, '').trim())
+    .digest('hex');
+  return legacyHashes.includes(hash);
+}
 
 export function createDefaultAppSettings(): AppSettings {
   const homeDir = os.homedir();
@@ -83,7 +95,7 @@ function normalizeAppSettings(candidate: AppSettings): AppSettings {
     typeof normalized.relayEnabled === 'boolean' ? normalized.relayEnabled : true;
   normalized.relayUrl =
     typeof normalized.relayUrl === 'string' ? normalized.relayUrl.trim() : DEFAULT_RELAY_URL;
-  if (LEGACY_RELAY_URLS.includes(normalized.relayUrl.replace(/\/+$/, ''))) {
+  if (isLegacyRelayUrl(normalized.relayUrl)) {
     normalized.relayUrl = DEFAULT_RELAY_URL;
   }
   normalized.seamlessCursorEnabled =

@@ -613,7 +613,7 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     const androidCert = generateSelfSignedCert('android-relay');
     security.savePairedDevice({
       deviceId: 'android-relay-1',
-      deviceName: 'Xperia Relay',
+      deviceName: 'Relay Phone',
       androidPort: 51821,
       androidCertFingerprint: androidCert.certFingerprint,
       lastLanIp: null,

@@ -70,8 +70,15 @@ class AuthStore(private val prefs: SharedPreferences) {
         const val FILTER_MODE_ALLOWLIST = "allowlist"
         const val DEFAULT_RELAY_URL = "https://linkflow-relay.linkflow.workers.dev"
 
-        // 以前の既定の中継 URL。保存済みの設定やペアリング情報に残っていたら新しい既定へ置き換える
-        val LEGACY_RELAY_URLS = setOf("https://linkflow-relay.linkflow-ichida.workers.dev")
+        // 以前の既定の中継 URL（ハッシュで保持）。保存済みの設定やペアリング情報に残っていたら新しい既定へ置き換える
+        val LEGACY_RELAY_URL_SHA256 = setOf("863beda35267889ceb8c5f05164700d7e44c701c46349227e875f68d2af87ac0")
+
+        // 末尾の / を除いた URL の SHA-256 が旧既定のハッシュ一覧にあれば true
+        fun isLegacyRelayUrl(url: String, legacyHashes: Set<String> = LEGACY_RELAY_URL_SHA256): Boolean {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(url.trimEnd('/').trim().toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) } in legacyHashes
+        }
     }
 
     @Synchronized
@@ -118,7 +125,7 @@ class AuthStore(private val prefs: SharedPreferences) {
     var relayUrl: String
         get() {
             val stored = prefs.getString(KEY_RELAY_URL, null)?.trim() ?: return DEFAULT_RELAY_URL
-            if (stored.trimEnd('/') in LEGACY_RELAY_URLS) {
+            if (isLegacyRelayUrl(stored)) {
                 prefs.edit().putString(KEY_RELAY_URL, DEFAULT_RELAY_URL).apply()
                 return DEFAULT_RELAY_URL
             }
@@ -126,7 +133,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         }
         set(value) {
             var normalized = Protocol.normalizeHttpUrl(value)?.trimEnd('/').orEmpty()
-            if (normalized in LEGACY_RELAY_URLS) normalized = DEFAULT_RELAY_URL
+            if (isLegacyRelayUrl(normalized)) normalized = DEFAULT_RELAY_URL
             prefs.edit().putString(KEY_RELAY_URL, normalized).apply()
         }
 

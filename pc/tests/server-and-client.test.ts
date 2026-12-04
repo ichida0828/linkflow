@@ -161,7 +161,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
       JSON.stringify({
         pairToken: issued.token,
         deviceId: 'android-uuid-1',
-        deviceName: 'Xperia 1 VI',
+        deviceName: 'Test Phone',
         androidPort: 51821,
         androidCertFingerprint: androidCert.certFingerprint
       }),
@@ -210,7 +210,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
       JSON.stringify({
         pairToken: issued.token,
         deviceId: 'android-uuid-2',
-        deviceName: 'Xperia 1 VI',
+        deviceName: 'Test Phone',
         androidPort: 51821,
         androidCertFingerprint: androidCert.certFingerprint
       })
@@ -331,7 +331,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
       JSON.stringify({
         pairToken: issued.token,
         deviceId: 'android-photo',
-        deviceName: 'Xperia 1 VI',
+        deviceName: 'Test Phone',
         androidPort: 51821,
         androidCertFingerprint: androidCert.certFingerprint
       })
@@ -397,7 +397,7 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
               service: 'linkflow',
               role: 'android',
               deviceId: 'android-1',
-              deviceName: 'Xperia 1 VI',
+              deviceName: 'Test Phone',
               protocolVersion: 1
             })
           );
