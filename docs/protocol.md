@@ -42,7 +42,7 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
    {
      "pairToken": "<32byte hex>",
      "deviceId": "<android-uuid>",
-     "deviceName": "<例: Xperia 1 VI>",
+     "deviceName": "<例: Android Smartphone>",
      "androidPort": 51821,
      "androidCertFingerprint": "<64hex>",
      "tailscaleIp": "<100.x.y.z or null>"
@@ -334,7 +334,7 @@ Phase 1・2 と完全後方互換を保ったまま、ADB 不要の双方向画�
 
 ### 8.2 PC → スマホ画面操作（ワイヤレス ADB / `scrcpy` 一本化）
 
-PayPay 等の金融アプリとの完全両立のため、Android 側ユーザー補助サービスおよび旧 `MediaProjection` 経路は廃止し、PC 側からワイヤレス ADB + `scrcpy`（60fps ミラーリングおよび Headless UHID）で直接制御する構成に統一している。
+金融・決済系アプリとの完全両立のため、Android 側ユーザー補助サービスおよび旧 `MediaProjection` 経路は廃止し、PC 側からワイヤレス ADB + `scrcpy`（60fps ミラーリングおよび Headless UHID）で直接制御する構成に統一している。
 
 ※ Android API 上の後方互換メッセージ定義（`phone_screen_control`, `phone_control` 等）はプロトコルパーサには残置されているが、実運用では使用しない。
 
@@ -354,7 +354,7 @@ PayPay 等の金融アプリとの完全両立のため、Android 側ユーザ�
 
 ## 9. Phase 4 拡張仕様（シームレスカーソル・書類スキャナ）
 
-Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボードのシームレスカーソル連携および PC からの Xperia 書類スキャン撮影連携を追加する。すべての保護エンドポイント・WS エンドポイントは `Authorization: Bearer <authToken>` 必須。
+Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボードのシームレスカーソル連携および PC からのスマートフォン書類スキャン撮影連携を追加する。すべての保護エンドポイント・WS エンドポイントは `Authorization: Bearer <authToken>` 必須。
 
 ### 9.1 真の画面端シームレスカーソル（Headless `scrcpy-server` UHID + Win32 Hook）
 
@@ -362,9 +362,9 @@ Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボ�
   - `TYPE_UHID_CREATE (12)`: `[u8 12][u16be id][u16be vendorId][u16be productId][u8 nameLen][utf8 name][u16be descLen][bytes reportDesc]`
   - `TYPE_UHID_INPUT (13)`: `[u8 13][u16be id][u16be reportLen][bytes report]`
   - `TYPE_UHID_DESTROY (14)`: `[u8 14][u16be id]`
-- PC 側は Windows 低レベルフック (`WH_MOUSE_LL` / `WH_KEYBOARD_LL`) により設定側の画面端（右端／左端）通過を検知して即座に Xperia へ進入し、Xperia の反対側の端へ戻すと同じ高さ比率で PC 画面へ自動復帰する（`Esc` または `Ctrl+Alt+Right` による即座のフェイルセーフ復帰付き）。
+- PC 側は Windows 低レベルフック (`WH_MOUSE_LL` / `WH_KEYBOARD_LL`) により設定側の画面端（右端／左端）通過を検知して即座にスマートフォンへ進入し、スマートフォンの反対側の端へ戻すと同じ高さ比率で PC 画面へ自動復帰する（`Esc` または `Ctrl+Alt+Right` による即座のフェイルセーフ復帰付き）。
 
-### 9.2 Xperia カメラ書類スキャン
+### 9.2 スマートフォンカメラ書類スキャン
 
 - **撮影リクエスト WS `camera_scan_request`（PC → Android）** ＋ **REST フォールバック `POST /api/camera/scan`（Android `:51821` / Bearer 認証）**:
   ```json
