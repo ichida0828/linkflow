@@ -93,7 +93,7 @@ $env:JAVA_HOME = "$env:USERPROFILE\.jdks\jbr-21.0.11"
 .\gradlew.bat assembleDebug assembleRelease --no-daemon --console=plain
 ```
 
-- 現在のアプリバージョン: **`v1.0.1`（`versionCode = 101`）**。APK を更新する際は `android/app/build.gradle.kts` の `versionCode` / `versionName` を進めて再ビルドし、Google ドライブ（マイドライブ直下）へ配置して配布します。
+- 現在のアプリバージョン: **`v1.0.2`（`versionCode = 102`）**。APK を更新する際は `android/app/build.gradle.kts` の `versionCode` / `versionName` を進めて再ビルドし、Google ドライブ（マイドライブ直下）へ配置して配布します。
 - ビルド成果物（`.gitignore` 対象）:
   - Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`
   - Release APK: `android/app/build/outputs/apk/release/app-release.apk`
@@ -104,4 +104,4 @@ $env:JAVA_HOME = "$env:USERPROFILE\.jdks\jbr-21.0.11"
 1. PC 側を起動（`npm run build` 後に `npm start`、または `npm run dev`）し、**設定 →「ペアリング」**（未ペアリング時は起動直後に自動で開きます）で QR コード・ペアリングコードを表示します。
 2. Android 側に APK をインストールして起動し、必要な権限を許可した上で、QR コードをスキャン（またはコードを貼り付け）します。
 3. ペアリング後は、**同一 Wi-Fi（mDNS） → スマホテザリング（自動検出） → アプリ内蔵 E2E クラウド自動中継** の優先順で自動接続されます。
-4. 外出先（スマホ 5G ＋ 別 Wi-Fi 等）でも自動でつなぐ場合は、`linkflow/relay/` を Cloudflare Workers 無料枠へデプロイした URL を PC 版 **設定 →「接続と診断」**（または Android 版「設定 → 外出先の自動接続」）に入力してください（自宅 LAN / テザリング専用のまま使う場合は空欄のままで問題ありません）。つながらない場合は PC 側 **設定 →「接続と診断」** の「接続診断を実行」で確認できます。
+4. 外出先（スマホ 5G ＋ 別 Wi-Fi 等）用の中継 URL（`https://linkflow-relay.linkflow-ichida.workers.dev`）は初期設定済みのため、導入時の手入力なしでそのまま外出先接続できます（自前サーバーへ変更したい場合や完全にローカル専用にしたい場合は PC 版 **設定 →「接続と診断」**／Android 版 **「設定 → PC との接続」** から調整できます）。つながらない場合は PC 側 **設定 →「接続と診断」** の「接続診断を実行」で確認できます。

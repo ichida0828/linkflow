@@ -82,11 +82,11 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
           onChange={(v) => void patch({ relayEnabled: v })}
         />
         <FieldItem
-          label="中継サーバー URL（任意・自前サーバー可）"
-          desc="Cloudflare Workers 等にデプロイした中継サーバーの URL を入力します（例: https://linkflow-relay.example.workers.dev）。"
+          label="中継サーバー URL（既定設定済み・自前サーバー可）"
+          desc="既定の共有中継サーバー（Cloudflare Workers・E2E 暗号化）が設定済みです。自前サーバーを使う場合のみ書き換えてください。"
           value={relayUrlInput}
           onChange={setRelayUrlInput}
-          placeholder="https://linkflow-relay.example.workers.dev"
+          placeholder="https://linkflow-relay.linkflow-ichida.workers.dev"
           disabled={!settings.relayEnabled}
           buttonLabel="保存"
           onSubmit={handleSaveRelayUrl}

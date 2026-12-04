@@ -38,7 +38,7 @@ class AuthStoreTest {
     fun saveAndClearPairing_persistsAndRemovesPcInfo() {
         assertFalse(authStore.isPaired())
         assertTrue(authStore.relayEnabled)
-        assertEquals("", authStore.relayUrl)
+        assertEquals(AuthStore.DEFAULT_RELAY_URL, authStore.relayUrl)
 
         authStore.savePairing(
             pcId = "pc-001",
@@ -80,7 +80,7 @@ class AuthStoreTest {
         assertFalse(authStore.isPaired())
         assertNull(authStore.pcId)
         assertNull(authStore.authToken)
-        assertEquals("", authStore.relayUrl)
+        assertEquals(AuthStore.DEFAULT_RELAY_URL, authStore.relayUrl)
         assertTrue(authStore.getLastHosts().isEmpty())
     }
 
