@@ -388,7 +388,7 @@ export type SeamlessCursorEventMessage = SeamlessCursorEventCommand & {
   type: 'seamless_cursor_event';
 };
 
-/** Phase 4: Xperia カメラ書類スキャンモード */
+/** Phase 4: スマートフォンカメラ書類スキャンモード */
 export type CameraScanMode = 'photo' | 'document_bw' | 'document_pdf';
 
 /** Phase 4: カメラ撮影リクエスト（WS: PC -> Android） */

@@ -85,7 +85,7 @@ export class ScrcpyManager {
     adbAvailable: false,
     adbDevices: [],
     guideMessage:
-      'scrcpy の状態を確認してください（PayPay と両立するユーザー補助不要の画面操作・カーソルに利用します）。',
+      'scrcpy の状態を確認してください（β版機能の画面ミラー・シームレスカーソルに利用します）。',
     lastError: null
   };
 
@@ -224,8 +224,8 @@ export class ScrcpyManager {
     }
     if (adbDevices.length === 0) {
       return (
-        'PayPay と両立する推奨設定: Xperia で「開発者向けオプション → ワイヤレスデバッグ」を ON にして、' +
-        '上の「ワイヤレス ADB 接続」からペアリング・接続してください（USB 接続後の「Wi-Fi (5555) 固定化」も使えます）。'
+        'β版機能利用のための設定: スマートフォンで「開発者向けオプション → ワイヤレスデバッグ」を ON にして、' +
+        '設定の「ワイヤレス ADB（β版）」からペアリング・接続してください（USB 接続後の Wi-Fi 接続切り替えも使えます）。'
       );
     }
     return null;
@@ -443,7 +443,7 @@ export class ScrcpyManager {
     const serial = this.pickTargetSerial(status, options?.serial);
 
     const audioEnabled = options?.audioEnabled ?? this.getSettings().scrcpyAudioEnabled;
-    const args = ['--window-title', 'LinkFlow (Xperia)', '-s', serial, '--keyboard=uhid'];
+    const args = ['--window-title', 'LinkFlow (スマートフォン)', '-s', serial, '--keyboard=uhid'];
     if (!audioEnabled) {
       args.push('--no-audio');
     }

@@ -193,7 +193,7 @@ export interface ConnectionDiagnosticsResult {
   summary: string;
 }
 
-/** Phase 4: Xperia 書類スキャン最新受信結果 */
+/** Phase 4: スマートフォン書類スキャン最新受信結果 */
 export interface ScanResultInfo {
   requestId: string;
   mode?: CameraScanMode;

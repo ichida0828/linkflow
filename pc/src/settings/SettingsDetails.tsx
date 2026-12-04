@@ -164,7 +164,7 @@ export const MeteredDetail: React.FC<DetailProps> = ({ state, patch }) => (
 export const ApkDetail: React.FC<DetailProps> = ({ state, patch }) => (
   <SetCard>
     <ToggleItem
-      label="ADB でサイレントインストール"
+      label="ADB でサイレントインストール（β版）"
       desc="ADB でつながっているとき、送った .apk を adb install -r でそのままスマホに入れます。"
       checked={state.settings.adbSilentInstall}
       onChange={(v) => void patch({ adbSilentInstall: v })}
@@ -227,7 +227,7 @@ export const CursorDetail: React.FC<DetailProps> = ({ state, patch }) => {
       const next = await window.linkflow.toggleSeamlessCursor();
       setStatusText(
         next.active
-          ? 'Xperia を操作中です（反対の端か Esc で PC へ戻ります）'
+          ? 'スマートフォンを操作中です（反対の端か Esc で PC へ戻ります）'
           : next.standby
             ? '画面端で待機中です'
             : '停止中です'
@@ -237,14 +237,14 @@ export const CursorDetail: React.FC<DetailProps> = ({ state, patch }) => {
     }
   };
 
-  const stateText = cursor.active ? 'Xperia を操作中' : cursor.standby ? '待機中' : '停止中';
+  const stateText = cursor.active ? 'スマートフォンを操作中' : cursor.standby ? '待機中' : '停止中';
   const stateTone = cursor.active ? 'ok' : cursor.standby ? 'pri' : 'mute';
 
   return (
     <SetCard>
       <ToggleItem
-        label="シームレスカーソルを使う"
-        desc="画面の端を越えるだけで Xperia 上にカーソルが現れ、反対側の端へ戻すと PC へ復帰します（Esc でも戻れます）。"
+        label="シームレスカーソルを使う（β版）"
+        desc="画面の端を越えるだけでスマートフォン上にカーソルが現れ、反対側の端へ戻すと PC へ復帰します（Esc でも戻れます）。"
         checked={s.seamlessCursorEnabled}
         onChange={(v) => void patch({ seamlessCursorEnabled: v })}
       />
@@ -264,7 +264,7 @@ export const CursorDetail: React.FC<DetailProps> = ({ state, patch }) => {
         onChange={(v) => void patch({ seamlessCursorTriggerMode: v })}
       />
       <SegItem
-        label="Xperia がある側"
+        label="スマートフォンがある側"
         options={[
           { value: 'left' as SeamlessCursorSide, label: '左' },
           { value: 'right' as SeamlessCursorSide, label: '右' }
@@ -275,7 +275,7 @@ export const CursorDetail: React.FC<DetailProps> = ({ state, patch }) => {
       />
       <FieldItem
         label="切り替えのホットキー"
-        desc={`いまは ${formatHotkey(s.seamlessCursorHotkey)}。待機の開始・停止、Xperia 操作中は PC への復帰に使います。`}
+        desc={`いまは ${formatHotkey(s.seamlessCursorHotkey)}。待機の開始・停止、スマートフォン操作中は PC への復帰に使います。`}
         value={hotkeyInput}
         onChange={setHotkeyInput}
         placeholder="CommandOrControl+Alt+Right"
@@ -407,8 +407,8 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
     <div className="stack-14">
       <SetCard>
         <FieldItem
-          label="Xperia の IP:ポート"
-          desc={`${connectedText}。Xperia の「開発者向けオプション > ワイヤレスデバッグ」に出る「IP アドレスとポート」を入れます。`}
+          label="スマートフォンの IP:ポート"
+          desc={`${connectedText}。スマートフォンの「開発者向けオプション > ワイヤレスデバッグ」に出る「IP アドレスとポート」を入れます。`}
           value={addressInput}
           onChange={setAddressInput}
           placeholder="192.168.11.20:5555"
@@ -434,7 +434,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
           }
         />
         <ActionItem
-          label="USB でつないだ Xperia を Wi-Fi 接続に切り替え"
+          label="USB でつないだスマートフォンを Wi-Fi 接続に切り替え"
           desc="ポート 5555 で待ち受けるように設定します（USB ケーブルを一度つなぎます）。"
           buttonLabel="切り替える"
           disabled={busy}
@@ -461,7 +461,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
             }}
           >
             <div className="text-13 muted">
-              Xperia のワイヤレスデバッグ画面で「ペアリングコードによるデバイスのペア設定」を開くと出る、IP:ポートと 6 桁のコードを入れます。
+              スマートフォンのワイヤレスデバッグ画面で「ペアリングコードによるデバイスのペア設定」を開くと出る、IP:ポートと 6 桁のコードを入れます。
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr) auto', gap: 8 }}>
               <Field
@@ -496,7 +496,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
       {status.guideMessage && (
         <div className="banner info">
           <div>
-            <div style={{ fontWeight: 600, color: 'var(--ink)' }}>ワイヤレス ADB 接続ガイド</div>
+            <div style={{ fontWeight: 600, color: 'var(--ink)' }}>β版機能利用のための設定ガイド</div>
             <div>{status.guideMessage}</div>
           </div>
         </div>

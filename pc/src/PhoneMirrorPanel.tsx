@@ -65,7 +65,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     setScrcpyBusy(true);
     try {
       setScrcpyStatus(await window.linkflow.launchScrcpyCursor());
-      say(`シームレスカーソルの待機を始めました（PC の${sideLabel}を越えると Xperia へ移動します）`);
+      say(`シームレスカーソルの待機を始めました（PC の${sideLabel}を越えるとスマートフォンへ移動します）`);
     } catch (err) {
       say(err instanceof Error ? err.message : String(err));
       await refreshAfterError();
@@ -121,10 +121,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       : `PC の${sideLabel}を越えると`;
 
   if (cursor.active) {
-    curState = 'Xperia を操作中';
+    curState = 'スマートフォンを操作中';
     curTone = 'ok';
     curIconClass = ' ok';
-    curDesc = 'マウスとキーボードの入力は Xperia へ送られています。反対の端か Esc で PC に戻ります。';
+    curDesc = 'マウスとキーボードの入力はスマートフォンへ送られています。反対の端か Esc で PC に戻ります。';
     mainLabel = 'PC に戻す';
     mainAction = () => void handleEnterCursorNow();
     subLabel = '待機を停止';
@@ -134,9 +134,9 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     curIconClass = ' pri';
     curDesc =
       cursor.triggerMode === 'hotkey_only'
-        ? 'ホットキーのみの設定のため、画面端では移りません。キーで Xperia へ切り替えます。'
-        : `${edgeText} Xperia を操作できます。反対の端か Esc で PC に戻ります。`;
-    mainLabel = '今すぐ Xperia へ';
+        ? 'ホットキーのみの設定のため、画面端では移りません。キーでスマートフォンへ切り替えます。'
+        : `${edgeText}スマートフォンを操作できます。反対の端か Esc で PC に戻ります。`;
+    mainLabel = '今すぐスマートフォンへ';
     mainAction = () => void handleEnterCursorNow();
     subLabel = '待機を停止';
   } else {
@@ -145,10 +145,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     curIconClass = '';
     curDesc =
       cursor.triggerMode === 'hotkey_only'
-        ? '待機を始めると、ホットキーで Xperia へ切り替えられます。'
+        ? '待機を始めると、ホットキーでスマートフォンへ切り替えられます。'
         : cursor.triggerMode === 'edge_dwell'
-          ? `待機を始めると、PC の${sideLabel}で 400ms 止めたカーソルが Xperia へ移ります。`
-          : `待機を始めると、PC の${sideLabel}を越えたカーソルが Xperia へ移ります。`;
+          ? `待機を始めると、PC の${sideLabel}で 400ms 止めたカーソルがスマートフォンへ移ります。`
+          : `待機を始めると、PC の${sideLabel}を越えたカーソルがスマートフォンへ移ります。`;
     mainLabel = scrcpyBusy ? '準備中...' : '待機を開始';
     mainAction = () => void handleStartSeamlessStandby();
     mainDisabled = scrcpyBusy || !scrcpyStatus.installed;
@@ -157,10 +157,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const adbCount = scrcpyStatus.adbDevices.length;
   const adbText =
     adbCount > 0
-      ? `ADB: ${adbCount} 台接続中（${scrcpyStatus.adbDevices.join(', ')}）`
+      ? `ADB（β版）: ${adbCount} 台接続中（${scrcpyStatus.adbDevices.join(', ')}）`
       : scrcpyStatus.adbAvailable
-        ? 'ADB: 接続中の端末はありません'
-        : 'ADB: adb コマンドが見つかりません';
+        ? 'ADB（β版）: 接続中の端末はありません'
+        : 'ADB（β版）: adb コマンドが見つかりません';
   const adbDotClass = adbCount > 0 ? 'ok' : scrcpyStatus.adbAvailable ? 'warn' : 'err';
   const errorText = cursor.lastError ?? scrcpyStatus.lastError;
 
@@ -173,6 +173,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>シームレスカーソル</h2>
+            <Pill tone="warn" small>β版</Pill>
             <Pill tone={curTone}>{curState}</Pill>
           </div>
           <div className="text-13 muted">{curDesc}</div>
@@ -209,7 +210,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       </Card>
 
       <Card
-        title="画面ミラー"
+        title="画面ミラー（β版）"
         right={<Pill tone={scrcpyStatus.running ? 'ok' : 'mute'}>{scrcpyStatus.running ? 'ミラー中' : '停止中'}</Pill>}
       >
         <div className="text-13 muted">
@@ -238,7 +239,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
         )}
         {!scrcpyStatus.installed && (
           <div className="muted small">
-            scrcpy が見つかりません。設定の「画面ミラー（scrcpy）」で場所を指定できます。
+            scrcpy が見つかりません。設定の「画面ミラー（scrcpy・β版）」で場所を指定できます。
           </div>
         )}
       </Card>
@@ -286,7 +287,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       {scrcpyStatus.guideMessage && (
         <div className="banner info span-all">
           <div>
-            <div style={{ fontWeight: 600, color: 'var(--ink)' }}>ワイヤレス ADB 接続ガイド</div>
+            <div style={{ fontWeight: 600, color: 'var(--ink)' }}>β版機能利用のための設定ガイド</div>
             <div>{scrcpyStatus.guideMessage}</div>
           </div>
         </div>

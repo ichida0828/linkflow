@@ -76,7 +76,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Xperia カメラで書類・写真を撮影し、通常写真 / 白黒書類 / PDF書類へ変換して PC へ送信する画面。
+ * スマートフォンカメラで書類・写真を撮影し、通常写真 / 白黒書類 / PDF書類へ変換して PC へ送信する画面。
  */
 class DocumentScannerActivity : ComponentActivity() {
 
