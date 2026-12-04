@@ -38,6 +38,7 @@ export function createDefaultAppSettings(): AppSettings {
     clipboardSyncEnabled: true,
     notificationMirrorEnabled: true,
     privacyMode: false,
+    onboardingShown: false,
     autoCopyOtp: true,
     lowBatteryNotifyEnabled: true,
     allowRemotePowerControl: true,
@@ -94,6 +95,7 @@ function normalizeAppSettings(candidate: AppSettings): AppSettings {
   normalized.seamlessCursorBackend = normalizeSeamlessCursorBackend(
     normalized.seamlessCursorBackend
   );
+  normalized.onboardingShown = typeof normalized.onboardingShown === 'boolean' ? normalized.onboardingShown : false;
   normalized.wirelessAdbAddress =
     typeof normalized.wirelessAdbAddress === 'string' ? normalized.wirelessAdbAddress.trim() : '';
   return normalized;

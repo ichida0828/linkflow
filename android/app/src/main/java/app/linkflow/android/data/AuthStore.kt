@@ -58,6 +58,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_METERED_SYNC_MODE = "metered_sync_mode"
         private const val KEY_DATA_SAVER_ON_METERED = "data_saver_on_metered"
         private const val KEY_SERVICE_ENABLED = "service_enabled"
+        private const val KEY_ONBOARDING_SHOWN = "onboarding_shown"
         private const val KEY_POINTER_SENSITIVITY = "pointer_sensitivity"
         private const val KEY_CLIPBOARD_SYNC_ENABLED = "clipboard_sync_enabled"
         private const val KEY_NOTIFICATION_MIRROR_ENABLED = "notification_mirror_enabled"
@@ -160,6 +161,11 @@ class AuthStore(private val prefs: SharedPreferences) {
     var serviceEnabled: Boolean
         get() = prefs.getBoolean(KEY_SERVICE_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_SERVICE_ENABLED, value).apply()
+
+    /** 初回の使い方ガイドを表示済みか。ペアリング解除では消さない */
+    var onboardingShown: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_SHOWN, false)
+        set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_SHOWN, value).apply()
 
     var clipboardSyncEnabled: Boolean
         get() = prefs.getBoolean(KEY_CLIPBOARD_SYNC_ENABLED, true)

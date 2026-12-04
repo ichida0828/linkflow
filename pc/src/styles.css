@@ -1322,3 +1322,187 @@ a {
   font-weight: 400;
   color: var(--mute);
 }
+
+/* ---------- 初回の使い方ガイド ---------- */
+.onb-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.onb-card {
+  width: 380px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 20px;
+  border-radius: 18px;
+  background: var(--surf);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.onb-top {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 28px;
+}
+
+.onb-skip {
+  border: 0;
+  background: transparent;
+  color: var(--mute);
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.onb-skip:hover {
+  background: var(--surf2);
+  color: var(--ink);
+}
+
+.onb-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  animation: onb-in 0.22s ease-out;
+}
+
+@keyframes onb-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.onb-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pri-soft);
+  color: var(--pri-text);
+  margin-bottom: 4px;
+}
+
+.onb-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.onb-desc {
+  margin: 0;
+  color: var(--mute);
+  line-height: 1.6;
+}
+
+.onb-screens {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+
+.onb-screen {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surf2);
+}
+
+.onb-screen-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pri-soft);
+  color: var(--pri-text);
+}
+
+.onb-screen-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.onb-screen-label {
+  font-weight: 600;
+}
+
+.onb-screen-desc {
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.onb-note {
+  margin: 2px 0 0;
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.onb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.onb-dots {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.onb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--line);
+  transition: width 0.2s ease, background 0.2s ease;
+}
+
+.onb-dot.on {
+  width: 20px;
+  background: var(--pri);
+}
+
+.onb-actions {
+  display: flex;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onb-page {
+    animation: none;
+  }
+}

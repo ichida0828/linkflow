@@ -36,6 +36,8 @@ export interface AppSettings {
   clipboardSyncEnabled: boolean;
   notificationMirrorEnabled: boolean;
   privacyMode: boolean;
+  /** 初回の使い方ガイドを表示済みか */
+  onboardingShown: boolean;
   autoCopyOtp: boolean;
   lowBatteryNotifyEnabled: boolean;
   allowRemotePowerControl: boolean;

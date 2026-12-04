@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Link
@@ -108,6 +109,7 @@ fun SettingsScreen(
     onMeteredSyncModeChanged: (AuthStore.MeteredSyncMode) -> Unit = {},
     onOpenPairing: () -> Unit,
     onPairingCleared: () -> Unit,
+    onOpenOnboarding: () -> Unit = {},
     backEnabled: Boolean = true,
     resetSignal: Int = 0,
 ) {
@@ -261,6 +263,11 @@ fun SettingsScreen(
                         SettingsSub.PAIR.title,
                         if (isPaired) "${authStore.pcName ?: "PC"} とペアリング済み" else "未ペアリング",
                     ) { subName = SettingsSub.PAIR.name },
+                    SettingsRow(
+                        Icons.AutoMirrored.Filled.HelpOutline,
+                        "使い方ガイド",
+                        "LinkFlow の使い方をもう一度見る",
+                    ) { onOpenOnboarding() },
                 ),
             )
         } else {
