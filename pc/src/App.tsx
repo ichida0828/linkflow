@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { LinkFlowStateSnapshot } from '../electron/types';
+import { AdbStatusChip } from './AdbStatusChip';
 import { ClipboardNotifyPanel } from './ClipboardNotifyPanel';
 import { ConnectionChip } from './ConnectionChip';
 import { PhoneMirrorPanel } from './PhoneMirrorPanel';
@@ -32,7 +33,8 @@ const AppShell: React.FC = () => {
   const [page, setPage] = useState<PageKey>('transfer');
   const [settingsSub, setSettingsSub] = useState<SettingsKey | null>(null);
   const [knocking, setKnocking] = useState(false);
-  const [connOpen, setConnOpen] = useState(false);
+  const [adbRefreshing, setAdbRefreshing] = useState(false);
+  const [openPopover, setOpenPopover] = useState<'none' | 'conn' | 'adb'>('none');
   const [photoReloadTick, setPhotoReloadTick] = useState(0);
 
   useEffect(() => {
@@ -58,10 +60,16 @@ const AppShell: React.FC = () => {
   const goPage = (next: PageKey) => {
     setPage(next);
     setSettingsSub(null);
-    setConnOpen(false);
+    setOpenPopover('none');
   };
 
-  const toggleConn = useCallback(() => setConnOpen((v) => !v), []);
+  const toggleConn = useCallback(() => {
+    setOpenPopover((v) => (v === 'conn' ? 'none' : 'conn'));
+  }, []);
+
+  const toggleAdb = useCallback(() => {
+    setOpenPopover((v) => (v === 'adb' ? 'none' : 'adb'));
+  }, []);
 
   const handleReconnect = async () => {
     setKnocking(true);
@@ -72,7 +80,20 @@ const AppShell: React.FC = () => {
       say(e instanceof Error ? e.message : '再接続に失敗しました');
     } finally {
       setKnocking(false);
-      setConnOpen(false);
+      setOpenPopover('none');
+    }
+  };
+
+  const handleRefreshAdb = async () => {
+    setAdbRefreshing(true);
+    try {
+      const next = await window.linkflow.getScrcpyStatus();
+      setState((prev) => (prev ? { ...prev, scrcpyStatus: next } : prev));
+      say('ADB の接続状態を確認しました');
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'ADB 状態の確認に失敗しました');
+    } finally {
+      setAdbRefreshing(false);
     }
   };
 
@@ -165,14 +186,26 @@ const AppShell: React.FC = () => {
               プライバシーモード
             </button>
           )}
+          <AdbStatusChip
+            status={state.scrcpyStatus}
+            open={openPopover === 'adb'}
+            refreshing={adbRefreshing}
+            onToggle={toggleAdb}
+            onRefresh={() => void handleRefreshAdb()}
+            onOpenAdbSettings={() => {
+              setOpenPopover('none');
+              setPage('settings');
+              setSettingsSub('adb');
+            }}
+          />
           <ConnectionChip
             state={state}
-            open={connOpen}
+            open={openPopover === 'conn'}
             knocking={knocking}
             onToggle={toggleConn}
             onReconnect={() => void handleReconnect()}
             onOpenConnSettings={() => {
-              setConnOpen(false);
+              setOpenPopover('none');
               setPage('settings');
               setSettingsSub('conn');
             }}

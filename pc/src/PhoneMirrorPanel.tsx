@@ -49,18 +49,6 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     }
   };
 
-  const handleRefreshScrcpy = async () => {
-    setScrcpyBusy(true);
-    try {
-      setScrcpyStatus(await window.linkflow.getScrcpyStatus());
-      say('スマホ操作の状態を確認しました');
-    } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
-    } finally {
-      setScrcpyBusy(false);
-    }
-  };
-
   const handleStartSeamlessStandby = async () => {
     setScrcpyBusy(true);
     try {
@@ -154,14 +142,6 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     mainDisabled = scrcpyBusy || !scrcpyStatus.installed;
   }
 
-  const adbCount = scrcpyStatus.adbDevices.length;
-  const adbText =
-    adbCount > 0
-      ? `ADB（β版）: ${adbCount} 台接続中（${scrcpyStatus.adbDevices.join(', ')}）`
-      : scrcpyStatus.adbAvailable
-        ? 'ADB（β版）: 接続中の端末はありません'
-        : 'ADB（β版）: adb コマンドが見つかりません';
-  const adbDotClass = adbCount > 0 ? 'ok' : scrcpyStatus.adbAvailable ? 'warn' : 'err';
   const errorText = cursor.lastError ?? scrcpyStatus.lastError;
 
   return (
@@ -210,7 +190,8 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       </Card>
 
       <Card
-        title="画面ミラー（β版）"
+        title="画面ミラー"
+        titleBadge={<Pill tone="warn" small>β版</Pill>}
         right={<Pill tone={scrcpyStatus.running ? 'ok' : 'mute'}>{scrcpyStatus.running ? 'ミラー中' : '停止中'}</Pill>}
       >
         <div className="text-13 muted">
@@ -254,28 +235,6 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
           <Icon name="bell" />
           {togglingFind ? '送信中...' : state.findPhoneActive ? '鳴動を止める' : 'スマホを鳴らして探す'}
         </button>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} className="text-13 muted">
-          <span
-            className="status-dot"
-            style={{
-              width: 8,
-              height: 8,
-              background:
-                adbDotClass === 'ok' ? 'var(--ok)' : adbDotClass === 'warn' ? 'var(--warn-text)' : 'var(--err-text)'
-            }}
-          />
-          <span style={{ flex: 1, minWidth: 0 }} className="ellipsis" title={adbText}>
-            {adbText}
-          </span>
-          <button
-            type="button"
-            className="btn xs"
-            disabled={scrcpyBusy}
-            onClick={() => void handleRefreshScrcpy()}
-          >
-            状態を再確認
-          </button>
-        </div>
       </Card>
 
       {errorText && (
