@@ -48,8 +48,35 @@ export function shouldRunClipboardPolling(params: {
   clipboardSyncEnabled: boolean;
   isConnected: boolean;
   isSuspended: boolean;
+  isScreenLocked?: boolean;
 }): boolean {
-  return !params.isSuspended && params.clipboardSyncEnabled && params.isConnected;
+  return (
+    !params.isSuspended &&
+    params.isScreenLocked !== true &&
+    params.clipboardSyncEnabled &&
+    params.isConnected
+  );
+}
+
+/**
+ * 電源状態（バッテリー駆動か AC 電源か）と無操作時間からクリップボード監視間隔を決める。
+ */
+export function resolveClipboardPollIntervalMs(params: {
+  baseIntervalMs: number;
+  onBattery: boolean;
+  idleTimeSec: number;
+  idleThresholdSec?: number;
+  batteryIntervalMs?: number;
+  idleIntervalMs?: number;
+}): number {
+  const idleThresholdSec = params.idleThresholdSec ?? 60;
+  if (params.idleTimeSec >= idleThresholdSec) {
+    return params.idleIntervalMs ?? 3000;
+  }
+  if (params.onBattery) {
+    return params.batteryIntervalMs ?? 1500;
+  }
+  return params.baseIntervalMs;
 }
 
 interface ElectronNativeImageLike {
@@ -210,6 +237,8 @@ export interface ClipboardSyncCallbacks {
 export interface ClipboardSyncOptions {
   adapter?: ClipboardAdapter;
   pollIntervalMs?: number;
+  /** 次回ポーリング間隔を動的に決定するコールバック（電源・アイドル連動用） */
+  getPollIntervalMs?: () => number;
   /** readImageSnapshot 対応時に同一画像の指紋を再確認する最小間隔（ms） */
   imageRecheckIntervalMs?: number;
   cooldownMs?: number;
@@ -228,6 +257,7 @@ const DEFAULT_IMAGE_RECHECK_INTERVAL_MS = 1500;
 export class ClipboardSyncManager {
   private readonly adapter: ClipboardAdapter;
   private readonly pollIntervalMs: number;
+  private readonly getPollIntervalMs?: () => number;
   private readonly imageRecheckIntervalMs: number;
   private readonly cooldownMs: number;
   private readonly callbacks: ClipboardSyncCallbacks;
@@ -235,6 +265,7 @@ export class ClipboardSyncManager {
   private readonly makeImagePreviewDataUrl: (pngBuffer: Buffer) => string | undefined;
 
   private pollTimer: NodeJS.Timeout | null = null;
+  private running = false;
   private pollingInFlight = false;
   private lastTextHash: string | null = null;
   private lastImageHash: string | null = null;
@@ -249,6 +280,7 @@ export class ClipboardSyncManager {
     this.callbacks = callbacks;
     this.adapter = options.adapter ?? new ElectronClipboardAdapter();
     this.pollIntervalMs = options.pollIntervalMs ?? 500;
+    this.getPollIntervalMs = options.getPollIntervalMs;
     this.imageRecheckIntervalMs =
       options.imageRecheckIntervalMs ??
       (this.adapter.readImageSnapshot ? DEFAULT_IMAGE_RECHECK_INTERVAL_MS : 0);
@@ -262,23 +294,49 @@ export class ClipboardSyncManager {
   }
 
   isRunning(): boolean {
-    return this.pollTimer !== null;
+    return this.running;
+  }
+
+  private scheduleNextPoll(): void {
+    if (!this.running) return;
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    const rawInterval = this.getPollIntervalMs?.() ?? this.pollIntervalMs;
+    const delayMs = Number.isFinite(rawInterval)
+      ? Math.max(10, Math.round(rawInterval))
+      : this.pollIntervalMs;
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.pollOnce().finally(() => {
+        this.scheduleNextPoll();
+      });
+    }, delayMs);
+  }
+
+  /**
+   * 電源状態やロック状態が変わった際、次回待機時間を即座に組み直す。
+   */
+  refreshSchedule(): void {
+    if (!this.running || this.pollingInFlight) return;
+    this.scheduleNextPoll();
   }
 
   /**
    * 現在のクリップボードを初期ベースラインとして取り込み、ポーリングを開始する。
    */
   start(): void {
-    if (this.pollTimer) return;
+    if (this.running) return;
+    this.running = true;
     this.captureBaseline();
-    this.pollTimer = setInterval(() => {
-      void this.pollOnce();
-    }, this.pollIntervalMs);
+    this.scheduleNextPoll();
   }
 
   stop(): void {
+    this.running = false;
     if (this.pollTimer) {
-      clearInterval(this.pollTimer);
+      clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
   }

@@ -121,6 +121,7 @@ export class PhoneClipboardWatcher {
       }
       if (this.session && this.session.isConnected()) {
         this.currentIntervalMs = this.checkIntervalMs;
+        this.clearTimer();
         return;
       }
 
@@ -144,6 +145,9 @@ export class PhoneClipboardWatcher {
           if (this.session === session) {
             this.session = null;
             this.setActive(false);
+            if (!this.stopped && this.options.isEnabled() && !this.busy) {
+              this.scheduleNext();
+            }
           }
         }
       });
@@ -153,6 +157,7 @@ export class PhoneClipboardWatcher {
         if (this.session === session) {
           this.setActive(true);
           this.currentIntervalMs = this.checkIntervalMs;
+          this.clearTimer();
         }
       } catch {
         // 端末が見つからない・切れた等。指数バックオフして次の定期確認でやり直す
@@ -162,7 +167,9 @@ export class PhoneClipboardWatcher {
       }
     } finally {
       this.busy = false;
-      this.scheduleNext();
+      if (!(this.session && this.session.isConnected())) {
+        this.scheduleNext();
+      }
     }
   }
 

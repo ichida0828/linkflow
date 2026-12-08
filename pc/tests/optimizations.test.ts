@@ -1,9 +1,14 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 import {
   ClipboardSyncManager,
   formatsIndicateImage,
+  resolveClipboardPollIntervalMs,
   shouldRunClipboardPolling,
   type ClipboardAdapter
 } from '../electron/clipboardSync';
@@ -11,6 +16,10 @@ import { PcScreenStreamer } from '../electron/pcScreenStreamer';
 import {
   DiscoveryManager,
   GATEWAY_CACHE_TTL_MS,
+  KNOCK_INTERVAL_MAX_BACKOFF_MS,
+  KNOCK_INTERVAL_MS,
+  KNOCK_INTERVAL_WS_CONNECTED_MS,
+  resolveNextKnockIntervalMs,
   shouldRedetectGateway
 } from '../electron/discovery';
 import {
@@ -19,7 +28,9 @@ import {
 } from '../electron/phoneClipboardWatcher';
 import { LruCache, mapWithConcurrency, mergeAddedPhoto } from '../electron/photoThumbCache';
 import { PowerShellRemoteInputRunner, type RemoteWorkerProcessLike } from '../electron/remoteControl';
-import { createDefaultAppSettings } from '../electron/security';
+import { createDefaultAppSettings, SecurityManager } from '../electron/security';
+import { LinkFlowServer } from '../electron/server';
+import { TransferManager } from '../electron/transfer';
 
 describe('shouldRedetectGateway', () => {
   const base = { lastDetectedAt: 1000, lastIpKey: 'a', currentIpKey: 'a', now: 2000 };
@@ -506,5 +517,258 @@ describe('mergeAddedPhoto: 新着 1 枚差分追加', () => {
       { id: '3', name: 'three' },
       { id: '1', name: 'one' }
     ]);
+  });
+});
+
+describe('バッテリー最適化: 電源・ロック・通信間隔連動', () => {
+  it('shouldRunClipboardPolling は画面ロック時に false となり、resolveClipboardPollIntervalMs は電源/無操作で切り替わる', () => {
+    expect(
+      shouldRunClipboardPolling({
+        clipboardSyncEnabled: true,
+        isConnected: true,
+        isSuspended: false,
+        isScreenLocked: true
+      })
+    ).toBe(false);
+    expect(
+      shouldRunClipboardPolling({
+        clipboardSyncEnabled: true,
+        isConnected: true,
+        isSuspended: false,
+        isScreenLocked: false
+      })
+    ).toBe(true);
+
+    expect(
+      resolveClipboardPollIntervalMs({ baseIntervalMs: 500, onBattery: false, idleTimeSec: 10 })
+    ).toBe(500);
+    expect(
+      resolveClipboardPollIntervalMs({ baseIntervalMs: 500, onBattery: true, idleTimeSec: 10 })
+    ).toBe(1500);
+    expect(
+      resolveClipboardPollIntervalMs({ baseIntervalMs: 500, onBattery: false, idleTimeSec: 60 })
+    ).toBe(3000);
+    expect(
+      resolveClipboardPollIntervalMs({ baseIntervalMs: 500, onBattery: true, idleTimeSec: 90 })
+    ).toBe(3000);
+  });
+
+  it('ClipboardSyncManager は動的間隔コールバックと refreshSchedule() に従って間隔を切り替える', async () => {
+    const adapter: ClipboardAdapter = {
+      readText: () => '',
+      writeText: () => undefined,
+      readImagePng: () => null,
+      writeImagePng: () => undefined,
+      hasImage: () => false
+    };
+    let dynamicMs = 150;
+    const settings = { ...createDefaultAppSettings(), clipboardSyncEnabled: true };
+    const manager = new ClipboardSyncManager(
+      {
+        getSettings: () => settings,
+        isMetered: () => false,
+        sendTextToAndroid: async () => true,
+        sendImageToAndroid: async () => true
+      },
+      {
+        adapter,
+        pollIntervalMs: 25,
+        getPollIntervalMs: () => dynamicMs
+      }
+    );
+
+    const pollSpy = vi.spyOn(manager, 'pollOnce');
+    manager.start();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(pollSpy).toHaveBeenCalledTimes(0);
+
+    dynamicMs = 20;
+    manager.refreshSchedule();
+    await new Promise((r) => setTimeout(r, 45));
+    expect(pollSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    manager.stop();
+  });
+
+  it('resolveNextKnockIntervalMs と DiscoveryManager は未接続時に指数バックオフし、成功や kick() でリセットする', async () => {
+    expect(
+      resolveNextKnockIntervalMs({ isWsConnected: false, consecutiveFailures: 0, onBattery: false })
+    ).toBe(KNOCK_INTERVAL_MS);
+    expect(
+      resolveNextKnockIntervalMs({ isWsConnected: false, consecutiveFailures: 1, onBattery: false })
+    ).toBe(30_000);
+    expect(
+      resolveNextKnockIntervalMs({ isWsConnected: false, consecutiveFailures: 2, onBattery: false })
+    ).toBe(60_000);
+    expect(
+      resolveNextKnockIntervalMs({ isWsConnected: false, consecutiveFailures: 5, onBattery: false })
+    ).toBe(KNOCK_INTERVAL_MAX_BACKOFF_MS);
+    expect(
+      resolveNextKnockIntervalMs({ isWsConnected: false, consecutiveFailures: 0, onBattery: true })
+    ).toBe(30_000);
+    expect(
+      resolveNextKnockIntervalMs({ isWsConnected: true, consecutiveFailures: 3, onBattery: false })
+    ).toBe(KNOCK_INTERVAL_WS_CONNECTED_MS);
+    expect(
+      resolveNextKnockIntervalMs({ isWsConnected: true, consecutiveFailures: 0, onBattery: true })
+    ).toBe(KNOCK_INTERVAL_MAX_BACKOFF_MS);
+
+    let shouldSucceed = false;
+    const security = {
+      getSettings: () => ({ relayEnabled: true, relayUrl: '' }),
+      getPairedDevice: () => ({
+        deviceId: 'dev-1',
+        deviceName: 'Test Phone',
+        androidPort: 51821,
+        androidCertFingerprint: 'a'.repeat(64),
+        lastLanIp: '192.168.1.101',
+        authToken: 'b'.repeat(64),
+        pairedAt: 1000
+      })
+    };
+    const dm = new DiscoveryManager(
+      security as never,
+      () =>
+        ({
+          knock: async () => ({ ok: shouldSucceed })
+        }) as never,
+      {},
+      { gatewayDetector: async () => null }
+    );
+
+    await dm.knockOnce();
+    expect(dm.getCurrentKnockIntervalMs()).toBe(30_000);
+    await dm.knockOnce();
+    expect(dm.getCurrentKnockIntervalMs()).toBe(60_000);
+
+    shouldSucceed = true;
+    await dm.knockOnce();
+    expect(dm.getCurrentKnockIntervalMs()).toBe(KNOCK_INTERVAL_MS);
+
+    shouldSucceed = false;
+    await dm.knockOnce();
+    expect(dm.getCurrentKnockIntervalMs()).toBe(30_000);
+    dm['running'] = true;
+    dm.kick();
+    expect(dm.getCurrentKnockIntervalMs()).toBe(KNOCK_INTERVAL_MS);
+    await new Promise((r) => setTimeout(r, 20));
+    dm.stop();
+  });
+
+  it('PhoneClipboardWatcher は ADB 接続中に定期タイマーを止め、切断イベントでのみ再確認を予約する', async () => {
+    let latestDisconnect: ((reason: string) => void) | undefined;
+    let resolveTargetCount = 0;
+    let connected = false;
+    const watcher = new PhoneClipboardWatcher({
+      isEnabled: () => true,
+      resolveTarget: async () => {
+        resolveTargetCount++;
+        return { serial: '192.168.1.24:5555', adbCommand: 'adb', scrcpyServerPath: 'server' };
+      },
+      onText: () => undefined,
+      checkIntervalMs: 100,
+      maxCheckIntervalMs: 400,
+      createSession: (opts) => {
+        latestDisconnect = opts.onDisconnected;
+        return {
+          connect: async () => {
+            connected = true;
+          },
+          disconnect: async () => {
+            connected = false;
+          },
+          isConnected: () => connected
+        };
+      }
+    });
+
+    watcher['stopped'] = false;
+    await watcher.check();
+    expect(watcher.isActive()).toBe(true);
+    expect(watcher['timer']).toBeNull();
+    const callsAtConnect = resolveTargetCount;
+
+    // 接続維持中はタイマーで resolveTarget が再呼び出しされない
+    await new Promise((r) => setTimeout(r, 150));
+    expect(resolveTargetCount).toBe(callsAtConnect);
+
+    // 切断コールバックで再確認タイマーが予約され、再接続が走る
+    connected = false;
+    latestDisconnect?.('device_disconnected');
+    expect(watcher['timer']).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 140));
+    expect(resolveTargetCount).toBeGreaterThan(callsAtConnect);
+    await watcher.stop();
+  });
+
+  it('LinkFlowServer は未接続時 keepaliveTimer を止め、接続中の直近通信では重複 ping を送らない', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linkflow-keepalive-test-'));
+    try {
+      const security = new SecurityManager({
+        storageDir: path.join(tmpDir, 'store'),
+        defaultSettings: {
+          photosDir: path.join(tmpDir, 'photos'),
+          downloadsDir: path.join(tmpDir, 'downloads')
+        }
+      });
+      const authToken = 'c'.repeat(64);
+      security.savePairedDevice({
+        deviceId: 'dev-keepalive',
+        deviceName: 'Test Phone',
+        androidPort: 51821,
+        androidCertFingerprint: 'd'.repeat(64),
+        lastLanIp: '127.0.0.1',
+        authToken,
+        pairedAt: Date.now()
+      });
+      const transfer = new TransferManager(() => security.getSettings());
+      const server = new LinkFlowServer({
+        port: 0,
+        keepaliveIntervalMs: 60,
+        security,
+        transfer
+      });
+
+      const port = await server.start();
+      try {
+        // 0 クライアント時は keepaliveTimer を回さない
+        expect(server['keepaliveTimer']).toBeNull();
+
+        const pingsReceived: number[] = [];
+        const ws = new WebSocket(`wss://127.0.0.1:${port}/ws`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+          rejectUnauthorized: false
+        });
+        await new Promise<void>((resolve, reject) => {
+          ws.once('open', () => resolve());
+          ws.once('error', reject);
+        });
+        ws.on('message', (data) => {
+          const parsed = JSON.parse(data.toString('utf8')) as { type?: string };
+          if (parsed.type === 'ping') {
+            pingsReceived.push(Date.now());
+          }
+        });
+
+        expect(server['keepaliveTimer']).not.toBeNull();
+
+        // 直近でアプリ送信が続いている間（45ms 間隔で送信）は 1 回目の keepalive 発火でも ping を省く
+        await new Promise((r) => setTimeout(r, 35));
+        server.sendWsFindPhone('stop');
+        await new Promise((r) => setTimeout(r, 40));
+        expect(pingsReceived).toHaveLength(0);
+
+        // 無通信のまま次の間隔を超えると ping が送られる
+        await new Promise((r) => setTimeout(r, 90));
+        expect(pingsReceived.length).toBeGreaterThanOrEqual(1);
+
+        ws.close();
+        await new Promise((r) => setTimeout(r, 40));
+        expect(server['keepaliveTimer']).toBeNull();
+      } finally {
+        await server.stop();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

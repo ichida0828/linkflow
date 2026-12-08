@@ -20,7 +20,11 @@ import {
 import QRCode from 'qrcode';
 import { sendApk } from './apkInstaller';
 import { AndroidHttpsClient, RELAY_VIRTUAL_HOST } from './client';
-import { ClipboardSyncManager, shouldRunClipboardPolling } from './clipboardSync';
+import {
+  ClipboardSyncManager,
+  resolveClipboardPollIntervalMs,
+  shouldRunClipboardPolling
+} from './clipboardSync';
 import { PhoneClipboardWatcher } from './phoneClipboardWatcher';
 import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
 import { EdgeDropWindowManager } from './edgeDropWindow';
@@ -161,6 +165,8 @@ class LinkFlowAppController {
 
   private wsConnected = false;
   private systemSuspended = false;
+  private screenLocked = false;
+  private onBattery = false;
   private transport: TransportType | null = null;
   private isMetered = false;
   private lastSeenAt: number | null = null;
@@ -189,6 +195,11 @@ class LinkFlowAppController {
   private readonly preloadPath = path.resolve(__dirname, 'preload.js');
 
   async init(): Promise<void> {
+    try {
+      this.onBattery = powerMonitor.isOnBatteryPower();
+    } catch {
+      this.onBattery = false;
+    }
     const userDataDir = app.getPath('userData');
     this.photoCacheDir = path.join(userDataDir, 'photo-cache');
     fs.mkdirSync(this.photoCacheDir, { recursive: true });
@@ -209,42 +220,59 @@ class LinkFlowAppController {
       notify: (title, body) => notifySimple(title, body)
     });
 
-    this.clipboardSync = new ClipboardSyncManager({
-      getSettings: () => this.security.getSettings(),
-      isMetered: () => this.isMetered,
-      sendTextToAndroid: async (text, hash) => {
-        if (this.server.sendWsClipboardText(text, hash)) {
-          return true;
-        }
-        const paired = this.security.getPairedDevice();
-        const targetHost = this.resolveTargetHostOrRelay();
-        if (paired && this.client && targetHost) {
-          try {
-            await this.client.pushClipboardText(targetHost, paired.androidPort, text, hash);
+    this.clipboardSync = new ClipboardSyncManager(
+      {
+        getSettings: () => this.security.getSettings(),
+        isMetered: () => this.isMetered,
+        sendTextToAndroid: async (text, hash) => {
+          if (this.server.sendWsClipboardText(text, hash)) {
             return true;
-          } catch {
-            return false;
           }
+          const paired = this.security.getPairedDevice();
+          const targetHost = this.resolveTargetHostOrRelay();
+          if (paired && this.client && targetHost) {
+            try {
+              await this.client.pushClipboardText(targetHost, paired.androidPort, text, hash);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+          return false;
+        },
+        sendImageToAndroid: async (pngBuffer, hash) => {
+          const paired = this.security.getPairedDevice();
+          const targetHost = this.resolveTargetHostOrRelay();
+          if (paired && this.client && targetHost) {
+            try {
+              await this.client.pushClipboardImage(targetHost, paired.androidPort, pngBuffer, hash);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+          return false;
+        },
+        onHistoryUpdated: () => {
+          this.broadcastState();
         }
-        return false;
       },
-      sendImageToAndroid: async (pngBuffer, hash) => {
-        const paired = this.security.getPairedDevice();
-        const targetHost = this.resolveTargetHostOrRelay();
-        if (paired && this.client && targetHost) {
+      {
+        getPollIntervalMs: () => {
+          let idleTimeSec = 0;
           try {
-            await this.client.pushClipboardImage(targetHost, paired.androidPort, pngBuffer, hash);
-            return true;
+            idleTimeSec = powerMonitor.getSystemIdleTime();
           } catch {
-            return false;
+            idleTimeSec = 0;
           }
+          return resolveClipboardPollIntervalMs({
+            baseIntervalMs: 500,
+            onBattery: this.onBattery,
+            idleTimeSec
+          });
         }
-        return false;
-      },
-      onHistoryUpdated: () => {
-        this.broadcastState();
       }
-    });
+    );
 
     this.notificationMirror = new NotificationMirrorManager({
       getSettings: () => this.security.getSettings(),
@@ -314,8 +342,11 @@ class LinkFlowAppController {
           this.broadcastState();
         }
       },
-      // スマホと WS 接続中はノック間隔を 60 秒に延ばす
-      { isWsConnected: () => this.wsConnected }
+      // スマホと WS 接続中はノック間隔を 60 秒、バッテリー駆動時はさらに抑える
+      {
+        isWsConnected: () => this.wsConnected,
+        isOnBattery: () => this.onBattery
+      }
     );
 
     this.server = new LinkFlowServer({
@@ -523,6 +554,10 @@ class LinkFlowAppController {
 
     powerMonitor.on('suspend', this.onSystemSuspend);
     powerMonitor.on('resume', this.onSystemResume);
+    powerMonitor.on('lock-screen', this.onScreenLock);
+    powerMonitor.on('unlock-screen', this.onScreenUnlock);
+    powerMonitor.on('on-battery', this.onPowerBattery);
+    powerMonitor.on('on-ac', this.onPowerAc);
 
     void this.scrcpyManager.refreshStatus().then((scrcpyStatus) => {
       if (settings.seamlessCursorEnabled && scrcpyStatus.adbDevices.length > 0 && !scrcpyStatus.running) {
@@ -538,19 +573,53 @@ class LinkFlowAppController {
     this.relayTunnel?.stop('idle');
     this.syncClipboardPolling();
     this.discovery?.pause();
+    void this.phoneClipboardWatcher?.stop();
   };
 
   private readonly onSystemResume = (): void => {
     this.systemSuspended = false;
     this.syncRelayConnection();
     this.syncClipboardPolling();
-    this.discovery?.resume();
+    if (!this.screenLocked) {
+      this.discovery?.resume();
+      this.phoneClipboardWatcher?.start();
+    }
     this.broadcastState();
+  };
+
+  private readonly onScreenLock = (): void => {
+    this.screenLocked = true;
+    this.syncClipboardPolling();
+    this.discovery?.pause();
+    void this.phoneClipboardWatcher?.stop();
+  };
+
+  private readonly onScreenUnlock = (): void => {
+    this.screenLocked = false;
+    this.syncClipboardPolling();
+    if (!this.systemSuspended) {
+      this.discovery?.resume();
+      this.phoneClipboardWatcher?.start();
+    }
+  };
+
+  private readonly onPowerBattery = (): void => {
+    this.onBattery = true;
+    this.clipboardSync?.refreshSchedule();
+  };
+
+  private readonly onPowerAc = (): void => {
+    this.onBattery = false;
+    this.clipboardSync?.refreshSchedule();
   };
 
   shutdown(): void {
     powerMonitor.off('suspend', this.onSystemSuspend);
     powerMonitor.off('resume', this.onSystemResume);
+    powerMonitor.off('lock-screen', this.onScreenLock);
+    powerMonitor.off('unlock-screen', this.onScreenUnlock);
+    powerMonitor.off('on-battery', this.onPowerBattery);
+    powerMonitor.off('on-ac', this.onPowerAc);
     globalShortcut.unregisterAll();
     this.setRelayScreenSubscribed(false);
     this.relayTunnel?.stop('idle');
@@ -645,7 +714,8 @@ class LinkFlowAppController {
       shouldRunClipboardPolling({
         clipboardSyncEnabled: enabled,
         isConnected: this.isAnyTransportConnected(),
-        isSuspended: this.systemSuspended
+        isSuspended: this.systemSuspended,
+        isScreenLocked: this.screenLocked
       })
     ) {
       this.clipboardSync.start();

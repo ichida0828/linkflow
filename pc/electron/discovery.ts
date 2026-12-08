@@ -211,6 +211,24 @@ export const GATEWAY_CACHE_TTL_MS = 5 * 60 * 1000;
 export const KNOCK_INTERVAL_MS = 15000;
 /** スマートフォンと WebSocket 接続中のノック間隔 */
 export const KNOCK_INTERVAL_WS_CONNECTED_MS = 60000;
+/** 未接続・バックオフ時の最大ノック間隔 */
+export const KNOCK_INTERVAL_MAX_BACKOFF_MS = 120000;
+
+/**
+ * 接続状態・連続失敗回数・バッテリー駆動有無から次回 /api/knock 間隔を計算する。
+ */
+export function resolveNextKnockIntervalMs(params: {
+  isWsConnected: boolean;
+  consecutiveFailures: number;
+  onBattery?: boolean;
+}): number {
+  if (params.isWsConnected) {
+    return params.onBattery ? KNOCK_INTERVAL_MAX_BACKOFF_MS : KNOCK_INTERVAL_WS_CONNECTED_MS;
+  }
+  const base = params.onBattery ? KNOCK_INTERVAL_MS * 2 : KNOCK_INTERVAL_MS;
+  const exp = Math.max(0, Math.min(4, Math.floor(params.consecutiveFailures)));
+  return Math.min(KNOCK_INTERVAL_MAX_BACKOFF_MS, base * (1 << exp));
+}
 
 /**
  * ゲートウェイを再検出すべきか判定する純粋関数。
@@ -231,6 +249,8 @@ export function shouldRedetectGateway(input: {
 export interface DiscoveryOptions {
   /** スマートフォンと WebSocket 接続中か（接続中はノック間隔を延ばす） */
   isWsConnected?: () => boolean;
+  /** PC がバッテリー駆動中か（駆動中はノック間隔を延ばす） */
+  isOnBattery?: () => boolean;
   /** テスト用: ゲートウェイ検出関数の差し替え */
   gatewayDetector?: () => Promise<string | null>;
   now?: () => number;
@@ -264,6 +284,8 @@ export class DiscoveryManager {
   private readonly options: DiscoveryOptions;
   private gatewayDetectedAt: number | null = null;
   private gatewayIpKey: string | null = null;
+  private consecutiveKnockFailures = 0;
+  private lastHostIpKey = '';
 
   private pcHosts: string[] = [];
   private tetheringGatewayIp: string | null = null;
@@ -302,6 +324,11 @@ export class DiscoveryManager {
   refreshLocalHosts(): { pcHosts: string[] } {
     const info = extractLocalNetworkInfo();
     this.pcHosts = [...info.lanIps];
+    const nextIpKey = [...this.pcHosts].sort().join(',');
+    if (this.lastHostIpKey !== nextIpKey) {
+      this.lastHostIpKey = nextIpKey;
+      this.consecutiveKnockFailures = 0;
+    }
     return { pcHosts: [...this.pcHosts] };
   }
 
@@ -360,13 +387,20 @@ export class DiscoveryManager {
     this.gatewayIpKey = ipKey;
   }
 
+  /** 現在の状態に応じた次回ノック予定間隔（ms・主にテスト用） */
+  getCurrentKnockIntervalMs(): number {
+    return resolveNextKnockIntervalMs({
+      isWsConnected: Boolean(this.options.isWsConnected?.()),
+      consecutiveFailures: this.consecutiveKnockFailures,
+      onBattery: Boolean(this.options.isOnBattery?.())
+    });
+  }
+
   /** 接続状態に応じた間隔で次回ノックを予約する（自己再スケジュール） */
   private scheduleNextKnock(): void {
     if (!this.running || this.paused) return;
     if (this.knockTimer) clearTimeout(this.knockTimer);
-    const interval = this.options.isWsConnected?.()
-      ? KNOCK_INTERVAL_WS_CONNECTED_MS
-      : KNOCK_INTERVAL_MS;
+    const interval = this.getCurrentKnockIntervalMs();
     this.knockTimer = setTimeout(() => {
       this.knockTimer = null;
       void this.knockOnce(this.knockPort).finally(() => this.scheduleNextKnock());
@@ -376,6 +410,7 @@ export class DiscoveryManager {
   /** WS 切断時などに即座にノックして、以降の予約を引き直す */
   kick(): void {
     if (!this.running || this.paused) return;
+    this.consecutiveKnockFailures = 0;
     if (this.knockTimer) {
       clearTimeout(this.knockTimer);
       this.knockTimer = null;
@@ -396,12 +431,14 @@ export class DiscoveryManager {
   resume(): void {
     if (!this.running || !this.paused) return;
     this.paused = false;
+    this.consecutiveKnockFailures = 0;
     this.kick();
   }
 
   stop(): void {
     this.running = false;
     this.paused = false;
+    this.consecutiveKnockFailures = 0;
     this.lastEmittedStateKey = null;
     if (this.knockTimer) {
       clearTimeout(this.knockTimer);
@@ -431,6 +468,7 @@ export class DiscoveryManager {
     const paired = this.security.getPairedDevice();
     const client = this.getClient();
     if (!paired || !client) {
+      this.consecutiveKnockFailures = 0;
       this.androidReachable = false;
       this.activeHost = null;
       this.resolvedTransport = null;
@@ -447,6 +485,7 @@ export class DiscoveryManager {
       try {
         const res = await client.knock(candidate.host, paired.androidPort, pcHosts, pcPort);
         if (res.ok) {
+          this.consecutiveKnockFailures = 0;
           this.activeHost = candidate.host;
           this.androidReachable = true;
           this.lastKnockAt = Date.now();
@@ -459,6 +498,7 @@ export class DiscoveryManager {
       }
     }
 
+    this.consecutiveKnockFailures++;
     this.androidReachable = false;
     this.activeHost = null;
     this.resolvedTransport = null;
