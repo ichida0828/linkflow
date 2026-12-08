@@ -1,7 +1,13 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { ClipboardSyncManager, formatsIndicateImage, type ClipboardAdapter } from '../electron/clipboardSync';
+import {
+  ClipboardSyncManager,
+  formatsIndicateImage,
+  shouldRunClipboardPolling,
+  type ClipboardAdapter
+} from '../electron/clipboardSync';
+import { PcScreenStreamer } from '../electron/pcScreenStreamer';
 import {
   DiscoveryManager,
   GATEWAY_CACHE_TTL_MS,
@@ -314,5 +320,170 @@ describe('DiscoveryManager: 同一状態での重複通知スキップ', () => {
     await dm.knockOnce();
     await dm.knockOnce();
     expect(changes).toHaveLength(1);
+  });
+});
+
+describe('PcScreenStreamer: 静止フレームの重複スキップ', () => {
+  it('同一フレーム連続時は再送信をスキップし、変化・新規購読者追加・リセット時は即時送信する', async () => {
+    const waitFor = (pred: () => boolean, timeoutMs = 1500) =>
+      new Promise<void>((resolve, reject) => {
+        const start = Date.now();
+        const t = setInterval(() => {
+          if (pred()) {
+            clearInterval(t);
+            resolve();
+          } else if (Date.now() - start > timeoutMs) {
+            clearInterval(t);
+            reject(new Error('timeout waiting for streamer condition'));
+          }
+        }, 10);
+      });
+
+    const frames = [
+      Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]),
+      Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]),
+      Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]),
+      Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]),
+      Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]),
+      Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9])
+    ];
+    let captureCount = 0;
+    const emitted: Buffer[] = [];
+    const streamer = new PcScreenStreamer({
+      initialQuality: 'normal',
+      captureProvider: async () => {
+        const buf = frames[Math.min(captureCount, frames.length - 1)];
+        captureCount++;
+        return { width: 1280, height: 720, jpegBuffer: buf };
+      },
+      onFrame: (packed) => {
+        emitted.push(packed);
+      }
+    });
+
+    try {
+      streamer.setSubscriberCount(1);
+      // 3 回キャプチャされるまで待つ（同一フレーム 3 回 -> 送出は 1 回だけ）
+      await waitFor(() => captureCount >= 3);
+      expect(emitted).toHaveLength(1);
+
+      // 4 回目の異なるフレームで 2 回目が送出される
+      await waitFor(() => captureCount >= 4 && emitted.length >= 2);
+      expect(emitted).toHaveLength(2);
+
+      // 5 回目は同じフレームなのでスキップ -> 新規購読者追加時は同一フレームでも即再送出される
+      await waitFor(() => captureCount >= 5);
+      expect(emitted).toHaveLength(2);
+      streamer.setSubscriberCount(2);
+      await waitFor(() => emitted.length >= 3);
+      expect(emitted).toHaveLength(3);
+
+      // resetFrameCache() 後も同一フレームを再送出する
+      streamer.resetFrameCache();
+      await waitFor(() => emitted.length >= 4);
+      expect(emitted).toHaveLength(4);
+    } finally {
+      streamer.stop();
+    }
+  });
+});
+
+describe('shouldRunClipboardPolling と未接続停止・再開時の再送防止', () => {
+  it('スリープ中・無効・未接続時は false、すべて満たすときだけ true を返す', () => {
+    expect(
+      shouldRunClipboardPolling({ clipboardSyncEnabled: true, isConnected: true, isSuspended: false })
+    ).toBe(true);
+    expect(
+      shouldRunClipboardPolling({ clipboardSyncEnabled: true, isConnected: false, isSuspended: false })
+    ).toBe(false);
+    expect(
+      shouldRunClipboardPolling({ clipboardSyncEnabled: false, isConnected: true, isSuspended: false })
+    ).toBe(false);
+    expect(
+      shouldRunClipboardPolling({ clipboardSyncEnabled: true, isConnected: true, isSuspended: true })
+    ).toBe(false);
+  });
+
+  it('stop() 中に変化したクリップボード内容は start() 時にベースライン化され誤送信されない', async () => {
+    let text = 'initial';
+    const sent: string[] = [];
+    const settings = { ...createDefaultAppSettings(), clipboardSyncEnabled: true };
+    const adapter: ClipboardAdapter = {
+      readText: () => text,
+      writeText: () => undefined,
+      readImagePng: () => null,
+      writeImagePng: () => undefined,
+      hasImage: () => false
+    };
+    const manager = new ClipboardSyncManager(
+      {
+        getSettings: () => settings,
+        isMetered: () => false,
+        sendTextToAndroid: async (t) => {
+          sent.push(t);
+          return true;
+        },
+        sendImageToAndroid: async () => true
+      },
+      { adapter, pollIntervalMs: 25 }
+    );
+
+    expect(manager.isRunning()).toBe(false);
+    manager.start();
+    expect(manager.isRunning()).toBe(true);
+    manager.stop();
+    expect(manager.isRunning()).toBe(false);
+
+    // 未接続中に PC でコピーした内容は、接続再開時のベースラインになって送られない
+    text = 'copied-while-offline';
+    manager.start();
+    expect(manager.isRunning()).toBe(true);
+    await new Promise((r) => setTimeout(r, 70));
+    expect(sent).toEqual([]);
+
+    // 再開後にコピーした内容は送信される
+    text = 'copied-after-reconnect';
+    await new Promise((r) => setTimeout(r, 70));
+    expect(sent).toEqual(['copied-after-reconnect']);
+    manager.stop();
+  });
+});
+
+describe('DiscoveryManager: pause() と resume()', () => {
+  it('pause() で探索を止め resume() で即座にノック再開できる', async () => {
+    let knocks = 0;
+    const security = {
+      getSettings: () => ({ relayEnabled: true, relayUrl: '' }),
+      getPairedDevice: () => ({
+        deviceId: 'dev-1',
+        deviceName: 'Test Phone',
+        androidPort: 51821,
+        androidCertFingerprint: 'a'.repeat(64),
+        lastLanIp: '192.168.1.101',
+        authToken: 'b'.repeat(64),
+        pairedAt: 1000
+      })
+    };
+    const fakeClient = {
+      knock: async () => {
+        knocks++;
+        return { ok: false };
+      }
+    };
+    const dm = new DiscoveryManager(
+      security as never,
+      () => fakeClient as never,
+      {},
+      { gatewayDetector: async () => null }
+    );
+    dm['running'] = true;
+    dm.pause();
+    dm.kick();
+    expect(knocks).toBe(0);
+
+    dm.resume();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(knocks).toBeGreaterThanOrEqual(1);
+    dm.stop();
   });
 });

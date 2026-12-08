@@ -99,14 +99,18 @@ export interface PcScreenStreamerOptions {
     meta: { width: number; height: number; quality: ScreenQuality }
   ) => void;
   initialQuality?: ScreenQuality;
+  /** 同一内容の連続フレームを送信スキップするか（既定 true） */
+  deduplicateFrames?: boolean;
 }
 
 /**
  * PC 画面を適応的 JPEG フレームとして配信するストリーマー。
  * 購読クライアント数が 0 の間はタイマーを完全停止し CPU 負荷をゼロに保つ。
+ * 変化のない連続フレームは再送信をスキップして帯域・CPU 負荷を抑える。
  */
 export class PcScreenStreamer {
   private readonly captureProvider: ScreenCaptureProvider;
+  private readonly deduplicateFrames: boolean;
   private onFrameListener:
     | ((packedFrame: Buffer, meta: { width: number; height: number; quality: ScreenQuality }) => void)
     | undefined;
@@ -116,11 +120,24 @@ export class PcScreenStreamer {
   private timer: NodeJS.Timeout | null = null;
   private captureInFlight = false;
   private generation = 0;
+  private lastEmittedWidth = 0;
+  private lastEmittedHeight = 0;
+  private lastEmittedJpeg: Buffer | null = null;
 
   constructor(options: PcScreenStreamerOptions = {}) {
     this.captureProvider = options.captureProvider ?? defaultElectronScreenCaptureProvider;
+    this.deduplicateFrames = options.deduplicateFrames ?? true;
     this.onFrameListener = options.onFrame;
     this.quality = options.initialQuality ?? 'normal';
+  }
+
+  /**
+   * 直前フレームの重複判定キャッシュをリセットし、次回キャプチャを必ず配信させる。
+   */
+  resetFrameCache(): void {
+    this.lastEmittedWidth = 0;
+    this.lastEmittedHeight = 0;
+    this.lastEmittedJpeg = null;
   }
 
   setFrameListener(
@@ -151,6 +168,7 @@ export class PcScreenStreamer {
     if (quality !== 'normal' && quality !== 'low') return;
     if (this.quality === quality) return;
     this.quality = quality;
+    this.resetFrameCache();
     if (this.running) {
       this.clearTimer();
       this.scheduleNext(0);
@@ -159,13 +177,20 @@ export class PcScreenStreamer {
 
   /**
    * 購読中の Android クライアント数を更新し、0 件なら即座に完全停止する。
+   * 購読者が増えたときは新規クライアント向けに初回フレームを必ず届けるためキャッシュをリセットする。
    */
   setSubscriberCount(count: number): void {
+    const prevCount = this.subscriberCount;
     const normalized = Math.max(0, Math.floor(count));
     this.subscriberCount = normalized;
     if (normalized === 0) {
       this.stop();
-    } else if (!this.running) {
+      return;
+    }
+    if (normalized > prevCount) {
+      this.resetFrameCache();
+    }
+    if (!this.running) {
       this.start();
     }
   }
@@ -193,6 +218,7 @@ export class PcScreenStreamer {
     this.running = false;
     this.generation += 1;
     this.clearTimer();
+    this.resetFrameCache();
   }
 
   private clearTimer(): void {
@@ -235,12 +261,24 @@ export class PcScreenStreamer {
         jpegQuality: preset.jpegQuality
       });
       if (this.running && this.subscriberCount > 0 && myGen === this.generation && frame) {
-        const packed = packScreenFrame(frame.width, frame.height, frame.jpegBuffer);
-        this.onFrameListener?.(packed, {
-          width: frame.width,
-          height: frame.height,
-          quality: currentQuality
-        });
+        const isDuplicate =
+          this.deduplicateFrames &&
+          this.lastEmittedJpeg !== null &&
+          frame.width === this.lastEmittedWidth &&
+          frame.height === this.lastEmittedHeight &&
+          frame.jpegBuffer.length === this.lastEmittedJpeg.length &&
+          frame.jpegBuffer.equals(this.lastEmittedJpeg);
+        if (!isDuplicate) {
+          this.lastEmittedWidth = frame.width;
+          this.lastEmittedHeight = frame.height;
+          this.lastEmittedJpeg = frame.jpegBuffer;
+          const packed = packScreenFrame(frame.width, frame.height, frame.jpegBuffer);
+          this.onFrameListener?.(packed, {
+            width: frame.width,
+            height: frame.height,
+            quality: currentQuality
+          });
+        }
       }
     } catch {
       // 単発キャプチャ失敗時は次の周期で再試行する

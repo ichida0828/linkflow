@@ -13,13 +13,14 @@ import {
   nativeImage,
   nativeTheme,
   Notification,
+  powerMonitor,
   shell,
   Tray
 } from 'electron';
 import QRCode from 'qrcode';
 import { sendApk } from './apkInstaller';
 import { AndroidHttpsClient, RELAY_VIRTUAL_HOST } from './client';
-import { ClipboardSyncManager } from './clipboardSync';
+import { ClipboardSyncManager, shouldRunClipboardPolling } from './clipboardSync';
 import { PhoneClipboardWatcher } from './phoneClipboardWatcher';
 import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
 import { EdgeDropWindowManager } from './edgeDropWindow';
@@ -152,6 +153,7 @@ class LinkFlowAppController {
   private lastRelayScreenFrameAt = 0;
 
   private wsConnected = false;
+  private systemSuspended = false;
   private transport: TransportType | null = null;
   private isMetered = false;
   private lastSeenAt: number | null = null;
@@ -371,6 +373,7 @@ class LinkFlowAppController {
           // 直結 WS が張られたら即座にリレーを切断して無料枠を節約する
           this.setRelayScreenSubscribed(false);
           this.syncRelayConnection();
+          this.syncClipboardPolling();
           this.broadcastState();
         },
         onWsDisconnected: () => {
@@ -382,6 +385,7 @@ class LinkFlowAppController {
             active: false
           };
           this.syncRelayConnection();
+          this.syncClipboardPolling();
           this.broadcastState();
           // 切断後の復旧を早めるため、即ノックして間隔を 15 秒に戻す
           this.discovery.kick();
@@ -504,9 +508,12 @@ class LinkFlowAppController {
     this.createTray();
     this.edgeDrop.create();
 
-    this.clipboardSync.start();
+    this.syncClipboardPolling();
     void this.discovery.start(this.server.listeningPort);
     this.phoneClipboardWatcher.start();
+
+    powerMonitor.on('suspend', this.onSystemSuspend);
+    powerMonitor.on('resume', this.onSystemResume);
 
     void this.scrcpyManager.refreshStatus().then((scrcpyStatus) => {
       if (settings.seamlessCursorEnabled && scrcpyStatus.adbDevices.length > 0 && !scrcpyStatus.running) {
@@ -516,7 +523,25 @@ class LinkFlowAppController {
     });
   }
 
+  private readonly onSystemSuspend = (): void => {
+    this.systemSuspended = true;
+    this.setRelayScreenSubscribed(false);
+    this.relayTunnel?.stop('idle');
+    this.syncClipboardPolling();
+    this.discovery?.pause();
+  };
+
+  private readonly onSystemResume = (): void => {
+    this.systemSuspended = false;
+    this.syncRelayConnection();
+    this.syncClipboardPolling();
+    this.discovery?.resume();
+    this.broadcastState();
+  };
+
   shutdown(): void {
+    powerMonitor.off('suspend', this.onSystemSuspend);
+    powerMonitor.off('resume', this.onSystemResume);
     globalShortcut.unregisterAll();
     this.setRelayScreenSubscribed(false);
     this.relayTunnel?.stop('idle');
@@ -598,10 +623,32 @@ class LinkFlowAppController {
     this.server?.setExternalPcScreenSubscriber(active);
   }
 
+  private isAnyTransportConnected(): boolean {
+    return (
+      this.wsConnected ||
+      Boolean(!this.server?.hasActiveWsClient && this.relayTunnel?.isConnected())
+    );
+  }
+
+  private syncClipboardPolling(): void {
+    const enabled = this.security.getSettings().clipboardSyncEnabled;
+    if (
+      shouldRunClipboardPolling({
+        clipboardSyncEnabled: enabled,
+        isConnected: this.isAnyTransportConnected(),
+        isSuspended: this.systemSuspended
+      })
+    ) {
+      this.clipboardSync.start();
+    } else {
+      this.clipboardSync.stop();
+    }
+  }
+
   /**
    * 無料枠節約ルールに従ってリレー接続を管理する:
-   * - 直結 WS 接続中、未ペアリング、relayEnabled=false、relayUrl 未設定時は即切断
-   * - 未接続＆ペア済み＆relayEnabled＆relayUrl 非空時のみ接続
+   * - 直結 WS 接続中、未ペアリング、スリープ中、relayEnabled=false、relayUrl 未設定時は即切断
+   * - 未接続＆ペア済み＆非スリープ＆relayEnabled＆relayUrl 非空時のみ接続
    */
   private syncRelayConnection(): void {
     const paired = this.security.getPairedDevice();
@@ -619,7 +666,7 @@ class LinkFlowAppController {
       return;
     }
 
-    if (!paired || !relayUrl || !isValidHttpUrl(relayUrl) || directWsActive) {
+    if (!paired || !relayUrl || !isValidHttpUrl(relayUrl) || directWsActive || this.systemSuspended) {
       this.setRelayScreenSubscribed(false);
       this.relayTunnel?.stop('idle');
       this.relayTunnel = null;
@@ -649,6 +696,7 @@ class LinkFlowAppController {
         if (this.relayTunnel !== tunnel) return;
         this.relayState = nextState;
         this.relayError = err;
+        this.syncClipboardPolling();
         this.broadcastState();
       },
       onPeerOnlineChange: (peerOnline) => {
@@ -670,6 +718,7 @@ class LinkFlowAppController {
             };
           }
         }
+        this.syncClipboardPolling();
         this.broadcastState();
       },
       onWsJson: (rawText) => {
@@ -1389,6 +1438,7 @@ class LinkFlowAppController {
       this.client?.destroy();
       this.client = null;
       this.wsConnected = false;
+      this.syncClipboardPolling();
       this.transport = null;
       this.lastDeviceStatusKey = null;
       this.lastWsNetworkKey = null;
@@ -1418,8 +1468,12 @@ class LinkFlowAppController {
       ) {
         this.syncGlobalHotkeys(updated);
       }
-      if (partial.clipboardSyncEnabled === true) {
-        this.clipboardSync.captureBaseline();
+      if (partial.clipboardSyncEnabled !== undefined) {
+        const wasRunning = this.clipboardSync.isRunning();
+        this.syncClipboardPolling();
+        if (partial.clipboardSyncEnabled === true && wasRunning) {
+          this.clipboardSync.captureBaseline();
+        }
       }
       if (partial.clipboardSyncEnabled !== undefined || partial.scrcpyPath !== undefined) {
         void this.phoneClipboardWatcher.check();

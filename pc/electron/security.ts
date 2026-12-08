@@ -27,7 +27,7 @@ export function isLegacyRelayUrl(
 ): boolean {
   const hash = crypto
     .createHash('sha256')
-    .update(url.replace(/\/+$/, '').trim())
+    .update(url.trim().replace(/\/+$/, ''))
     .digest('hex');
   return legacyHashes.includes(hash);
 }

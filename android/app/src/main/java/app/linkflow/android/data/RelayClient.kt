@@ -56,6 +56,8 @@ class RelayClient(
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     },
+    private val sharedRelayHttpClient: OkHttpClient? = null,
+    private val sharedLocalClientProvider: ((String) -> OkHttpClient)? = null,
 ) {
 
     enum class RelayState {
@@ -195,7 +197,8 @@ class RelayClient(
         val openedDeferred = CompletableDeferred<Boolean>()
         val closedDeferred = CompletableDeferred<Unit>()
         var pingJob: Job? = null
-        val client = relayHttpClientFactory()
+        val ownsClient = sharedRelayHttpClient == null
+        val client = sharedRelayHttpClient ?: relayHttpClientFactory()
 
         val request = Request.Builder()
             .url(wsUrl)
@@ -281,12 +284,16 @@ class RelayClient(
         val opened = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { openedDeferred.await() } ?: false
         if (!opened) {
             ws.cancel()
-            client.dispatcher.executorService.shutdown()
+            if (ownsClient) {
+                client.dispatcher.executorService.shutdown()
+            }
             return false
         }
 
         closedDeferred.await()
-        client.dispatcher.executorService.shutdown()
+        if (ownsClient) {
+            client.dispatcher.executorService.shutdown()
+        }
         return true
     }
 
@@ -538,7 +545,9 @@ class RelayClient(
         val json = runCatching { JSONObject(String(payload, StandardCharsets.UTF_8)) }.getOrNull() ?: return
         val id = json.optString("id").trim()
         val pending = outboundHttpMap.remove(id) ?: return
-        val bodyBytes = synchronized(pending.lock) { pending.bodyOut.toByteArray() }
+        val bodyBytes = synchronized(pending.lock) {
+            pending.bodyOut.toByteArray().also { pending.bodyOut.reset() }
+        }
         pending.deferred.complete(
             RelayHttpResponse(
                 status = pending.status,
@@ -771,6 +780,7 @@ class RelayClient(
     @Synchronized
     private fun getPinnedLocalClient(fingerprint: String): OkHttpClient {
         val normalized = Protocol.normalizeFingerprint(fingerprint)
+        sharedLocalClientProvider?.let { return it(normalized) }
         val existing = cachedLocalClient
         if (existing != null && cachedLocalFingerprint == normalized) {
             return existing

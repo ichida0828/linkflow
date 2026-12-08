@@ -159,6 +159,7 @@ class AuthStoreTest {
         val hashes = setOf("1f5de126b7a88d9379ca970e2ff26148ae9366dd7a1588bf9bcab6c5a37ec079")
         assertTrue(AuthStore.isLegacyRelayUrl("https://relay.example.com", hashes))
         assertTrue(AuthStore.isLegacyRelayUrl("https://relay.example.com/", hashes))
+        assertTrue(AuthStore.isLegacyRelayUrl(" https://relay.example.com/ ", hashes))
         assertFalse(AuthStore.isLegacyRelayUrl("https://other.example.com", hashes))
         assertFalse(AuthStore.isLegacyRelayUrl("https://relay.example.com", emptySet()))
     }

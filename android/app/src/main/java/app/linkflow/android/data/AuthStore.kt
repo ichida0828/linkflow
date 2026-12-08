@@ -76,7 +76,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         // 末尾の / を除いた URL の SHA-256 が旧既定のハッシュ一覧にあれば true
         fun isLegacyRelayUrl(url: String, legacyHashes: Set<String> = LEGACY_RELAY_URL_SHA256): Boolean {
             val digest = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(url.trimEnd('/').trim().toByteArray(Charsets.UTF_8))
+                .digest(url.trim().trimEnd('/').toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) } in legacyHashes
         }
     }

@@ -458,4 +458,61 @@ class RelayClientTest {
             kotlinx.coroutines.withTimeoutOrNull(1_000L) { loopJob.join() }
         }
     }
+
+    @Test
+    fun relayClient_sharedHttpClientIsNotShutDownOnClose() = runBlocking {
+        val keys = RelayCrypto.deriveKeys(authToken)
+        val pcSession = RelayCrypto.RelaySession(
+            helloMacKey = keys.helloMacKey,
+            baseKey = keys.baseKey,
+            localRole = RelayCrypto.ROLE_PC,
+        )
+        val serverWsDeferred = CompletableDeferred<WebSocket>()
+        mockRelayServer.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        serverWsDeferred.complete(webSocket)
+                        webSocket.send("""{"relay":"status","peerOnline":true}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        val packet = bytes.toByteArray()
+                        if (RelayCrypto.looksLikeHello(packet)) {
+                            pcSession.handleHello(packet).reply?.let { webSocket.send(it.toByteString()) }
+                        }
+                    }
+                },
+            ),
+        )
+
+        val sharedClient = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        val relayClient = RelayClient(
+            relayUrl = mockRelayServer.url("/").toString().trimEnd('/'),
+            authToken = authToken,
+            tlsIdentityProvider = { localIdentity },
+            localPortProvider = { localServer.listeningPort },
+            onWsJsonReceived = {},
+            sharedRelayHttpClient = sharedClient,
+        )
+        val loopJob = launch { relayClient.connectAndWait() }
+        try {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!relayClient.isPeerOnline() && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10L)
+            }
+            assertTrue(relayClient.isPeerOnline())
+        } finally {
+            runCatching { serverWsDeferred.getCompleted().close(1000, "test_done") }
+            relayClient.close()
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) { loopJob.join() }
+            assertEquals(false, sharedClient.dispatcher.executorService.isShutdown)
+            sharedClient.dispatcher.executorService.shutdown()
+        }
+    }
 }

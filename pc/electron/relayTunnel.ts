@@ -78,12 +78,10 @@ interface PendingOutboundHttp {
 
 interface PendingInboundHttp {
   id: string;
-  method: 'GET' | 'POST';
-  path: string;
-  headers: Record<string, string>;
-  chunks: Buffer[];
+  req: http.ClientRequest;
   totalBytes: number;
   timer: NodeJS.Timeout;
+  settled: boolean;
 }
 
 const DEFAULT_PING_INTERVAL_MS = 30_000;
@@ -223,7 +221,7 @@ function flattenResponseHeaders(
 
 function sanitizeInboundHeaders(
   rawHeaders: unknown,
-  bodyLength: number
+  contentLength?: number
 ): Record<string, string> {
   const out: Record<string, string> = {};
   if (rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)) {
@@ -234,15 +232,82 @@ function sanitizeInboundHeaders(
         lower === 'host' ||
         lower === 'connection' ||
         lower === 'transfer-encoding' ||
-        lower === 'content-length'
+        lower === 'content-length' ||
+        lower === 'keep-alive' ||
+        lower === 'upgrade' ||
+        lower === 'proxy-connection'
       ) {
         continue;
       }
       out[k] = v;
     }
   }
-  out['Content-Length'] = String(bodyLength);
+  if (contentLength !== undefined) {
+    out['Content-Length'] = String(contentLength);
+  }
   return out;
+}
+
+/**
+ * 127.0.0.1 のローカル HTTPS サーバー向けに、自己署名証明書ピンニング検証＋Keep-Alive 再利用を行う Agent。
+ */
+class PinnedLoopbackAgent extends https.Agent {
+  constructor(
+    private readonly loopbackPort: number,
+    private readonly expectedCertFingerprint: string,
+    private readonly connectTimeoutMs: number
+  ) {
+    super({ keepAlive: true, maxSockets: 8 });
+  }
+
+  override createConnection(
+    opts: https.RequestOptions,
+    oncreate?: (err: Error | null, stream: Duplex) => void
+  ): Duplex | null | undefined {
+    const sock = tls.connect({
+      host: '127.0.0.1',
+      port: typeof opts.port === 'number' ? opts.port : this.loopbackPort,
+      rejectUnauthorized: false,
+      servername: undefined
+    });
+    let settled = false;
+    const finish = (err: Error | null, s?: tls.TLSSocket) => {
+      if (settled) return;
+      settled = true;
+      oncreate?.(err, (s ?? sock) as unknown as Duplex);
+    };
+    sock.setTimeout(this.connectTimeoutMs, () => {
+      const err = new Error('ローカルループバック TLS 接続がタイムアウトしました。');
+      sock.destroy(err);
+      finish(err);
+    });
+    sock.once('error', (err) => finish(err));
+    sock.once('secureConnect', () => {
+      try {
+        const peerCert = sock.getPeerCertificate(true);
+        if (!peerCert || !peerCert.raw || peerCert.raw.length === 0) {
+          const err = new Error('ローカルサーバー証明書の DER を取得できません。');
+          sock.destroy(err);
+          finish(err);
+          return;
+        }
+        const actualFp = computeCertFingerprintFromDer(Buffer.from(peerCert.raw));
+        if (!constantTimeEqual(actualFp, this.expectedCertFingerprint)) {
+          const err = new Error('ローカルサーバー証明書のフィンガープリントが一致しません。');
+          sock.destroy(err);
+          finish(err);
+          return;
+        }
+        sock.setTimeout(0);
+        finish(null, sock);
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        sock.destroy(err);
+        finish(err);
+      }
+    });
+    return undefined;
+  }
 }
 
 /**
@@ -287,6 +352,8 @@ export class RelayTunnelClient {
 
   private readonly pendingOutboundHttp = new Map<string, PendingOutboundHttp>();
   private readonly pendingInboundHttp = new Map<string, PendingInboundHttp>();
+  private loopbackAgent: https.Agent | null = null;
+  private loopbackAgentKey: string | null = null;
 
   constructor(options: RelayTunnelClientOptions) {
     this.relayUrl = options.relayUrl.trim();
@@ -355,6 +422,7 @@ export class RelayTunnelClient {
     this.stopped = true;
     this.clearTimers();
     this.clearPendingTransfers('リレートンネルを停止しました。');
+    this.destroyLoopbackAgent();
 
     const prevPeer = this.reportedOnline;
     this.peerOnline = false;
@@ -498,12 +566,34 @@ export class RelayTunnelClient {
   private clearPendingTransfers(reason: string): void {
     for (const [id, pending] of this.pendingOutboundHttp.entries()) {
       clearTimeout(pending.timer);
+      pending.chunks.length = 0;
       pending.reject(new Error(reason));
       this.pendingOutboundHttp.delete(id);
     }
     for (const [id, inbound] of this.pendingInboundHttp.entries()) {
+      inbound.settled = true;
       clearTimeout(inbound.timer);
+      inbound.req.destroy();
       this.pendingInboundHttp.delete(id);
+    }
+  }
+
+  private getLoopbackAgent(port: number, expectedFp: string): https.Agent {
+    const key = `${port}|${expectedFp}`;
+    if (this.loopbackAgent && this.loopbackAgentKey === key) {
+      return this.loopbackAgent;
+    }
+    this.destroyLoopbackAgent();
+    this.loopbackAgent = new PinnedLoopbackAgent(port, expectedFp, this.requestTimeoutMs);
+    this.loopbackAgentKey = key;
+    return this.loopbackAgent;
+  }
+
+  private destroyLoopbackAgent(): void {
+    if (this.loopbackAgent) {
+      this.loopbackAgent.destroy();
+      this.loopbackAgent = null;
+      this.loopbackAgentKey = null;
     }
   }
 
@@ -818,13 +908,21 @@ export class RelayTunnelClient {
     clearTimeout(pending.timer);
     this.pendingOutboundHttp.delete(parsed.id);
     if (!pending.started) {
+      pending.chunks.length = 0;
       pending.reject(new Error('HTTP_RES_START を受信する前に HTTP_RES_END が届きました。'));
       return;
     }
+    const body =
+      pending.chunks.length === 0
+        ? Buffer.alloc(0)
+        : pending.chunks.length === 1
+          ? pending.chunks[0]
+          : Buffer.concat(pending.chunks, pending.totalBytes);
+    pending.chunks.length = 0;
     pending.resolve({
       statusCode: pending.statusCode,
       headers: pending.headers,
-      body: Buffer.concat(pending.chunks)
+      body
     });
   }
 
@@ -845,13 +943,20 @@ export class RelayTunnelClient {
   }
 
   private handleInboundHttpStart(payload: Buffer): void {
-    let parsed: { id?: unknown; method?: unknown; path?: unknown; headers?: unknown };
+    let parsed: {
+      id?: unknown;
+      method?: unknown;
+      path?: unknown;
+      headers?: unknown;
+      contentLength?: unknown;
+    };
     try {
       parsed = JSON.parse(payload.toString('utf8')) as {
         id?: unknown;
         method?: unknown;
         path?: unknown;
         headers?: unknown;
+        contentLength?: unknown;
       };
     } catch {
       return;
@@ -870,30 +975,133 @@ export class RelayTunnelClient {
 
     const existing = this.pendingInboundHttp.get(id);
     if (existing) {
+      existing.settled = true;
       clearTimeout(existing.timer);
       this.pendingInboundHttp.delete(id);
+      existing.req.destroy();
     }
+
+    const localPort = this.getLocalPcPort();
+    const expectedFp = this.getPcCertFingerprint();
+    if (!isValidCertFingerprint(expectedFp)) {
+      this.sendInboundHttpError(id, 'PC 証明書フィンガープリントが未初期化です。');
+      return;
+    }
+
+    const contentLength =
+      typeof parsed.contentLength === 'number' &&
+      Number.isFinite(parsed.contentLength) &&
+      parsed.contentLength >= 0
+        ? Math.floor(parsed.contentLength)
+        : undefined;
+
+    const agent = this.getLoopbackAgent(localPort, expectedFp);
+    const reqHeaders = sanitizeInboundHeaders(parsed.headers, contentLength);
+    let inboundEntry!: PendingInboundHttp;
+
+    const finishInboundWithError = (message: string) => {
+      if (inboundEntry.settled) return;
+      inboundEntry.settled = true;
+      clearTimeout(inboundEntry.timer);
+      this.pendingInboundHttp.delete(id);
+      inboundEntry.req.destroy();
+      this.sendInboundHttpError(id, message);
+    };
+
+    const req = https.request(
+      {
+        host: '127.0.0.1',
+        port: localPort,
+        method: parsed.method,
+        path: parsed.path,
+        headers: reqHeaders,
+        agent,
+        timeout: this.requestTimeoutMs
+      },
+      (res) => {
+        if (inboundEntry.settled || !this.isWsOpen() || !this.session) {
+          res.resume();
+          return;
+        }
+        try {
+          const flatHeaders = flattenResponseHeaders(res.headers);
+          const rawCl = res.headers['content-length'];
+          const clStr = Array.isArray(rawCl) ? rawCl[0] : rawCl;
+          const parsedCl = clStr !== undefined ? Number(clStr) : NaN;
+          const resStartPayload: Record<string, unknown> = {
+            id,
+            status: res.statusCode ?? 500,
+            headers: flatHeaders
+          };
+          if (Number.isFinite(parsedCl) && parsedCl >= 0) {
+            resStartPayload.contentLength = Math.floor(parsedCl);
+          }
+          this.sendEncryptedFrame(
+            packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_RES_START, resStartPayload)
+          );
+        } catch (err) {
+          res.resume();
+          finishInboundWithError(err instanceof Error ? err.message : String(err));
+          return;
+        }
+
+        res.on('data', (chunk: Buffer | string) => {
+          if (inboundEntry.settled || !this.isWsOpen() || !this.session) {
+            res.resume();
+            return;
+          }
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+          try {
+            for (let offset = 0; offset < buf.length; offset += RELAY_HTTP_CHUNK_MAX_BYTES) {
+              const slice = buf.subarray(offset, offset + RELAY_HTTP_CHUNK_MAX_BYTES);
+              this.sendEncryptedFrame(
+                packRelayChunkFrame(RELAY_FRAME_TYPES.HTTP_RES_CHUNK, id, slice)
+              );
+            }
+          } catch (err) {
+            finishInboundWithError(err instanceof Error ? err.message : String(err));
+          }
+        });
+
+        res.on('end', () => {
+          if (inboundEntry.settled) return;
+          inboundEntry.settled = true;
+          clearTimeout(inboundEntry.timer);
+          this.pendingInboundHttp.delete(id);
+          if (!this.isWsOpen() || !this.session) return;
+          try {
+            this.sendEncryptedFrame(packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_RES_END, { id }));
+          } catch {
+            // 送信失敗時はそのままクローズ側で処理される
+          }
+        });
+
+        res.on('error', (err) => {
+          finishInboundWithError(err instanceof Error ? err.message : String(err));
+        });
+      }
+    );
 
     const timer = setTimeout(() => {
-      this.pendingInboundHttp.delete(id);
-      this.sendInboundHttpError(id, 'リレー HTTP リクエスト受信がタイムアウトしました。');
+      finishInboundWithError('リレー HTTP リクエスト受信がタイムアウトしました。');
     }, this.requestTimeoutMs);
 
-    const headers: Record<string, string> = {};
-    if (parsed.headers && typeof parsed.headers === 'object' && !Array.isArray(parsed.headers)) {
-      for (const [k, v] of Object.entries(parsed.headers as Record<string, unknown>)) {
-        if (typeof v === 'string') headers[k] = v;
-      }
-    }
-
-    this.pendingInboundHttp.set(id, {
+    inboundEntry = {
       id,
-      method: parsed.method,
-      path: parsed.path,
-      headers,
-      chunks: [],
+      req,
       totalBytes: 0,
-      timer
+      timer,
+      settled: false
+    };
+    this.pendingInboundHttp.set(id, inboundEntry);
+
+    req.on('timeout', () => {
+      finishInboundWithError(
+        `ローカルループバック HTTP がタイムアウトしました (${String(parsed.method)} ${String(parsed.path)})`
+      );
+    });
+    req.on('error', (err) => {
+      finishInboundWithError(err instanceof Error ? err.message : String(err));
     });
   }
 
@@ -905,16 +1113,25 @@ export class RelayTunnelClient {
       return;
     }
     const inbound = this.pendingInboundHttp.get(unpacked.id);
-    if (!inbound) return;
+    if (!inbound || inbound.settled) return;
 
     inbound.totalBytes += unpacked.chunk.length;
     if (inbound.totalBytes > this.maxInboundBodyBytes) {
+      inbound.settled = true;
       clearTimeout(inbound.timer);
       this.pendingInboundHttp.delete(unpacked.id);
+      inbound.req.destroy();
       this.sendInboundHttpError(unpacked.id, 'リクエストボディサイズが上限を超えています。');
       return;
     }
-    inbound.chunks.push(unpacked.chunk);
+
+    if (!inbound.req.destroyed && !inbound.req.writableEnded && unpacked.chunk.length > 0) {
+      try {
+        inbound.req.write(unpacked.chunk);
+      } catch {
+        // エラーハンドラ側で処理する
+      }
+    }
   }
 
   private handleInboundHttpEnd(payload: Buffer): void {
@@ -926,13 +1143,15 @@ export class RelayTunnelClient {
     }
     if (typeof parsed.id !== 'string') return;
     const inbound = this.pendingInboundHttp.get(parsed.id);
-    if (!inbound) return;
+    if (!inbound || inbound.settled) return;
 
-    clearTimeout(inbound.timer);
-    this.pendingInboundHttp.delete(inbound.id);
-
-    const body = Buffer.concat(inbound.chunks);
-    void this.forwardInboundToLocalPcServer(inbound.id, inbound.method, inbound.path, inbound.headers, body);
+    if (!inbound.req.destroyed && !inbound.req.writableEnded) {
+      try {
+        inbound.req.end();
+      } catch {
+        // エラーハンドラ側で処理する
+      }
+    }
   }
 
   private sendInboundHttpError(id: string, message: string): void {
@@ -944,161 +1163,5 @@ export class RelayTunnelClient {
     } catch {
       // 送信時エラーは無視
     }
-  }
-
-  /**
-   * 受信したリレー HTTP リクエストを PC 自身の https://127.0.0.1:<localPort> へ
-   * 自己署名 certFingerprint ピンニング付き TLS 接続で安全に転送する。
-   */
-  private async forwardInboundToLocalPcServer(
-    id: string,
-    method: 'GET' | 'POST',
-    reqPath: string,
-    rawHeaders: Record<string, string>,
-    body: Buffer
-  ): Promise<void> {
-    const localPort = this.getLocalPcPort();
-    const expectedFp = this.getPcCertFingerprint();
-    if (!isValidCertFingerprint(expectedFp)) {
-      this.sendInboundHttpError(id, 'PC 証明書フィンガープリントが未初期化です。');
-      return;
-    }
-
-    try {
-      const response = await this.pinnedLocalLoopbackRequest(
-        localPort,
-        expectedFp,
-        method,
-        reqPath,
-        sanitizeInboundHeaders(rawHeaders, body.length),
-        body
-      );
-
-      if (!this.isWsOpen() || !this.session) return;
-
-      this.sendEncryptedFrame(
-        packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_RES_START, {
-          id,
-          status: response.statusCode,
-          headers: response.headers,
-          contentLength: response.body.length
-        })
-      );
-
-      for (let offset = 0; offset < response.body.length; offset += RELAY_HTTP_CHUNK_MAX_BYTES) {
-        const slice = response.body.subarray(offset, offset + RELAY_HTTP_CHUNK_MAX_BYTES);
-        this.sendEncryptedFrame(
-          packRelayChunkFrame(RELAY_FRAME_TYPES.HTTP_RES_CHUNK, id, slice)
-        );
-      }
-
-      this.sendEncryptedFrame(packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_RES_END, { id }));
-    } catch (err) {
-      this.sendInboundHttpError(id, err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  private pinnedLocalLoopbackRequest(
-    port: number,
-    expectedCertFingerprint: string,
-    method: 'GET' | 'POST',
-    reqPath: string,
-    headers: Record<string, string>,
-    body: Buffer
-  ): Promise<RelayHttpResponseResult> {
-    return new Promise((resolve, reject) => {
-      const timeoutMs = this.requestTimeoutMs;
-
-      class PinnedLoopbackAgent extends https.Agent {
-        override createConnection(
-          opts: https.RequestOptions,
-          oncreate?: (err: Error | null, stream: Duplex) => void
-        ): Duplex | null | undefined {
-          const sock = tls.connect({
-            host: '127.0.0.1',
-            port: typeof opts.port === 'number' ? opts.port : port,
-            rejectUnauthorized: false,
-            servername: undefined
-          });
-          let settled = false;
-          const finish = (err: Error | null, s?: tls.TLSSocket) => {
-            if (settled) return;
-            settled = true;
-            oncreate?.(err, (s ?? sock) as unknown as Duplex);
-          };
-          sock.setTimeout(timeoutMs, () => {
-            const err = new Error('ローカルループバック TLS 接続がタイムアウトしました。');
-            sock.destroy(err);
-            finish(err);
-          });
-          sock.once('error', (err) => finish(err));
-          sock.once('secureConnect', () => {
-            try {
-              const peerCert = sock.getPeerCertificate(true);
-              if (!peerCert || !peerCert.raw || peerCert.raw.length === 0) {
-                const err = new Error('ローカルサーバー証明書の DER を取得できません。');
-                sock.destroy(err);
-                finish(err);
-                return;
-              }
-              const actualFp = computeCertFingerprintFromDer(Buffer.from(peerCert.raw));
-              if (!constantTimeEqual(actualFp, expectedCertFingerprint)) {
-                const err = new Error('ローカルサーバー証明書のフィンガープリントが一致しません。');
-                sock.destroy(err);
-                finish(err);
-                return;
-              }
-              sock.setTimeout(0);
-              finish(null, sock);
-            } catch (e) {
-              const err = e instanceof Error ? e : new Error(String(e));
-              sock.destroy(err);
-              finish(err);
-            }
-          });
-          return undefined;
-        }
-      }
-
-      const agent = new PinnedLoopbackAgent({ keepAlive: false });
-      const req = https.request(
-        {
-          host: '127.0.0.1',
-          port,
-          method,
-          path: reqPath,
-          headers,
-          agent,
-          timeout: timeoutMs
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer | string) => {
-            chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-          });
-          res.on('end', () => {
-            agent.destroy();
-            resolve({
-              statusCode: res.statusCode ?? 500,
-              headers: flattenResponseHeaders(res.headers),
-              body: Buffer.concat(chunks)
-            });
-          });
-        }
-      );
-
-      req.on('timeout', () => {
-        req.destroy(new Error(`ローカルループバック HTTP がタイムアウトしました (${method} ${reqPath})`));
-      });
-      req.on('error', (err) => {
-        agent.destroy();
-        reject(err);
-      });
-
-      if (body.length > 0) {
-        req.write(body);
-      }
-      req.end();
-    });
   }
 }
