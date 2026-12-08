@@ -136,6 +136,20 @@ class PcClient(
     private var cachedClientFingerprint: String? = null
     private var cachedPinnedClient: OkHttpClient? = null
 
+    private val sharedRelayHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile
+    private var cachedLocalLoopbackFingerprint: String? = null
+
+    @Volatile
+    private var cachedLocalLoopbackClient: OkHttpClient? = null
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetMediaType = "application/octet-stream".toMediaType()
     private val pngMediaType = "image/png".toMediaType()
@@ -1200,6 +1214,8 @@ class PcClient(
                     }
                 }
             },
+            sharedRelayHttpClient = sharedRelayHttpClient,
+            sharedLocalClientProvider = ::getLocalLoopbackClient,
         )
         activeRelayClient = client
         _connectionState.value = ConnectionState(
@@ -1374,6 +1390,23 @@ class PcClient(
         }
         cachedClientFingerprint = normalized
         cachedPinnedClient = created
+        return created
+    }
+
+    @Synchronized
+    private fun getLocalLoopbackClient(fingerprint: String): OkHttpClient {
+        val normalized = Protocol.normalizeFingerprint(fingerprint)
+        val existing = cachedLocalLoopbackClient
+        if (existing != null && cachedLocalLoopbackFingerprint == normalized) {
+            return existing
+        }
+        val created = TlsHelper.createPinnedOkHttpClient(normalized) {
+            connectTimeout(5, TimeUnit.SECONDS)
+            readTimeout(60, TimeUnit.SECONDS)
+            writeTimeout(60, TimeUnit.SECONDS)
+        }
+        cachedLocalLoopbackFingerprint = normalized
+        cachedLocalLoopbackClient = created
         return created
     }
 

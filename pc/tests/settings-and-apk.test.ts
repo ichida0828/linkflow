@@ -142,6 +142,7 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     const hashes = ['1f5de126b7a88d9379ca970e2ff26148ae9366dd7a1588bf9bcab6c5a37ec079'];
     expect(isLegacyRelayUrl('https://relay.example.com', hashes)).toBe(true);
     expect(isLegacyRelayUrl('https://relay.example.com/', hashes)).toBe(true);
+    expect(isLegacyRelayUrl(' https://relay.example.com/ ', hashes)).toBe(true);
     expect(isLegacyRelayUrl('https://other.example.com', hashes)).toBe(false);
     expect(isLegacyRelayUrl('https://relay.example.com', [])).toBe(false);
     // 既定 URL は旧扱いにならない

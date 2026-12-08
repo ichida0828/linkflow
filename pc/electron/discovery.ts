@@ -259,6 +259,7 @@ export class DiscoveryManager {
   private publishedService: Service | null = null;
   private knockTimer: NodeJS.Timeout | null = null;
   private running = false;
+  private paused = false;
   private knockPort = PC_SERVER_PORT;
   private readonly options: DiscoveryOptions;
   private gatewayDetectedAt: number | null = null;
@@ -361,7 +362,7 @@ export class DiscoveryManager {
 
   /** 接続状態に応じた間隔で次回ノックを予約する（自己再スケジュール） */
   private scheduleNextKnock(): void {
-    if (!this.running) return;
+    if (!this.running || this.paused) return;
     if (this.knockTimer) clearTimeout(this.knockTimer);
     const interval = this.options.isWsConnected?.()
       ? KNOCK_INTERVAL_WS_CONNECTED_MS
@@ -374,7 +375,7 @@ export class DiscoveryManager {
 
   /** WS 切断時などに即座にノックして、以降の予約を引き直す */
   kick(): void {
-    if (!this.running) return;
+    if (!this.running || this.paused) return;
     if (this.knockTimer) {
       clearTimeout(this.knockTimer);
       this.knockTimer = null;
@@ -382,8 +383,25 @@ export class DiscoveryManager {
     void this.knockOnce(this.knockPort).finally(() => this.scheduleNextKnock());
   }
 
+  /** スリープ時などにノックタイマーを一時停止する（mDNS や稼働状態自体は維持）。 */
+  pause(): void {
+    this.paused = true;
+    if (this.knockTimer) {
+      clearTimeout(this.knockTimer);
+      this.knockTimer = null;
+    }
+  }
+
+  /** スリープ復帰時などに即ノックで探索を再開する。 */
+  resume(): void {
+    if (!this.running || !this.paused) return;
+    this.paused = false;
+    this.kick();
+  }
+
   stop(): void {
     this.running = false;
+    this.paused = false;
     this.lastEmittedStateKey = null;
     if (this.knockTimer) {
       clearTimeout(this.knockTimer);

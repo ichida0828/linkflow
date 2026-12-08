@@ -40,6 +40,18 @@ export function formatsIndicateImage(formats: readonly string[]): boolean {
   return formats.some((f) => f.startsWith('image/'));
 }
 
+/**
+ * クリップボード監視タイマーを稼働させるべきか判定する。
+ * スリープ中・機能無効・全接続断のときは監視を止めて待機負荷を抑える。
+ */
+export function shouldRunClipboardPolling(params: {
+  clipboardSyncEnabled: boolean;
+  isConnected: boolean;
+  isSuspended: boolean;
+}): boolean {
+  return !params.isSuspended && params.clipboardSyncEnabled && params.isConnected;
+}
+
 interface ElectronNativeImageLike {
   isEmpty(): boolean;
   getSize?(): { width: number; height: number };
@@ -247,6 +259,10 @@ export class ClipboardSyncManager {
 
   getHistory(): ClipboardHistoryItem[] {
     return [...this.history];
+  }
+
+  isRunning(): boolean {
+    return this.pollTimer !== null;
   }
 
   /**

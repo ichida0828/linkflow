@@ -1195,4 +1195,182 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
       process.off('uncaughtException', onUncaught);
     }
   });
+
+  it('ストリーミングインバウンド HTTP（contentLength 省略・複数チャンク）が動作し、上限超過時は HTTP_REQ_END 前に即エラーになる', async () => {
+    const relayServer = await startMockRelayServer();
+    cleanups.push(() => relayServer.close());
+
+    const tempRoot = createTempDir('linkflow-relay-stream-');
+    const security = new SecurityManager({
+      storageDir: path.join(tempRoot, 'store'),
+      pcName: 'TEST-PC-STREAM',
+      safeStorageOverride: null,
+      defaultSettings: {
+        photosDir: path.join(tempRoot, 'photos'),
+        downloadsDir: path.join(tempRoot, 'downloads')
+      }
+    });
+    const identity = security.getOrCreateIdentity();
+    const authToken = security.generateAuthToken();
+    const androidCert = generateSelfSignedCert('android-stream');
+    security.savePairedDevice({
+      deviceId: 'android-stream-1',
+      deviceName: 'Stream Phone',
+      androidPort: 51821,
+      androidCertFingerprint: androidCert.certFingerprint,
+      lastLanIp: null,
+      authToken,
+      pairedAt: Date.now()
+    });
+
+    const receivedFiles: Array<{ fileName: string; size: number }> = [];
+    const transfer = new TransferManager(() => security.getSettings(), {
+      copyImageToClipboard: () => false,
+      showNotification: () => {}
+    });
+    const server = new LinkFlowServer({
+      port: 0,
+      host: '127.0.0.1',
+      security,
+      transfer,
+      callbacks: {
+        onFileReceived: (info) => {
+          receivedFiles.push({ fileName: info.fileName, size: info.size });
+        }
+      }
+    });
+    cleanups.push(async () => {
+      await server.stop();
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    });
+    const localPort = await server.start();
+
+    const tunnel = new RelayTunnelClient({
+      relayUrl: relayServer.baseUrl,
+      authToken,
+      localPcPort: localPort,
+      pcCertFingerprint: identity.certFingerprint,
+      maxInboundBodyBytes: 1024
+    });
+    cleanups.push(() => tunnel.stop('idle'));
+    tunnel.start();
+
+    const creds = deriveRelayCredentials(authToken);
+    const androidRelayWsUrl = buildRelayWsUrl(relayServer.baseUrl, creds.roomId).replace(
+      'role=pc',
+      'role=android'
+    );
+    const androidCipher = new RelaySession({
+      helloMacKey: creds.helloMacKey,
+      baseKey: creds.baseKey,
+      localRole: RELAY_ROLE_ANDROID
+    });
+    const androidWs = new WebSocket(androidRelayWsUrl, {
+      headers: { Authorization: `Bearer ${creds.authProof}` }
+    });
+    attachMockAndroidHandshake(androidWs, androidCipher);
+    cleanups.push(() => {
+      if (androidWs.readyState === WebSocket.OPEN) androidWs.close();
+    });
+
+    await waitForCondition(() => tunnel.isConnected());
+
+    const responses = new Map<string, { status: number; chunks: Buffer[]; done: boolean; err?: string }>();
+    androidWs.on('message', (raw, isBinary) => {
+      if (!isBinary) return;
+      const buf = rawDataToBuffer(raw);
+      if (isHelloPacket(buf)) return;
+      const frame = unpackRelayFrame(androidCipher.decrypt(buf));
+      if (frame.frameType === RELAY_FRAME_TYPES.HTTP_RES_START) {
+        const s = JSON.parse(frame.payload.toString('utf8')) as { id: string; status: number };
+        responses.set(s.id, { status: s.status, chunks: [], done: false });
+      } else if (frame.frameType === RELAY_FRAME_TYPES.HTTP_RES_CHUNK) {
+        const c = unpackRelayChunkPayload(frame.payload);
+        responses.get(c.id)?.chunks.push(c.chunk);
+      } else if (frame.frameType === RELAY_FRAME_TYPES.HTTP_RES_END) {
+        const e = JSON.parse(frame.payload.toString('utf8')) as { id: string };
+        const entry = responses.get(e.id);
+        if (entry) entry.done = true;
+      } else if (frame.frameType === RELAY_FRAME_TYPES.HTTP_ERR) {
+        const err = JSON.parse(frame.payload.toString('utf8')) as { id: string; message: string };
+        responses.set(err.id, { status: 0, chunks: [], done: true, err: err.message });
+      }
+    });
+
+    // 1. contentLength 未指定のまま複数チャンクを送信してストリーミング受信成功
+    const okId = 'stream-ok-1';
+    androidWs.send(
+      androidCipher.encrypt(
+        packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_REQ_START, {
+          id: okId,
+          method: 'POST',
+          path: '/api/upload',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/octet-stream',
+            'X-Transfer-Id': 'tx-stream-ok',
+            'X-File-Name': encodeURIComponent('stream.bin'),
+            'X-Transfer-Kind': 'file'
+          }
+        })
+      ),
+      { binary: true }
+    );
+    androidWs.send(
+      androidCipher.encrypt(
+        packRelayChunkFrame(RELAY_FRAME_TYPES.HTTP_REQ_CHUNK, okId, Buffer.alloc(300, 0x41))
+      ),
+      { binary: true }
+    );
+    androidWs.send(
+      androidCipher.encrypt(
+        packRelayChunkFrame(RELAY_FRAME_TYPES.HTTP_REQ_CHUNK, okId, Buffer.alloc(300, 0x42))
+      ),
+      { binary: true }
+    );
+    androidWs.send(
+      androidCipher.encrypt(packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_REQ_END, { id: okId })),
+      { binary: true }
+    );
+
+    await waitForCondition(() => responses.get(okId)?.done === true);
+    const okEntry = responses.get(okId)!;
+    expect(okEntry.status).toBe(200);
+    expect(JSON.parse(Buffer.concat(okEntry.chunks).toString('utf8')).ok).toBe(true);
+    expect(receivedFiles).toEqual([{ fileName: 'stream.bin', size: 600 }]);
+
+    // 2. maxInboundBodyBytes (1024) 超過時は HTTP_REQ_END を送らなくても即 HTTP_ERR が返る
+    const bigId = 'stream-over-1';
+    androidWs.send(
+      androidCipher.encrypt(
+        packRelayJsonFrame(RELAY_FRAME_TYPES.HTTP_REQ_START, {
+          id: bigId,
+          method: 'POST',
+          path: '/api/upload',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/octet-stream',
+            'X-File-Name': 'over.bin',
+            'X-Transfer-Kind': 'file'
+          }
+        })
+      ),
+      { binary: true }
+    );
+    androidWs.send(
+      androidCipher.encrypt(
+        packRelayChunkFrame(RELAY_FRAME_TYPES.HTTP_REQ_CHUNK, bigId, Buffer.alloc(600, 0x43))
+      ),
+      { binary: true }
+    );
+    androidWs.send(
+      androidCipher.encrypt(
+        packRelayChunkFrame(RELAY_FRAME_TYPES.HTTP_REQ_CHUNK, bigId, Buffer.alloc(600, 0x44))
+      ),
+      { binary: true }
+    );
+
+    await waitForCondition(() => responses.get(bigId)?.done === true);
+    expect(responses.get(bigId)?.err).toContain('上限');
+  });
 });
