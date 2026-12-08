@@ -243,6 +243,7 @@ export interface LinkFlowBridgeApi {
   sendFiles(filePaths: string[]): Promise<TransferRecord[]>;
   sendUrl(url: string): Promise<TransferRecord>;
   fetchRecentPhotos(limit?: number): Promise<{ isMetered: boolean; items: PhotoTrayItem[] }>;
+  fetchPhotoThumb(photo: PhotoItem): Promise<PhotoTrayItem>;
   fetchPhotoFullAndCopy(photo: PhotoItem): Promise<{ savedPath: string; copied: boolean }>;
   startPhotoDrag(photo: PhotoItem): Promise<void>;
   openSavedPath(targetPath: string): Promise<void>;

@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.R
 import app.linkflow.android.data.LocalHttpServer
+import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.TlsHelper
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -46,6 +48,19 @@ class LinkFlowService : Service() {
         const val CAMERA_SCAN_CHANNEL_ID = "linkflow_camera_scan"
         private const val NOTIFICATION_ID = 1001
         private const val CAMERA_SCAN_NOTIFICATION_ID = 1006
+
+        /**
+         * Wi-Fi 接続中かつ直結していない（未接続またはクラウド中継中）ときだけ mDNS 探索・MulticastLock を動かす。
+         * 外出先（モバイル回線のみ）や直結済みの間は止めて電池消費を抑える。
+         */
+        internal fun shouldRunNsdDiscovery(
+            connectionState: PcClient.ConnectionState,
+            networkSnapshot: NetworkMonitor.NetworkSnapshot,
+        ): Boolean {
+            val directConnected = connectionState.status == PcClient.ConnectionStatus.CONNECTED &&
+                connectionState.transport != Protocol.TransportType.RELAY
+            return !directConnected && networkSnapshot.isWifiConnected
+        }
 
         /**
          * PC からの書類スキャン要求時に、タップで DocumentScannerActivity を開く高優先度通知を表示する。
@@ -153,16 +168,17 @@ class LinkFlowService : Service() {
                 }
         }
 
-        // 直結中は mDNS 探索と MulticastLock が不要なので止め、未接続・クラウド中継中は再開する
+        // Wi-Fi 接続中かつ直結していないときだけ mDNS 探索と MulticastLock を動かし、外出先や直結中は停止する
         serviceScope.launch {
-            app.pcClient.connectionState
-                .map {
-                    it.status == PcClient.ConnectionStatus.CONNECTED &&
-                        it.transport != Protocol.TransportType.RELAY
-                }
+            combine(
+                app.pcClient.connectionState,
+                app.networkMonitor.snapshot,
+            ) { conn, net ->
+                shouldRunNsdDiscovery(conn, net)
+            }
                 .distinctUntilChanged()
-                .collect { directConnected ->
-                    if (directConnected) stopNsdDiscovery() else startNsdDiscovery()
+                .collect { shouldRun ->
+                    if (shouldRun) startNsdDiscovery() else stopNsdDiscovery()
                 }
         }
     }

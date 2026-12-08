@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { mergeAddedPhoto } from '../electron/photoThumbCache';
 import type { PhotoItem } from '../electron/protocol';
 import type { LinkFlowStateSnapshot, PhotoTrayItem } from '../electron/types';
 import { Icon } from './ui/Icon';
@@ -71,6 +72,7 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
   const savingIdsRef = useRef<Set<string>>(new Set());
   const savedTimersRef = useRef<Map<string, number>>(new Map());
   const lastSignalRef = useRef(reloadSignal);
+  const hasLoadedRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -92,12 +94,17 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
       const res = await window.linkflow.fetchRecentPhotos(24);
       setPhotos(res.items);
       setIsMetered(res.isMetered);
+      hasLoadedRef.current = true;
     } catch (e) {
       say(e instanceof Error ? e.message : '写真の取得に失敗しました');
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    hasLoadedRef.current = false;
+  }, [state.pairedDevice?.deviceId]);
 
   useEffect(() => {
     setIsMetered(state.connection.isMetered);
@@ -117,16 +124,34 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
   }, [reloadSignal]);
 
   useEffect(() => {
+    let cancelled = false;
     const unsubscribe = window.linkflow.onPhotoAdded((addedItem) => {
       if (isManualBlocked) return;
-      void loadPhotos();
+      if (!hasLoadedRef.current) {
+        void loadPhotos();
+      } else {
+        void window.linkflow
+          .fetchPhotoThumb(addedItem)
+          .then((withThumb) => {
+            if (cancelled) return;
+            setPhotos((prev) => mergeAddedPhoto(prev, withThumb, 24));
+          })
+          .catch(() => {
+            if (!cancelled) {
+              void loadPhotos();
+            }
+          });
+      }
       if (effectiveMetered && syncMode === 'full_sync') {
         void window.linkflow.fetchPhotoFullAndCopy(addedItem).catch(() => {
           // 自動原本取得失敗時は一覧表示のみ継続
         });
       }
     });
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [state.pairedDevice?.deviceId, isManualBlocked, effectiveMetered, syncMode]);
 
   const handleClickPhoto = useCallback(async (photo: PhotoItem) => {

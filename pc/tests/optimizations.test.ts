@@ -17,7 +17,7 @@ import {
   PhoneClipboardWatcher,
   type PhoneClipboardSessionLike
 } from '../electron/phoneClipboardWatcher';
-import { LruCache, mapWithConcurrency } from '../electron/photoThumbCache';
+import { LruCache, mapWithConcurrency, mergeAddedPhoto } from '../electron/photoThumbCache';
 import { PowerShellRemoteInputRunner, type RemoteWorkerProcessLike } from '../electron/remoteControl';
 import { createDefaultAppSettings } from '../electron/security';
 
@@ -485,5 +485,26 @@ describe('DiscoveryManager: pause() と resume()', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(knocks).toBeGreaterThanOrEqual(1);
     dm.stop();
+  });
+});
+
+describe('mergeAddedPhoto: 新着 1 枚差分追加', () => {
+  it('先頭へ追加し、同一 id の重複を除き、上限件数で切り詰める', () => {
+    const initial = [
+      { id: '3', name: 'three' },
+      { id: '2', name: 'two' },
+      { id: '1', name: 'one' }
+    ];
+    // 新規追加で先頭に入り、3件上限に収まる
+    const addedNew = mergeAddedPhoto(initial, { id: '4', name: 'four' }, 3);
+    expect(addedNew.map((p) => p.id)).toEqual(['4', '3', '2']);
+
+    // 既存 id の更新は重複させずに先頭へ移動する
+    const updatedExisting = mergeAddedPhoto(initial, { id: '2', name: 'two-updated' }, 24);
+    expect(updatedExisting).toEqual([
+      { id: '2', name: 'two-updated' },
+      { id: '3', name: 'three' },
+      { id: '1', name: 'one' }
+    ]);
   });
 });
