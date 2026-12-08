@@ -52,6 +52,7 @@ import { resolveSeamlessHotkeyAction, SeamlessUhidCursorService } from './seamle
 import { SecurityManager, toPublicPairedDevice } from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
+import { APP_USER_MODEL_ID, buildWindowsAppDetails, resolveWindowIconPath } from './windowIcon';
 import type {
   AppSettings,
   ConnectionState,
@@ -176,6 +177,8 @@ class LinkFlowAppController {
   private lastWsNetworkKey: string | null = null;
 
   private readonly devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  private readonly appRootDir = path.resolve(__dirname, '..');
+  private readonly appIconIcoPath = path.resolve(__dirname, '..', 'assets', 'icon.ico');
   private readonly distHtmlPath = path.resolve(__dirname, '..', 'dist', 'index.html');
   private readonly preloadPath = path.resolve(__dirname, 'preload.js');
 
@@ -1786,6 +1789,9 @@ class LinkFlowAppController {
   }
 
   private createMainWindow(): void {
+    const icoPath = resolveWindowIconPath(process.platform, this.appIconIcoPath, (p) =>
+      fs.existsSync(p)
+    );
     const win = new BrowserWindow({
       width: 980,
       height: 700,
@@ -1795,13 +1801,29 @@ class LinkFlowAppController {
       // 起動時の白/黒のちらつきを防ぐため、OS のテーマに合わせた背景色を先に塗る
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#F5F5F7',
       title: `LinkFlow (${os.hostname()})`,
-      icon: nativeImage.createFromDataURL(APP_ICON_PNG),
+      icon: icoPath ?? nativeImage.createFromDataURL(APP_ICON_PNG),
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
         nodeIntegration: false
       }
     });
+
+    const appDetails = buildWindowsAppDetails({
+      platform: process.platform,
+      icoPath: this.appIconIcoPath,
+      icoExists: icoPath !== null,
+      execPath: process.execPath,
+      appRootDir: this.appRootDir,
+      isPackaged: app.isPackaged
+    });
+    if (appDetails) {
+      try {
+        win.setAppDetails(appDetails);
+      } catch {
+        // タスクバー詳細設定に未対応の環境では既定動作のまま続行
+      }
+    }
 
     win.setMenuBarVisibility(false);
 
@@ -1932,7 +1954,7 @@ if (!gotLock) {
 } else {
   const controller = new LinkFlowAppController();
 
-  app.setAppUserModelId('com.linkflow.pc');
+  app.setAppUserModelId(APP_USER_MODEL_ID);
 
   app.on('second-instance', () => {
     controller.showMainWindow();
