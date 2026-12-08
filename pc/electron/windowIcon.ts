@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 export const APP_USER_MODEL_ID = 'com.linkflow.pc';
 
 export interface WindowsAppDetailsOptions {
@@ -51,4 +53,43 @@ export function buildWindowsAppDetails(params: {
     relaunchCommand,
     relaunchDisplayName: params.displayName ?? 'LinkFlow'
   };
+}
+
+export interface LoginItemSettingsOptions {
+  openAtLogin: boolean;
+  path?: string;
+  args?: string[];
+}
+
+/**
+ * `app.setLoginItemSettings(...)` の引数を組み立てる。
+ * 未パッケージ（electron.exe / LinkFlow.exe + アプリのフォルダ）で動かしているときは、
+ * 起動時にアプリのフォルダを渡さないと Electron の既定画面（Electron のアイコン）が開くため、
+ * 実行ファイルとアプリのフォルダを明示する。
+ */
+export function buildLoginItemSettings(params: {
+  openAtLogin: boolean;
+  execPath: string;
+  appRootDir: string;
+  isPackaged: boolean;
+}): LoginItemSettingsOptions {
+  if (params.isPackaged) {
+    return { openAtLogin: params.openAtLogin };
+  }
+  return {
+    openAtLogin: params.openAtLogin,
+    path: params.execPath,
+    args: [params.appRootDir]
+  };
+}
+
+/**
+ * パッケージ版（実行ファイルの隣の resources フォルダにアプリが入っている）かどうか。
+ * electron.exe を LinkFlow.exe へ名前を変えて起動すると `app.isPackaged` が true になるため、
+ * アプリのフォルダの位置で判定する。
+ */
+export function isPackagedLayout(execPath: string, appRootDir: string): boolean {
+  const resourcesDir = path.join(path.dirname(execPath), 'resources');
+  const relative = path.relative(resourcesDir, appRootDir);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
