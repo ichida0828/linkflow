@@ -1182,6 +1182,26 @@ class LinkFlowAppController {
     }
   }
 
+  private async resolvePhotoTrayItem(
+    targetHost: string,
+    androidPort: number,
+    item: PhotoItem
+  ): Promise<PhotoTrayItem> {
+    // MediaStore の _ID は端末内で安定。編集で内容が変わった場合に備えサイズも鍵に含める
+    const cacheKey = `${item.id}:${item.size}`;
+    const cached = this.thumbCache.get(cacheKey);
+    if (cached) return { ...item, thumbDataUrl: cached };
+    if (!this.client) return { ...item };
+    try {
+      const thumb = await this.client.fetchPhotoThumb(targetHost, androidPort, item.id);
+      const thumbDataUrl = `data:${thumb.contentType};base64,${thumb.buffer.toString('base64')}`;
+      this.thumbCache.set(cacheKey, thumbDataUrl);
+      return { ...item, thumbDataUrl };
+    } catch {
+      return { ...item };
+    }
+  }
+
   private async performSendFiles(filePaths: string[]): Promise<TransferRecord[]> {
     const results: TransferRecord[] = [];
     const settings = this.security.getSettings();
@@ -1552,20 +1572,7 @@ class LinkFlowAppController {
       const items: PhotoTrayItem[] = await mapWithConcurrency(
         recent.items,
         PHOTO_THUMB_CONCURRENCY,
-        async (item) => {
-          // MediaStore の _ID は端末内で安定。編集で内容が変わった場合に備えサイズも鍵に含める
-          const cacheKey = `${item.id}:${item.size}`;
-          const cached = this.thumbCache.get(cacheKey);
-          if (cached) return { ...item, thumbDataUrl: cached };
-          try {
-            const thumb = await this.client!.fetchPhotoThumb(targetHost, paired.androidPort, item.id);
-            const thumbDataUrl = `data:${thumb.contentType};base64,${thumb.buffer.toString('base64')}`;
-            this.thumbCache.set(cacheKey, thumbDataUrl);
-            return { ...item, thumbDataUrl };
-          } catch {
-            return { ...item };
-          }
-        }
+        (item) => this.resolvePhotoTrayItem(targetHost, paired.androidPort, item)
       );
 
       // 状態に載る isMetered が変わったときだけ配信する
@@ -1576,6 +1583,15 @@ class LinkFlowAppController {
         isMetered: recent.isMetered,
         items
       };
+    });
+
+    ipcMain.handle('linkflow:fetch-photo-thumb', async (_event, photo: PhotoItem) => {
+      const paired = this.security.getPairedDevice();
+      const targetHost = this.resolveTargetHostOrRelay();
+      if (!paired || !this.client || !targetHost) {
+        throw new Error('Android 端末に接続できていません');
+      }
+      return this.resolvePhotoTrayItem(targetHost, paired.androidPort, photo);
     });
 
     ipcMain.handle('linkflow:fetch-photo-full-and-copy', async (_event, photo: PhotoItem) => {

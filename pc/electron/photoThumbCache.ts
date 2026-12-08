@@ -56,3 +56,15 @@ export async function mapWithConcurrency<T, R>(
   await Promise.all(runners);
   return results;
 }
+
+/**
+ * 新着 1 枚を写真トレイ一覧の先頭へ重複なく差し込み、上限件数に収める。
+ */
+export function mergeAddedPhoto<T extends { id: string }>(
+  prev: readonly T[],
+  added: T,
+  maxItems = 24
+): T[] {
+  const limit = Math.max(1, Math.floor(maxItems));
+  return [added, ...prev.filter((item) => item.id !== added.id)].slice(0, limit);
+}

@@ -64,6 +64,9 @@ const api: LinkFlowBridgeApi = {
       items: PhotoTrayItem[];
     }>,
 
+  fetchPhotoThumb: (photo: PhotoItem) =>
+    ipcRenderer.invoke('linkflow:fetch-photo-thumb', photo) as Promise<PhotoTrayItem>,
+
   fetchPhotoFullAndCopy: (photo: PhotoItem) =>
     ipcRenderer.invoke('linkflow:fetch-photo-full-and-copy', photo) as Promise<{
       savedPath: string;

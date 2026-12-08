@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -39,11 +40,77 @@ data class LocalPhoto(
 )
 
 /**
+ * サムネイル JPEG 用の小容量バイト上限付き LRU キャッシュ。
+ */
+internal class ThumbnailLruCache(
+    private val maxBytes: Int = 3 * 1024 * 1024,
+    private val maxEntries: Int = 48,
+) {
+    private val map = LinkedHashMap<String, ByteArray>(16, 0.75f, true)
+    private var currentBytes = 0
+
+    @Synchronized
+    fun get(key: String): ByteArray? = map[key]
+
+    @Synchronized
+    fun put(key: String, bytes: ByteArray) {
+        val old = map.remove(key)
+        if (old != null) {
+            currentBytes -= old.size
+        }
+        if (bytes.size > maxBytes || maxEntries <= 0) {
+            return
+        }
+        map[key] = bytes
+        currentBytes += bytes.size
+        val iter = map.entries.iterator()
+        while ((currentBytes > maxBytes || map.size > maxEntries) && iter.hasNext()) {
+            val eldest = iter.next()
+            currentBytes -= eldest.value.size
+            iter.remove()
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+        currentBytes = 0
+    }
+
+    @Synchronized
+    fun entryCount(): Int = map.size
+
+    @Synchronized
+    fun totalBytes(): Int = currentBytes
+}
+
+/**
  * MediaStore から端末内の最新写真を取得し、サムネイル生成と新規撮影監視を行うリポジトリ。
  */
 class MediaRepository(private val context: Context) : PhotoProvider {
 
+    companion object {
+        /**
+         * Android 10 (API 29) 以降の MediaStore クエリ用引数（件数上限と降順ソート）を組み立てる。
+         */
+        internal fun buildRecentPhotosQueryArgs(
+            limit: Int,
+            includePendingFilter: Boolean,
+        ): Bundle = Bundle().apply {
+            putInt(ContentResolver.QUERY_ARG_LIMIT, limit.coerceIn(1, 200))
+            putStringArray(
+                ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                arrayOf(MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_TAKEN),
+            )
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            if (includePendingFilter) {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.IS_PENDING} = 0")
+            }
+        }
+    }
+
     private val resolver: ContentResolver = context.contentResolver
+    private val thumbnailCache = ThumbnailLruCache()
     private var observer: ContentObserver? = null
     private var debounceJob: Job? = null
     private var lastKnownTopPhotoId: String? = null
@@ -73,33 +140,48 @@ class MediaRepository(private val context: Context) : PhotoProvider {
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC"
         val results = mutableListOf<LocalPhoto>()
 
-        runCatching {
-            resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                null,
-                sortOrder,
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-                val takenCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-                val addedCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-                val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
-                val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+        val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                resolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    buildRecentPhotosQueryArgs(safeLimit, includePendingFilter = true),
+                    null,
+                )
+            }.getOrNull()
+        } else {
+            runCatching {
+                resolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    null,
+                    sortOrder,
+                )
+            }.getOrNull()
+        }
 
-                while (cursor.moveToNext() && results.size < safeLimit) {
-                    val id = cursor.getLong(idCol)
-                    val name = cursor.getString(nameCol) ?: "image_$id.jpg"
-                    val mime = cursor.getString(mimeCol) ?: "image/jpeg"
-                    val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
-                    val rawTaken = cursor.getLong(takenCol)
-                    val addedSec = cursor.getLong(addedCol)
+        runCatching {
+            cursor?.use { c ->
+                val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val nameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                val mimeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
+                val sizeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                val takenCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+                val addedCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+                val widthCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
+                val heightCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+
+                while (c.moveToNext() && results.size < safeLimit) {
+                    val id = c.getLong(idCol)
+                    val name = c.getString(nameCol) ?: "image_$id.jpg"
+                    val mime = c.getString(mimeCol) ?: "image/jpeg"
+                    val size = c.getLong(sizeCol).coerceAtLeast(0L)
+                    val rawTaken = c.getLong(takenCol)
+                    val addedSec = c.getLong(addedCol)
                     val takenAt = if (rawTaken > 0L) rawTaken else addedSec * 1000L
-                    val width = cursor.getInt(widthCol).coerceAtLeast(0)
-                    val height = cursor.getInt(heightCol).coerceAtLeast(0)
+                    val width = c.getInt(widthCol).coerceAtLeast(0)
+                    val height = c.getInt(heightCol).coerceAtLeast(0)
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                         id,
@@ -127,6 +209,9 @@ class MediaRepository(private val context: Context) : PhotoProvider {
         getRecentLocalPhotos(limit).map { it.item }
 
     override fun loadThumbnailJpeg(photoId: String, maxEdgePx: Int): ByteArray? {
+        val cacheKey = "$photoId:$maxEdgePx"
+        thumbnailCache.get(cacheKey)?.let { return it }
+
         val numericId = photoId.toLongOrNull() ?: return null
         val contentUri = ContentUris.withAppendedId(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -143,7 +228,7 @@ class MediaRepository(private val context: Context) : PhotoProvider {
 
         val bitmap = decodedBitmap ?: return null
         val normalized = scaleToMaxEdge(bitmap, maxEdgePx)
-        return try {
+        val jpegBytes = try {
             ByteArrayOutputStream().use { baos ->
                 normalized.compress(Bitmap.CompressFormat.JPEG, 82, baos)
                 baos.toByteArray()
@@ -152,6 +237,8 @@ class MediaRepository(private val context: Context) : PhotoProvider {
             if (normalized !== bitmap) normalized.recycle()
             bitmap.recycle()
         }
+        thumbnailCache.put(cacheKey, jpegBytes)
+        return jpegBytes
     }
 
     override fun openOriginalPhoto(photoId: String): Pair<Protocol.PhotoItem, InputStream>? {
