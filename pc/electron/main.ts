@@ -52,7 +52,13 @@ import { resolveSeamlessHotkeyAction, SeamlessUhidCursorService } from './seamle
 import { SecurityManager, toPublicPairedDevice } from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
-import { APP_USER_MODEL_ID, buildWindowsAppDetails, resolveWindowIconPath } from './windowIcon';
+import {
+  APP_USER_MODEL_ID,
+  buildLoginItemSettings,
+  buildWindowsAppDetails,
+  isPackagedLayout,
+  resolveWindowIconPath
+} from './windowIcon';
 import type {
   AppSettings,
   ConnectionState,
@@ -904,7 +910,14 @@ class LinkFlowAppController {
   private applyOpenAtLogin(enabled: boolean): void {
     if (process.platform !== 'win32' && process.platform !== 'darwin') return;
     try {
-      app.setLoginItemSettings({ openAtLogin: enabled });
+      app.setLoginItemSettings(
+        buildLoginItemSettings({
+          openAtLogin: enabled,
+          execPath: process.execPath,
+          appRootDir: this.appRootDir,
+          isPackaged: isPackagedLayout(process.execPath, this.appRootDir)
+        })
+      );
     } catch {
       // 開発時など登録不可環境では無視
     }
@@ -1818,7 +1831,7 @@ class LinkFlowAppController {
       icoExists: useIco,
       execPath: process.execPath,
       appRootDir: this.appRootDir,
-      isPackaged: app.isPackaged
+      isPackaged: isPackagedLayout(process.execPath, this.appRootDir)
     });
     if (appDetails) {
       try {
