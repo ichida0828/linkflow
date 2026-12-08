@@ -90,19 +90,21 @@ internal class ThumbnailLruCache(
 class MediaRepository(private val context: Context) : PhotoProvider {
 
     companion object {
+        internal val RECENT_PHOTOS_SORT_ORDER: String =
+            "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC"
+
         /**
          * Android 10 (API 29) 以降の MediaStore クエリ用引数（件数上限と降順ソート）を組み立てる。
+         *
+         * 複数列に QUERY_ARG_SORT_COLUMNS + DESC を使うと先頭列が昇順になる AOSP 仕様を回避するため、
+         * ここでは QUERY_ARG_SQL_SORT_ORDER を使って明示的に各列へ DESC を指定する。
          */
         internal fun buildRecentPhotosQueryArgs(
             limit: Int,
             includePendingFilter: Boolean,
         ): Bundle = Bundle().apply {
             putInt(ContentResolver.QUERY_ARG_LIMIT, limit.coerceIn(1, 200))
-            putStringArray(
-                ContentResolver.QUERY_ARG_SORT_COLUMNS,
-                arrayOf(MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_TAKEN),
-            )
-            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, RECENT_PHOTOS_SORT_ORDER)
             if (includePendingFilter) {
                 putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.IS_PENDING} = 0")
             }
@@ -137,7 +139,7 @@ class MediaRepository(private val context: Context) : PhotoProvider {
             null
         }
 
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC"
+        val sortOrder = RECENT_PHOTOS_SORT_ORDER
         val results = mutableListOf<LocalPhoto>()
 
         val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

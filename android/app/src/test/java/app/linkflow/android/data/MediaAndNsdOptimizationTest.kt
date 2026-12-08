@@ -76,13 +76,15 @@ class MediaAndNsdOptimizationTest {
         val args = MediaRepository.buildRecentPhotosQueryArgs(limit = 24, includePendingFilter = true)
         assertEquals(24, args.getInt(ContentResolver.QUERY_ARG_LIMIT))
         assertEquals(
-            ContentResolver.QUERY_SORT_DIRECTION_DESCENDING,
-            args.getInt(ContentResolver.QUERY_ARG_SORT_DIRECTION),
+            "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media.DATE_TAKEN} DESC",
+            args.getString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER),
         )
-        assertArrayEquals(
-            arrayOf(MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_TAKEN),
-            args.getStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS),
+        assertEquals(
+            MediaRepository.RECENT_PHOTOS_SORT_ORDER,
+            args.getString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER),
         )
+        assertFalse(args.containsKey(ContentResolver.QUERY_ARG_SORT_COLUMNS))
+        assertFalse(args.containsKey(ContentResolver.QUERY_ARG_SORT_DIRECTION))
         assertEquals(
             "${MediaStore.Images.Media.IS_PENDING} = 0",
             args.getString(ContentResolver.QUERY_ARG_SQL_SELECTION),
