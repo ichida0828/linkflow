@@ -66,6 +66,7 @@ class PcClient(
     private val batteryStatusProvider: () -> BatteryMonitor.BatteryStatus? = { null },
     private val localServerPortProvider: () -> Int = { 0 },
     private val portOverride: Int? = null,
+    private val powerProfileProvider: () -> PowerProfile = { PowerProfile() },
 ) {
 
     enum class ConnectionStatus(val displayLabel: String) {
@@ -120,9 +121,19 @@ class PcClient(
     private val mdnsHosts = LinkedHashSet<String>()
     private val knockHosts = LinkedHashSet<String>()
     private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
+    private val directPingWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     private var connectionLoopJob: Job? = null
     private var activeWebSocket: WebSocket? = null
+
+    @Volatile
+    private var lastDirectWsActivityMs: Long = 0L
+
+    @Volatile
+    private var lastDirectDiscoveryAtMs: Long = 0L
+
+    @Volatile
+    private var pendingPromotedDirectHost: String? = null
 
     @Volatile
     private var activeRelayClient: RelayClient? = null
@@ -261,14 +272,25 @@ class PcClient(
                     lastError = null,
                 )
 
+                val networkSnapshot = networkMonitor.refresh()
+                val promotedHost = pendingPromotedDirectHost.also { pendingPromotedDirectHost = null }
+                val hasDirectDiscovery = promotedHost != null || hasRecentDirectDiscovery()
+                val skipDirectLan = BatteryOptimizationPolicy.shouldSkipDirectLanCandidates(
+                    snapshot = networkSnapshot,
+                    canUseRelay = canUseRelay,
+                    hasDirectDiscovery = hasDirectDiscovery,
+                )
+
                 var connectedDuringPass = false
-                for (host in candidates) {
-                    if (!isActive || !authStore.isPaired()) break
-                    val succeeded = connectWebSocketAndWait(host)
-                    if (succeeded) {
-                        connectedDuringPass = true
-                        backoffMs = 1_000L
-                        break
+                if (!skipDirectLan) {
+                    for (host in candidates) {
+                        if (!isActive || !authStore.isPaired()) break
+                        val succeeded = connectWebSocketAndWait(host)
+                        if (succeeded) {
+                            connectedDuringPass = true
+                            backoffMs = 1_000L
+                            break
+                        }
                     }
                 }
 
@@ -301,6 +323,8 @@ class PcClient(
         connectionLoopJob = null
         promoteJob?.cancel()
         promoteJob = null
+        pendingPromotedDirectHost = null
+        lastDirectDiscoveryAtMs = 0L
         relayMoveFlushJob?.cancel()
         relayMoveFlushJob = null
         synchronized(relayMoveLock) {
@@ -324,6 +348,11 @@ class PcClient(
         activeRelayClient?.close()
         activeRelayClient = null
         reconnectSignal.trySend(Unit)
+    }
+
+    fun onPowerProfileChanged() {
+        directPingWakeSignal.trySend(Unit)
+        activeRelayClient?.notifyPowerProfileChanged()
     }
 
     fun onRelaySettingsChanged() {
@@ -375,6 +404,7 @@ class PcClient(
             mdnsHosts.remove(trimmed)
             mdnsHosts.add(trimmed)
         }
+        lastDirectDiscoveryAtMs = System.currentTimeMillis()
         if (port in 1..65535 && portOverride == null) {
             authStore.pcPort = port
         }
@@ -406,6 +436,9 @@ class PcClient(
                     }
                 }
             }
+        }
+        if (discovered.isNotEmpty()) {
+            lastDirectDiscoveryAtMs = System.currentTimeMillis()
         }
         if (port in 1..65535 && portOverride == null) {
             authStore.pcPort = port
@@ -440,7 +473,13 @@ class PcClient(
 
     private fun sendWsText(json: String): Boolean {
         val ws = activeWebSocket
-        if (ws != null) return ws.send(json)
+        if (ws != null) {
+            return ws.send(json).also { sent ->
+                if (sent) {
+                    lastDirectWsActivityMs = System.currentTimeMillis()
+                }
+            }
+        }
         if (isRelayConnected()) {
             return activeRelayClient?.sendWsJson(json) == true
         }
@@ -1085,6 +1124,7 @@ class PcClient(
                     activeRelayClient?.close()
                     activeRelayClient = null
                     activeWebSocket = webSocket
+                    lastDirectWsActivityMs = System.currentTimeMillis()
                     authStore.addOrPromoteHost(host)
                     val snapshot = networkMonitor.refresh()
                     val transport = NetworkMonitor.resolveTransport(host, snapshot)
@@ -1113,14 +1153,29 @@ class PcClient(
                     }
                     pingJob = scope.launch {
                         while (isActive) {
-                            delay(Protocol.PING_INTERVAL_MS)
-                            webSocket.send(Protocol.buildPingJson())
+                            val intervalMs = BatteryOptimizationPolicy.resolveDirectWsPingIntervalMs(
+                                powerProfileProvider(),
+                            )
+                            val elapsedMs = (System.currentTimeMillis() - lastDirectWsActivityMs).coerceAtLeast(0L)
+                            val waitMs = (intervalMs - elapsedMs).coerceAtLeast(1_000L)
+                            withTimeoutOrNull(waitMs) { directPingWakeSignal.receive() }
+                            if (!isActive) break
+                            val currentIntervalMs = BatteryOptimizationPolicy.resolveDirectWsPingIntervalMs(
+                                powerProfileProvider(),
+                            )
+                            val nowMs = System.currentTimeMillis()
+                            if (BatteryOptimizationPolicy.shouldSendIdlePing(lastDirectWsActivityMs, nowMs, currentIntervalMs)) {
+                                if (webSocket.send(Protocol.buildPingJson())) {
+                                    lastDirectWsActivityMs = nowMs
+                                }
+                            }
                         }
                     }
                     openedDeferred.complete(true)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    lastDirectWsActivityMs = System.currentTimeMillis()
                     handleInboundWsText(text) { reply -> webSocket.send(reply) }
                 }
 
@@ -1216,6 +1271,7 @@ class PcClient(
             },
             sharedRelayHttpClient = sharedRelayHttpClient,
             sharedLocalClientProvider = ::getLocalLoopbackClient,
+            powerProfileProvider = powerProfileProvider,
         )
         activeRelayClient = client
         _connectionState.value = ConnectionState(
@@ -1237,12 +1293,26 @@ class PcClient(
         }
     }
 
+    private fun hasRecentDirectDiscovery(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (pendingPromotedDirectHost != null) return true
+        val ts = lastDirectDiscoveryAtMs
+        return ts > 0L && (nowMs - ts) in 0L..BatteryOptimizationPolicy.DIRECT_DISCOVERY_FRESH_MS
+    }
+
     private fun tryPromoteDirectFromRelay(priorityHosts: List<String> = emptyList()) {
         if (activeRelayClient == null) return
         val fingerprint = authStore.pcCertFingerprint ?: return
         if (promoteJob?.isActive == true && priorityHosts.isEmpty()) return
         promoteJob?.cancel()
         promoteJob = scope.launch {
+            if (priorityHosts.isEmpty() && BatteryOptimizationPolicy.shouldSkipDirectLanCandidates(
+                    snapshot = networkMonitor.refresh(),
+                    canUseRelay = true,
+                    hasDirectDiscovery = hasRecentDirectDiscovery(),
+                )
+            ) {
+                return@launch
+            }
             val port = portOverride ?: authStore.pcPort
             val hosts = (priorityHosts + collectCandidateHosts()).distinct()
             if (hosts.isEmpty()) return@launch
@@ -1258,6 +1328,8 @@ class PcClient(
                 }.getOrDefault(false)
                 if (reachable) {
                     authStore.addOrPromoteHost(host)
+                    pendingPromotedDirectHost = host
+                    lastDirectDiscoveryAtMs = System.currentTimeMillis()
                     activeRelayClient?.close()
                     activeRelayClient = null
                     reconnectSignal.trySend(Unit)

@@ -3,6 +3,7 @@ package app.linkflow.android
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.BatteryMonitor
@@ -15,6 +16,7 @@ import app.linkflow.android.data.MediaRepository
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.PcScreenViewerClient
+import app.linkflow.android.data.PowerProfile
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.TlsHelper
 import app.linkflow.android.service.LinkFlowNotificationListener
@@ -93,10 +95,19 @@ class LinkFlowApp : Application() {
             },
             batteryStatusProvider = { batteryMonitor.status.value },
             localServerPortProvider = { localHttpPort },
+            powerProfileProvider = { currentPowerProfile() },
         )
         pcScreenViewerClient = PcScreenViewerClient(
             authStore = authStore,
             pcClient = pcClient,
+        )
+    }
+
+    fun currentPowerProfile(): PowerProfile {
+        val pm = getSystemService(PowerManager::class.java)
+        return PowerProfile(
+            isInteractive = pm?.isInteractive ?: true,
+            isPowerSaveMode = pm?.isPowerSaveMode ?: false,
         )
     }
 

@@ -58,6 +58,8 @@ class RelayClient(
     },
     private val sharedRelayHttpClient: OkHttpClient? = null,
     private val sharedLocalClientProvider: ((String) -> OkHttpClient)? = null,
+    private val powerProfileProvider: () -> PowerProfile = { PowerProfile() },
+    private val nowProvider: () -> Long = { System.currentTimeMillis() },
 ) {
 
     enum class RelayState {
@@ -145,6 +147,10 @@ class RelayClient(
     private val inboundHttpMap = ConcurrentHashMap<String, InboundHttpSession>()
     private val stopped = AtomicBoolean(false)
     private val sendLock = Any()
+    private val pingWakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var lastActivityMs: Long = nowProvider()
 
     @Volatile
     private var activeWebSocket: WebSocket? = null
@@ -167,6 +173,11 @@ class RelayClient(
     fun isPeerOnline(): Boolean = currentStatus.peerOnline && activeWebSocket != null
 
     fun currentStatus(): RelayStatus = currentStatus
+
+    /** 画面点灯や省電力モード切替時に ping 待機時間を即座に再評価する。 */
+    fun notifyPowerProfileChanged() {
+        pingWakeSignal.trySend(Unit)
+    }
 
     /**
      * 中継 WebSocket へ接続し、切断されるまで待機する。
@@ -216,21 +227,40 @@ class RelayClient(
                         return
                     }
                     activeWebSocket = webSocket
+                    lastActivityMs = nowProvider()
                     updateStatus(RelayStatus(RelayState.WAITING_PEER, peerOnline = false, error = null))
                     pingJob = scope.launch {
                         while (isActive) {
-                            delay(PING_INTERVAL_MS)
-                            webSocket.send("ping")
+                            val intervalMs = BatteryOptimizationPolicy.resolveRelayPingIntervalMs(
+                                powerProfileProvider(),
+                                relayPeerOnline,
+                            )
+                            val elapsedMs = (nowProvider() - lastActivityMs).coerceAtLeast(0L)
+                            val waitMs = (intervalMs - elapsedMs).coerceAtLeast(1_000L)
+                            withTimeoutOrNull(waitMs) { pingWakeSignal.receive() }
+                            if (!isActive) break
+                            val currentIntervalMs = BatteryOptimizationPolicy.resolveRelayPingIntervalMs(
+                                powerProfileProvider(),
+                                relayPeerOnline,
+                            )
+                            val nowMs = nowProvider()
+                            if (BatteryOptimizationPolicy.shouldSendIdlePing(lastActivityMs, nowMs, currentIntervalMs)) {
+                                if (webSocket.send("ping")) {
+                                    lastActivityMs = nowMs
+                                }
+                            }
                         }
                     }
                     openedDeferred.complete(true)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    lastActivityMs = nowProvider()
                     if (text == "pong") return
                     val json = runCatching { JSONObject(text) }.getOrNull() ?: return
                     if (json.optString("relay") == "status") {
                         val online = json.optBoolean("peerOnline", false)
+                        val changed = relayPeerOnline != online
                         relayPeerOnline = online
                         if (online) {
                             // 相手がオンラインになったら HELLO を送ってハンドシェイクを始める
@@ -239,11 +269,15 @@ class RelayClient(
                             // 相手が落ちたらセッションを破棄（古い鍵・相手 nonce は使い回さない）
                             newSession.dropSession()
                         }
+                        if (changed) {
+                            pingWakeSignal.trySend(Unit)
+                        }
                         refreshConnectivity(newSession)
                     }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    lastActivityMs = nowProvider()
                     val packet = bytes.toByteArray()
                     if (RelayCrypto.looksLikeHello(packet)) {
                         val result = newSession.handleHello(packet)
@@ -480,7 +514,11 @@ class RelayClient(
         val c = session ?: return@synchronized false
         // セッション未確立の場合 encrypt が例外を投げるので false（静的鍵では暗号化しない）
         val encrypted = runCatching { c.encrypt(plaintextFrame) }.getOrNull() ?: return@synchronized false
-        ws.send(encrypted.toByteString(0, encrypted.size))
+        ws.send(encrypted.toByteString(0, encrypted.size)).also { sent ->
+            if (sent) {
+                lastActivityMs = nowProvider()
+            }
+        }
     }
 
     private fun updateStatus(status: RelayStatus) {

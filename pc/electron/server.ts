@@ -86,6 +86,7 @@ export interface LinkFlowServerOptions {
   port?: number;
   host?: string;
   maxUploadBytes?: number;
+  keepaliveIntervalMs?: number;
   security: SecurityManager;
   transfer: TransferManager;
   pcScreenStreamer?: PcScreenStreamer;
@@ -180,6 +181,7 @@ export class LinkFlowServer {
   private readonly port: number;
   private readonly host: string;
   private readonly maxUploadBytes: number;
+  private readonly keepaliveIntervalMs: number;
   private readonly security: SecurityManager;
   private readonly transfer: TransferManager;
   private readonly pcScreenStreamer?: PcScreenStreamer;
@@ -190,6 +192,7 @@ export class LinkFlowServer {
   private phoneScreenWss: WebSocketServer | null = null;
   private pcScreenWss: WebSocketServer | null = null;
   private activeSockets = new Set<WebSocket>();
+  private socketLastActivity = new WeakMap<WebSocket, number>();
   private phoneScreenSockets = new Set<WebSocket>();
   private pcScreenSockets = new Set<WebSocket>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
@@ -201,6 +204,7 @@ export class LinkFlowServer {
     this.port = options.port ?? PC_SERVER_PORT;
     this.host = options.host ?? '0.0.0.0';
     this.maxUploadBytes = options.maxUploadBytes ?? 1024 * 1024 * 1024; // 1 GiB
+    this.keepaliveIntervalMs = Math.max(10, options.keepaliveIntervalMs ?? WS_KEEPALIVE_INTERVAL_MS);
     this.security = options.security;
     this.transfer = options.transfer;
     this.pcScreenStreamer = options.pcScreenStreamer;
@@ -298,16 +302,31 @@ export class LinkFlowServer {
     this.phoneScreenWss = phoneScreenWss;
     this.pcScreenWss = pcScreenWss;
 
+    return this.boundPort;
+  }
+
+  private ensureKeepaliveTimer(): void {
+    if (this.keepaliveTimer) return;
     this.keepaliveTimer = setInterval(() => {
-      const pingPayload = JSON.stringify({ type: 'ping', ts: Date.now() } satisfies WsMessage);
+      const now = Date.now();
+      const pingPayload = JSON.stringify({ type: 'ping', ts: now } satisfies WsMessage);
       for (const ws of this.activeSockets) {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(pingPayload);
+          const lastActivity = this.socketLastActivity.get(ws) ?? 0;
+          if (now - lastActivity >= this.keepaliveIntervalMs) {
+            ws.send(pingPayload);
+            this.socketLastActivity.set(ws, now);
+          }
         }
       }
-    }, WS_KEEPALIVE_INTERVAL_MS);
+    }, this.keepaliveIntervalMs);
+  }
 
-    return this.boundPort;
+  private stopKeepaliveTimerIfIdle(): void {
+    if (this.activeSockets.size === 0 && this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
   }
 
   async stop(): Promise<void> {
@@ -378,10 +397,12 @@ export class LinkFlowServer {
 
   private broadcastWs(payload: WsMessage): boolean {
     const serialized = JSON.stringify(payload);
+    const now = Date.now();
     let sent = false;
     for (const ws of this.activeSockets) {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(serialized);
+        this.socketLastActivity.set(ws, now);
         sent = true;
       }
     }
@@ -622,15 +643,19 @@ export class LinkFlowServer {
   private handleWsConnection(ws: WebSocket, req: IncomingMessage): void {
     const remoteIp = extractRemoteIp(req.socket.remoteAddress);
     this.activeSockets.add(ws);
+    this.socketLastActivity.set(ws, Date.now());
+    this.ensureKeepaliveTimer();
     this.callbacks.onWsConnected?.(remoteIp);
 
     ws.on('message', (rawData) => {
+      this.socketLastActivity.set(ws, Date.now());
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
         const msg = JSON.parse(text) as WsMessage;
         this.handleWsMessage(msg, remoteIp, (replyText) => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(replyText);
+            this.socketLastActivity.set(ws, Date.now());
           }
         });
       } catch {
@@ -640,6 +665,7 @@ export class LinkFlowServer {
 
     ws.on('close', () => {
       this.activeSockets.delete(ws);
+      this.stopKeepaliveTimerIfIdle();
       if (!this.hasActiveWsClient) {
         this.callbacks.onWsDisconnected?.();
       }
@@ -647,6 +673,7 @@ export class LinkFlowServer {
 
     ws.on('error', () => {
       this.activeSockets.delete(ws);
+      this.stopKeepaliveTimerIfIdle();
     });
   }
 

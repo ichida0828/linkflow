@@ -21,6 +21,7 @@ class NetworkMonitor(private val context: Context) {
         val isWifiConnected: Boolean = false,
         val hasCellular: Boolean = false,
         val localLanIps: List<String> = emptyList(),
+        val hasLocalDirectInterface: Boolean = false,
     )
 
     private val connectivityManager =
@@ -92,30 +93,59 @@ class NetworkMonitor(private val context: Context) {
             else -> connectivityManager.isActiveNetworkMetered
         }
 
-        val allAddresses = collectInterfaceAddresses()
-        val lanIps = allAddresses
-            .filterIsInstance<Inet4Address>()
-            .filter { !it.isLoopbackAddress && it.isSiteLocalAddress }
-            .mapNotNull { it.hostAddress }
-            .distinct()
+        val interfaceSnapshot = collectInterfaceSnapshot()
 
         return NetworkSnapshot(
             isMetered = isMetered,
             isWifiConnected = isWifi,
             hasCellular = hasCellular,
-            localLanIps = lanIps,
+            localLanIps = interfaceSnapshot.lanIps,
+            hasLocalDirectInterface = isWifi || interfaceSnapshot.hasNonCellularSiteLocal,
         )
     }
 
-    private fun collectInterfaceAddresses(): List<InetAddress> = runCatching {
-        NetworkInterface.getNetworkInterfaces()
-            ?.toList()
-            ?.filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
-            ?.flatMap { iface -> iface.inetAddresses.toList() }
-            .orEmpty()
-    }.getOrDefault(emptyList())
+    private data class InterfaceSnapshot(
+        val lanIps: List<String>,
+        val hasNonCellularSiteLocal: Boolean,
+    )
+
+    private fun collectInterfaceSnapshot(): InterfaceSnapshot = runCatching {
+        val lanIps = LinkedHashSet<String>()
+        var hasNonCellularSiteLocal = false
+        val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        for (iface in ifaces) {
+            val active = runCatching { iface.isUp && !iface.isLoopback }.getOrDefault(false)
+            if (!active) continue
+            val isCell = isCellularInterfaceName(iface.name.orEmpty())
+            for (addr in iface.inetAddresses.toList()) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                    addr.hostAddress?.let { lanIps.add(it) }
+                    if (!isCell) {
+                        hasNonCellularSiteLocal = true
+                    }
+                }
+            }
+        }
+        InterfaceSnapshot(lanIps = lanIps.toList(), hasNonCellularSiteLocal = hasNonCellularSiteLocal)
+    }.getOrDefault(InterfaceSnapshot(lanIps = emptyList(), hasNonCellularSiteLocal = false))
 
     companion object {
+        private val CELLULAR_IF_PREFIXES = listOf(
+            "rmnet",
+            "v4-rmnet",
+            "ccmni",
+            "pdp",
+            "wwan",
+            "epdg",
+            "tun",
+            "ppp",
+        )
+
+        internal fun isCellularInterfaceName(name: String): Boolean {
+            val lower = name.trim().lowercase()
+            return CELLULAR_IF_PREFIXES.any { lower.startsWith(it) }
+        }
+
         /**
          * 接続先ホストと現在のネットワーク状態から通信経路を判定する。
          */

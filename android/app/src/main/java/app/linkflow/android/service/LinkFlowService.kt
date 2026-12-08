@@ -5,15 +5,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.R
+import app.linkflow.android.data.BatteryMonitor
+import app.linkflow.android.data.BatteryOptimizationPolicy
 import app.linkflow.android.data.LocalHttpServer
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
@@ -113,6 +118,8 @@ class LinkFlowService : Service() {
     private var nsdManager: NsdManager? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var powerStateReceiver: BroadcastReceiver? = null
+    private var lastSentBatteryStatus: BatteryMonitor.BatteryStatus? = null
 
     private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
     private val isResolving = AtomicBoolean(false)
@@ -152,9 +159,15 @@ class LinkFlowService : Service() {
         }
 
         app.batteryMonitor.start { status ->
-            app.pcClient.sendDeviceStatus(status.level, status.isCharging)
+            val isInteractive = app.currentPowerProfile().isInteractive
+            if (BatteryOptimizationPolicy.shouldSendBatteryUpdate(lastSentBatteryStatus, status, isInteractive)) {
+                if (app.pcClient.sendDeviceStatus(status.level, status.isCharging)) {
+                    lastSentBatteryStatus = status
+                }
+            }
         }
 
+        registerPowerStateReceiver()
         app.pcClient.start()
 
         // 通知: 表示内容が実際に変わったときだけ再投稿（再接続ループでの無駄な更新を防ぐ）
@@ -198,6 +211,7 @@ class LinkFlowService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterPowerStateReceiver()
         stopNsdDiscovery()
         app.localHttpPort = 0
         synchronized(serverLock) {
@@ -211,6 +225,45 @@ class LinkFlowService : Service() {
         app.pcClient.stop()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerPowerStateReceiver() {
+        if (powerStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                app.pcClient.onPowerProfileChanged()
+                if (intent?.action == Intent.ACTION_SCREEN_ON) {
+                    val status = app.batteryMonitor.refreshFromSticky()
+                    if (BatteryOptimizationPolicy.shouldSendBatteryUpdate(
+                            lastSentBatteryStatus,
+                            status,
+                            isInteractive = true,
+                        )
+                    ) {
+                        if (app.pcClient.sendDeviceStatus(status.level, status.isCharging)) {
+                            lastSentBatteryStatus = status
+                        }
+                    }
+                }
+            }
+        }
+        powerStateReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }
+        runCatching {
+            registerReceiver(receiver, filter)
+        }
+    }
+
+    private fun unregisterPowerStateReceiver() {
+        val receiver = powerStateReceiver ?: return
+        powerStateReceiver = null
+        runCatching {
+            unregisterReceiver(receiver)
+        }
     }
 
     private fun startLocalHttpServer() {
