@@ -1792,16 +1792,19 @@ class LinkFlowAppController {
     const icoPath = resolveWindowIconPath(process.platform, this.appIconIcoPath, (p) =>
       fs.existsSync(p)
     );
+    const useIco = icoPath !== null && !nativeImage.createFromPath(icoPath).isEmpty();
     const win = new BrowserWindow({
       width: 980,
       height: 700,
       minWidth: 760,
       minHeight: 540,
       center: true,
+      // setAppDetails 適用前に既定アイコンでタスクバーへ出ないよう、ready-to-show まで非表示で構築する
+      show: false,
       // 起動時の白/黒のちらつきを防ぐため、OS のテーマに合わせた背景色を先に塗る
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#F5F5F7',
       title: `LinkFlow (${os.hostname()})`,
-      icon: icoPath ?? nativeImage.createFromDataURL(APP_ICON_PNG),
+      icon: useIco ? icoPath : nativeImage.createFromDataURL(APP_ICON_PNG),
       webPreferences: {
         preload: this.preloadPath,
         contextIsolation: true,
@@ -1812,7 +1815,7 @@ class LinkFlowAppController {
     const appDetails = buildWindowsAppDetails({
       platform: process.platform,
       icoPath: this.appIconIcoPath,
-      icoExists: icoPath !== null,
+      icoExists: useIco,
       execPath: process.execPath,
       appRootDir: this.appRootDir,
       isPackaged: app.isPackaged
