@@ -25,6 +25,7 @@ class LinkFlowNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val MAX_PENDING_REPLIES = 30
+        private const val MAX_FORWARDED_KEYS = 200
 
         @Volatile
         var instance: LinkFlowNotificationListener? = null
@@ -38,6 +39,7 @@ class LinkFlowNotificationListener : NotificationListenerService() {
     }
 
     private val pendingReplies = LinkedHashMap<String, PendingReply>()
+    private val forwardedKeys = LinkedHashSet<String>()
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -49,6 +51,9 @@ class LinkFlowNotificationListener : NotificationListenerService() {
         synchronized(pendingReplies) {
             pendingReplies.clear()
         }
+        synchronized(forwardedKeys) {
+            forwardedKeys.clear()
+        }
         super.onListenerDisconnected()
     }
 
@@ -57,18 +62,34 @@ class LinkFlowNotificationListener : NotificationListenerService() {
         synchronized(pendingReplies) {
             pendingReplies.clear()
         }
+        synchronized(forwardedKeys) {
+            forwardedKeys.clear()
+        }
         super.onDestroy()
     }
 
+    override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
+        handleNotificationPosted(sbn, rankingMap)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        handleNotificationPosted(sbn, null)
+    }
+
+    private fun handleNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null) return
         val app = applicationContext as? LinkFlowApp ?: return
-
-        // 自アプリの通知および常駐・進行中通知を除外
-        if (sbn.packageName == packageName) return
         val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val map = rankingMap ?: runCatching { currentRanking }.getOrNull()
+        val ranking = if (map != null) {
+            val r = Ranking()
+            if (map.getRanking(sbn.key, r)) r else null
+        } else {
+            null
+        }
+        val filterInput = NotificationMirrorFilter.fromStatusBarNotification(sbn, packageName, ranking)
+        if (NotificationMirrorFilter.shouldExclude(filterInput)) return
 
         if (!app.authStore.notificationMirrorEnabled) return
         if (!app.authStore.isPaired()) return
@@ -109,6 +130,15 @@ class LinkFlowNotificationListener : NotificationListenerService() {
             canReply = replyAction != null,
             postedAt = sbn.postTime,
         )
+
+        synchronized(forwardedKeys) {
+            forwardedKeys.remove(key)
+            forwardedKeys.add(key)
+            while (forwardedKeys.size > MAX_FORWARDED_KEYS) {
+                val oldest = forwardedKeys.firstOrNull() ?: break
+                forwardedKeys.remove(oldest)
+            }
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -116,7 +146,8 @@ class LinkFlowNotificationListener : NotificationListenerService() {
         synchronized(pendingReplies) {
             pendingReplies.remove(sbn.key)
         }
-        if (sbn.packageName == packageName) return
+        val wasForwarded = synchronized(forwardedKeys) { forwardedKeys.remove(sbn.key) }
+        if (!wasForwarded) return
 
         val app = applicationContext as? LinkFlowApp ?: return
         if (!app.authStore.notificationMirrorEnabled || !app.authStore.isPaired()) return
