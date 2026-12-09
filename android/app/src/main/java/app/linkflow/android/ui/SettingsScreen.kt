@@ -487,7 +487,7 @@ fun SettingsScreen(
                             RowDivider()
                             SwitchRow(
                                 label = "通知ミラーリング",
-                                description = "受信通知・OTP 認証コードを PC へ転送し、簡易返信に対応します",
+                                description = "受信通知・OTP 認証コードを PC へ転送し、簡易返信に対応します（音楽・動画再生やサイレント通知は除外）",
                                 checked = notificationMirrorEnabled,
                                 onCheckedChange = { checked ->
                                     notificationMirrorEnabled = checked
