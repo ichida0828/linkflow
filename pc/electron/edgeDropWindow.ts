@@ -8,10 +8,25 @@ const MIN_BAR_HEIGHT = 80;
 const MAX_BAR_HEIGHT = 400;
 const EXPANDED_WIDTH = 260;
 const EXPANDED_HEIGHT = 320;
+// Electron 43 の Windows では 'floating' だと最前面にならず、メイン画面などの後ろに隠れた（2026-12-11 確認）。
+// Windows では 'screen-saver' も同じ「常に手前」の扱い
+const EDGE_TOP_LEVEL = 'screen-saver' as const;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+/**
+ * 実際のウィンドウ幅に合わせた x 座標。右側に置くときはウィンドウの右端を指定どおりの位置（画面端）にそろえる。
+ */
+export function alignToEdge(
+  side: EdgeDropSide,
+  requested: { x: number; width: number },
+  actualWidth: number
+): number {
+  if (side !== 'right') return requested.x;
+  return requested.x + requested.width - actualWidth;
 }
 
 export interface EdgeDropControllerOptions {
@@ -105,7 +120,7 @@ export class EdgeDropWindowManager {
       }
     });
 
-    win.setAlwaysOnTop(true, 'floating');
+    win.setAlwaysOnTop(true, EDGE_TOP_LEVEL);
     if (process.platform !== 'win32') {
       try {
         win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -124,7 +139,10 @@ export class EdgeDropWindowManager {
 
     win.once('ready-to-show', () => {
       if (!win.isDestroyed() && this.enabled) {
+        this.applyBounds(this.expanded);
         win.showInactive();
+        // 表示前に指定した最前面は Windows で効かないことがあるため、表示後にもう一度指定する
+        win.setAlwaysOnTop(true, EDGE_TOP_LEVEL);
       }
     });
 
@@ -160,5 +178,12 @@ export class EdgeDropWindowManager {
     if (!this.win || this.win.isDestroyed()) return;
     const bounds = this.computeBounds(expanded);
     this.win.setBounds(bounds, false);
+    // OS が指定より広くした場合（最小幅など）、右端に置くときは実際の幅で画面端にそろえ直す。
+    // 帯はウィンドウの右端に描くため、ずれると画面の外に出て見えなくなる
+    const actual = this.win.getBounds();
+    const fixedX = alignToEdge(this.side, bounds, actual.width);
+    if (fixedX !== actual.x) {
+      this.win.setBounds({ ...actual, x: fixedX }, false);
+    }
   }
 }
