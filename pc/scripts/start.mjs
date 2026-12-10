@@ -27,7 +27,13 @@ function ensureWindowsBrandedExe() {
     const exeStat = fs.statSync(linkflowExe);
     const srcExeStat = fs.statSync(electronExe);
     const icoStat = fs.statSync(icoPath);
-    if (exeStat.mtimeMs < srcExeStat.mtimeMs || exeStat.mtimeMs < icoStat.mtimeMs) {
+    // 書き換えの内容（アイコン・ファイルの説明）が変わったときも作り直す
+    const patchStat = fs.statSync(patchScript);
+    if (
+      exeStat.mtimeMs < srcExeStat.mtimeMs ||
+      exeStat.mtimeMs < icoStat.mtimeMs ||
+      exeStat.mtimeMs < patchStat.mtimeMs
+    ) {
       needsRebuild = true;
     }
   }

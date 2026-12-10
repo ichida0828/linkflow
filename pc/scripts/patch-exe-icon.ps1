@@ -62,6 +62,80 @@ public class PeIconPatcher {
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool EndUpdateResource(IntPtr hUpdate, bool fDiscard);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr FindResourceEx(IntPtr hModule, IntPtr lpType, IntPtr lpName, ushort wLanguage);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr LoadResource(IntPtr hModule, IntPtr hResInfo);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr LockResource(IntPtr hResData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint SizeofResource(IntPtr hModule, IntPtr hResInfo);
+
+    struct VersionEntry {
+        public IntPtr Name;
+        public ushort Lang;
+        public byte[] Data;
+    }
+
+    // ファイルの情報（RT_VERSION）を読み出す。Windows はタスクバーやピン留めの名前にこの説明・製品名を使う
+    static List<VersionEntry> ReadVersionResources(string exePath) {
+        var list = new List<VersionEntry>();
+        IntPtr hMod = LoadLibraryEx(exePath, IntPtr.Zero, 0x00000002u); // LOAD_LIBRARY_AS_DATAFILE
+        if (hMod == IntPtr.Zero) {
+            throw new Exception("LoadLibraryEx failed: " + Marshal.GetLastWin32Error());
+        }
+        try {
+            EnumResourceNames(hMod, (IntPtr)16, (hm, t, n, lp) => {
+                if ((ulong)n.ToInt64() >= 0x10000) return true; // 名前付きの版情報は扱わない
+                EnumResourceLanguages(hm, t, n, (hm2, t2, n2, lang, lp2) => {
+                    IntPtr info = FindResourceEx(hm2, t2, n2, lang);
+                    if (info == IntPtr.Zero) return true;
+                    uint size = SizeofResource(hm2, info);
+                    IntPtr ptr = LockResource(LoadResource(hm2, info));
+                    if (ptr == IntPtr.Zero || size == 0) return true;
+                    byte[] data = new byte[size];
+                    Marshal.Copy(ptr, data, 0, (int)size);
+                    list.Add(new VersionEntry { Name = n2, Lang = lang, Data = data });
+                    return true;
+                }, IntPtr.Zero);
+                return true;
+            }, IntPtr.Zero);
+        } finally {
+            FreeLibrary(hMod);
+        }
+        return list;
+    }
+
+    // 同じ文字数の UTF-16 文字列だけを置き換える（版情報の構造・長さを変えないため）
+    static int ReplaceUtf16(byte[] data, string from, string to) {
+        if (from.Length != to.Length) throw new ArgumentException("from と to は同じ文字数にする");
+        byte[] f = System.Text.Encoding.Unicode.GetBytes(from);
+        byte[] r = System.Text.Encoding.Unicode.GetBytes(to);
+        int hits = 0;
+        for (int i = 0; i + f.Length <= data.Length; i += 2) {
+            bool match = true;
+            for (int j = 0; j < f.Length; j++) {
+                if (data[i + j] != f[j]) { match = false; break; }
+            }
+            if (match) {
+                Buffer.BlockCopy(r, 0, data, i, r.Length);
+                hits++;
+                i += f.Length - 2;
+            }
+        }
+        return hits;
+    }
+
+    public static byte[] RebrandVersionData(byte[] data) {
+        byte[] copy = (byte[])data.Clone();
+        ReplaceUtf16(copy, "electron.exe", "LinkFlow.exe");
+        ReplaceUtf16(copy, "Electron", "LinkFlow");
+        return copy;
+    }
+
     struct ResEntry {
         public int Type;
         public IntPtr Name;
@@ -117,6 +191,7 @@ public class PeIconPatcher {
 
     static void PatchIconOnce(string exePath, byte[] icoBytes, int count) {
         var existing = CollectExistingIconResources(exePath);
+        var versions = ReadVersionResources(exePath);
 
         IntPtr hUpdate = BeginUpdateResource(exePath, false);
         if (hUpdate == IntPtr.Zero) {
@@ -174,6 +249,14 @@ public class PeIconPatcher {
                 throw new Exception("UpdateResource(RT_GROUP_ICON) failed: " + Marshal.GetLastWin32Error());
             }
 
+            // ファイルの説明・製品名を Electron から LinkFlow にする
+            foreach (var v in versions) {
+                byte[] patched = RebrandVersionData(v.Data);
+                if (!UpdateResource(hUpdate, (IntPtr)16, v.Name, v.Lang, patched, (uint)patched.Length)) {
+                    throw new Exception("UpdateResource(RT_VERSION) failed: " + Marshal.GetLastWin32Error());
+                }
+            }
+
             if (!EndUpdateResource(hUpdate, false)) {
                 throw new Exception("EndUpdateResource failed: " + Marshal.GetLastWin32Error());
             }
@@ -188,4 +271,4 @@ public class PeIconPatcher {
 "@
 
 [PeIconPatcher]::PatchIcon($exeFull, $icoBytes)
-Write-Output "Patched PE icon ($count sizes): $exeFull"
+Write-Output "Patched PE icon ($count sizes) and version info: $exeFull"
