@@ -566,6 +566,11 @@ export function encodeWorkerCommand(seq: number, command: RemoteInputCommand): s
       return `${seq}\tmedia\t${command.command}`;
     case 'power':
       return `${seq}\tpower\t${command.command}`;
+    case 'laser_start':
+    case 'laser_move':
+    case 'laser_stop':
+      // レーザーポインターは main.ts 側の重ね窓で処理する。PowerShell ワーカーには流さない
+      throw new Error(`worker 非対応の操作です: ${command.action}`);
   }
 }
 
@@ -1038,6 +1043,15 @@ export class RemoteControlManager {
 
   async execute(payload: unknown): Promise<RemoteInputCommand> {
     if (!isValidRemoteInput(payload)) {
+      throw new InvalidRemoteInputError();
+    }
+
+    if (
+      payload.action === 'laser_start' ||
+      payload.action === 'laser_move' ||
+      payload.action === 'laser_stop'
+    ) {
+      // ワーカーには流さない（呼び出し側の取り違え防止）
       throw new InvalidRemoteInputError();
     }
 

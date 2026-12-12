@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -85,6 +86,23 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * 発表モードの画面を開いている間だけ、本体ボタン（音量・シャッターなど）を発表の操作として横取りする。
+     * それ以外のときは処理しない（super に渡して今までどおり音量などが効く）。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (app.presentationController.handleKeyEvent(event.keyCode, event.action, event.repeatCount)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // バックグラウンドに行ったらセンサーを解除してポインターを止める
+        app.presentationController.forceStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -369,6 +387,7 @@ private fun LinkFlowMainScreen(
                         pcClient = app.pcClient,
                         pcScreenViewerClient = app.pcScreenViewerClient,
                         authStore = app.authStore,
+                        presentationController = app.presentationController,
                         onOpenPairing = { showPairingScreen = true },
                         onPointerBusyChange = { isPointerBusy = it },
                     )

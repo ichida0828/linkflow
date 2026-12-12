@@ -116,6 +116,12 @@ class PcClient(
     private var relayMoveAccumDx = 0
     private var relayMoveAccumDy = 0
     private var relayMoveFlushJob: Job? = null
+
+    // 発表モードのレーザー移動（割合）を中継接続中に 40ms 窓で合算するための蓄積
+    private val relayLaserLock = Any()
+    private var relayLaserAccumDx = 0f
+    private var relayLaserAccumDy = 0f
+    private var relayLaserFlushJob: Job? = null
     private var promoteJob: Job? = null
 
     private val mdnsHosts = LinkedHashSet<String>()
@@ -330,6 +336,12 @@ class PcClient(
         synchronized(relayMoveLock) {
             relayMoveAccumDx = 0
             relayMoveAccumDy = 0
+        }
+        relayLaserFlushJob?.cancel()
+        relayLaserFlushJob = null
+        synchronized(relayLaserLock) {
+            relayLaserAccumDx = 0f
+            relayLaserAccumDy = 0f
         }
         activeWebSocket?.close(1000, "service_stopped")
         activeWebSocket = null
@@ -700,8 +712,21 @@ class PcClient(
                         }
                     }
                 }
+            } else if (command is Protocol.RemoteInputCommand.LaserMove) {
+                synchronized(relayLaserLock) {
+                    relayLaserAccumDx = (relayLaserAccumDx + command.dx).coerceIn(-1f, 1f)
+                    relayLaserAccumDy = (relayLaserAccumDy + command.dy).coerceIn(-1f, 1f)
+                    if (relayLaserFlushJob?.isActive != true) {
+                        relayLaserFlushJob = scope.launch {
+                            delay(40L)
+                            flushRelayLaserMoveLocked()
+                        }
+                    }
+                }
             } else {
                 flushRelayMouseMoveLocked()
+                // laser_stop など他の操作の前に、溜まったレーザー移動を先に送って順序を保つ
+                flushRelayLaserMoveLocked()
                 relay.sendWsJson(Protocol.buildRemoteInputJson(command))
             }
             return
@@ -721,6 +746,12 @@ class PcClient(
                     Protocol.RemoteInputCommand.MouseScroll(
                         dx = prev.dx + command.dx,
                         dy = prev.dy + command.dy,
+                    )
+                prev is Protocol.RemoteInputCommand.LaserMove &&
+                    command is Protocol.RemoteInputCommand.LaserMove ->
+                    Protocol.RemoteInputCommand.LaserMove(
+                        dx = (prev.dx + command.dx).coerceIn(-1f, 1f),
+                        dy = (prev.dy + command.dy).coerceIn(-1f, 1f),
                     )
                 else -> command
             }
@@ -1350,6 +1381,21 @@ class PcClient(
         if (dx != 0 || dy != 0) {
             activeRelayClient?.sendWsJson(
                 Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.MouseMove(dx, dy)),
+            )
+        }
+    }
+
+    private fun flushRelayLaserMoveLocked() {
+        val (dx, dy) = synchronized(relayLaserLock) {
+            val x = relayLaserAccumDx
+            val y = relayLaserAccumDy
+            relayLaserAccumDx = 0f
+            relayLaserAccumDy = 0f
+            x to y
+        }
+        if (dx != 0f || dy != 0f) {
+            activeRelayClient?.sendWsJson(
+                Protocol.buildRemoteInputJson(Protocol.RemoteInputCommand.LaserMove(dx, dy)),
             )
         }
     }

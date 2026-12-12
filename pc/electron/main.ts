@@ -28,6 +28,7 @@ import {
 import { PhoneClipboardWatcher } from './phoneClipboardWatcher';
 import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
 import { EdgeDropWindowManager } from './edgeDropWindow';
+import { LaserPointerWindowManager } from './laserPointerWindow';
 import {
   formatTrayTooltip,
   LowBatteryMonitor,
@@ -147,6 +148,7 @@ class LinkFlowAppController {
   private server!: LinkFlowServer;
   private discovery!: DiscoveryManager;
   private edgeDrop!: EdgeDropWindowManager;
+  private laserPointer!: LaserPointerWindowManager;
   private clipboardSync!: ClipboardSyncManager;
   private remoteControl!: RemoteControlManager;
   private lowBattery!: LowBatteryMonitor;
@@ -493,6 +495,11 @@ class LinkFlowAppController {
         },
         onRemoteInput: async (cmd) => {
           this.lastSeenAt = Date.now();
+          // 発表モードのレーザーは重ね窓で描く（本物のカーソルは動かさず、PowerShell ワーカーにも流さない）
+          if (cmd.action === 'laser_start' || cmd.action === 'laser_move' || cmd.action === 'laser_stop') {
+            this.laserPointer?.handle(cmd);
+            return;
+          }
           await this.remoteControl.execute(cmd);
         },
         onPhoneScreenState: (msg) => {
@@ -532,6 +539,11 @@ class LinkFlowAppController {
     this.applyOpenAtLogin(settings.openAtLogin);
     this.syncGlobalHotkeys(settings);
 
+    this.laserPointer = new LaserPointerWindowManager({
+      preloadPath: this.preloadPath,
+      devServerUrl: this.devServerUrl,
+      distHtmlPath: this.distHtmlPath
+    });
     this.edgeDrop = new EdgeDropWindowManager({
       preloadPath: this.preloadPath,
       devServerUrl: this.devServerUrl,
@@ -635,6 +647,7 @@ class LinkFlowAppController {
     this.client?.destroy();
     void this.server?.stop();
     this.edgeDrop?.destroy();
+    this.laserPointer?.destroy();
     this.tray?.destroy();
   }
 

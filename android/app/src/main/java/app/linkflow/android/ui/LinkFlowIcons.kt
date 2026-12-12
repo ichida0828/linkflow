@@ -171,6 +171,19 @@ internal object LinkFlowIcons {
         )
     }
 
+    /** リモコンの発表切替アイコン（スクリーンと脚） */
+    val Present: ImageVector by lazy {
+        build(
+            "Present",
+            strokes = listOf(
+                "M3 4h18",
+                "M5 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4",
+                "M12 15v4",
+                "M9 21l3-2 3 2",
+            ),
+        )
+    }
+
     val Moon: ImageVector by lazy {
         build("Moon", strokes = listOf("M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"))
     }

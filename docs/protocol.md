@@ -291,6 +291,11 @@ Phase 1（v1）と完全後方互換を保ったまま、以下の REST エン�
     - 特殊キー: `{ "type": "remote_input", "action": "key_press", "key": "enter" | "backspace" | "tab" | "escape" | "up" | "down" | "left" | "right" | "space" | "copy" | "paste" | "undo" | "select_all" | "alt_tab" | "win_d" }`
     - メディア／音量: `{ "type": "remote_input", "action": "media", "command": "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "vol_mute" }`
     - 電源: `{ "type": "remote_input", "action": "power", "command": "lock" | "sleep" }`
+    - 発表モードのレーザーポインター（PC は選んだ画面に透明な重ね窓を出して赤い点を描く。本物のマウスカーソルは動かさない）:
+      - 表示開始: `{ "type": "remote_input", "action": "laser_start", "display": "external" | "primary" }`（`external` は外部ディスプレイ（プライマリ以外で面積最大）、なければプライマリ。点は画面中央から始まる。表示中に別の `display` で再度送ると、その画面の中央へ移る）
+      - 移動: `{ "type": "remote_input", "action": "laser_move", "dx": 0.012, "dy": -0.004 }`（画面の幅・高さに対する割合の移動量。有限数で -1〜1 のみ有効、範囲外は `400`。点の位置は 0〜1 に収める）
+      - 消す: `{ "type": "remote_input", "action": "laser_stop" }`（点をフェードアウトし、約 3 秒後に重ね窓を hide する）
+      - スライドの送り・戻しは、既存の `key_press` の `right` / `left` を使う。
   - REST レスポンス `200 OK`: `{ "ok": true }`（不正 action や無効化中 `power` は `400` / `403`）
 
 ### 7.4 ステータス連携（電池残量・スマホを探す）
