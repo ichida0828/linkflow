@@ -49,6 +49,9 @@ internal fun nextReconnectBackoffMs(currentMs: Long): Long = when {
     else -> (currentMs * 2).coerceAtMost(RECONNECT_BACKOFF_MAX_MS)
 }
 
+/** 中継接続中に発表モードの laser_move を合算する時間（ms）。送信側の間隔（約 16ms）と同じ */
+private const val RELAY_LASER_MERGE_MS = 16L
+
 class PcClient(
     private val authStore: AuthStore,
     private val networkMonitor: NetworkMonitor,
@@ -117,7 +120,8 @@ class PcClient(
     private var relayMoveAccumDy = 0
     private var relayMoveFlushJob: Job? = null
 
-    // 発表モードのレーザー移動（割合）を中継接続中に 40ms 窓で合算するための蓄積
+    // 発表モードのレーザー移動（割合）を中継接続中に 16ms 窓で合算するための蓄積
+    // （ポインターは遅れが目立つため、マウス移動の 40ms より短くする。1 人で使う範囲なら無料枠に余裕がある）
     private val relayLaserLock = Any()
     private var relayLaserAccumDx = 0f
     private var relayLaserAccumDy = 0f
@@ -691,7 +695,7 @@ class PcClient(
 
     /**
      * 高頻度リモコン入力（マウス移動・スクロール等）を UI をブロックせず非同期送信する。
-     * リレー接続中の mouse_move は無料枠節約のため 40ms 窓で dx/dy を合算する。
+     * リレー接続中の mouse_move は無料枠節約のため 40ms 窓で dx/dy を合算する（laser_move は 16ms 窓）。
      * WS 未接続時の REST フォールバックは同時 1 リクエストに制限し、待機中の移動・スクロールを合算する。
      */
     fun sendRemoteInputAsync(command: Protocol.RemoteInputCommand) {
@@ -718,7 +722,7 @@ class PcClient(
                     relayLaserAccumDy = (relayLaserAccumDy + command.dy).coerceIn(-1f, 1f)
                     if (relayLaserFlushJob?.isActive != true) {
                         relayLaserFlushJob = scope.launch {
-                            delay(40L)
+                            delay(RELAY_LASER_MERGE_MS)
                             flushRelayLaserMoveLocked()
                         }
                     }
