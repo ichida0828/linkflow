@@ -1,6 +1,6 @@
 {
   "name": "linkflow-pc",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "private": true,
   "license": "MIT",
   "description": "LinkFlow Phase 1 PC側常駐アプリケーション (Windows / Electron + React + TypeScript)",
