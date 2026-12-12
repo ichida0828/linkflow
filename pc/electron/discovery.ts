@@ -129,15 +129,35 @@ export function parseWifiGatewayFromIpconfig(output: string): string | null {
   return null;
 }
 
+/**
+ * コマンドの出力を文字列にする。日本語版 Windows の ipconfig は Shift_JIS（cp932）で出力するため、
+ * UTF-8 として読めない（置換文字が出る）ときは Shift_JIS として読み直す。
+ * UTF-8 のままだと「デフォルト ゲートウェイ」が文字化けし、テザリングのゲートウェイを検出できなかった（2026-12-12 確認）。
+ */
+export function decodeConsoleOutput(buf: Buffer): string {
+  const utf8 = buf.toString('utf8');
+  if (!utf8.includes('\uFFFD')) return utf8;
+  try {
+    return new TextDecoder('shift_jis').decode(buf);
+  } catch {
+    return utf8;
+  }
+}
+
 function execFileText(command: string, args: string[], timeoutMs = 4000): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout) => {
-      if (err) {
-        reject(err);
-        return;
+    execFile(
+      command,
+      args,
+      { timeout: timeoutMs, windowsHide: true, encoding: 'buffer' },
+      (err, stdout) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve(decodeConsoleOutput(stdout ?? Buffer.alloc(0)));
       }
-      resolve(stdout ?? '');
-    });
+    );
   });
 }
 
@@ -164,7 +184,7 @@ export async function detectWifiGatewayIp(): Promise<string | null> {
       '-NonInteractive',
       '-Command',
       "(Get-NetIPConfiguration | Where-Object { ($_.InterfaceAlias -match 'Wi-Fi|Wireless|WLAN') -and $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4DefaultGateway.NextHop"
-    ]);
+    ], POWERSHELL_GATEWAY_TIMEOUT_MS);
     const candidate = psOut.trim().split(/\r?\n/)[0]?.trim() ?? '';
     if (parseIpv4Octets(candidate)) {
       return candidate;
@@ -205,6 +225,10 @@ export function buildAndroidHostCandidates(input: CandidateResolutionInput): Hos
   return candidates;
 }
 
+/** PowerShell でのゲートウェイ検出の待ち時間。この PC では起動から結果まで約 10 秒かかった（2026-12-12 確認） */
+export const POWERSHELL_GATEWAY_TIMEOUT_MS = 20000;
+/** ネットワークの切り替え（Wi-Fi ⇔ テザリングなど）を見張る間隔。プロセスを起動しない軽い確認だけ行う */
+export const NETWORK_WATCH_INTERVAL_MS = 10000;
 /** ゲートウェイ検出結果のキャッシュ有効期間（5分） */
 export const GATEWAY_CACHE_TTL_MS = 5 * 60 * 1000;
 /** 通常時のノック間隔 */
@@ -278,6 +302,7 @@ export class DiscoveryManager {
   private bonjour: Bonjour | null = null;
   private publishedService: Service | null = null;
   private knockTimer: NodeJS.Timeout | null = null;
+  private networkWatchTimer: NodeJS.Timeout | null = null;
   private running = false;
   private paused = false;
   private knockPort = PC_SERVER_PORT;
@@ -362,6 +387,23 @@ export class DiscoveryManager {
     void this.refreshGateway(true)
       .then(() => this.knockOnce(pcPort))
       .finally(() => this.scheduleNextKnock());
+    this.startNetworkWatch();
+  }
+
+  /**
+   * PC の IPv4 アドレスの組が変わったら（Wi-Fi からテザリングへの切り替えなど）、次の予定を待たずにすぐノックする。
+   * 失敗が続くとノック間隔は最大 2 分まで延びるため、これが無いとテザリングへ切り替えても直結に戻るまで長く待たされた。
+   */
+  private startNetworkWatch(): void {
+    if (this.networkWatchTimer) clearInterval(this.networkWatchTimer);
+    this.networkWatchTimer = setInterval(() => {
+      if (!this.running || this.paused) return;
+      const key = [...extractLocalNetworkInfo().lanIps].sort().join(',');
+      if (key !== this.lastHostIpKey) {
+        this.kick();
+      }
+    }, NETWORK_WATCH_INTERVAL_MS);
+    this.networkWatchTimer.unref?.();
   }
 
   /**
@@ -438,6 +480,10 @@ export class DiscoveryManager {
   stop(): void {
     this.running = false;
     this.paused = false;
+    if (this.networkWatchTimer) {
+      clearInterval(this.networkWatchTimer);
+      this.networkWatchTimer = null;
+    }
     this.consecutiveKnockFailures = 0;
     this.lastEmittedStateKey = null;
     if (this.knockTimer) {
