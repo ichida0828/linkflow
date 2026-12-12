@@ -8,6 +8,7 @@ import type {
   ClipboardHistoryItem,
   ConnectionDiagnosticsResult,
   ConnectionState,
+  LaserState,
   LinkFlowBridgeApi,
   LinkFlowStateSnapshot,
   PairingDisplayInfo,
@@ -18,6 +19,16 @@ import type {
 } from './types';
 
 const api: LinkFlowBridgeApi = {
+  onLaserState: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: LaserState) => {
+      cb(state);
+    };
+    ipcRenderer.on('linkflow:laser-state', listener);
+    return () => {
+      ipcRenderer.removeListener('linkflow:laser-state', listener);
+    };
+  },
+
   getState: () => ipcRenderer.invoke('linkflow:get-state') as Promise<LinkFlowStateSnapshot>,
 
   onStateUpdated: (cb) => {

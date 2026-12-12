@@ -231,10 +231,18 @@ export interface LinkFlowStateSnapshot {
   latestScanResult: ScanResultInfo | null;
 }
 
+/** 発表モードのレーザー点の状態（x, y は画面に対する 0〜1 の割合） */
+export interface LaserState {
+  visible: boolean;
+  x: number;
+  y: number;
+}
+
 /** Preload 経由で公開するブリッジ API 型 */
 export interface LinkFlowBridgeApi {
   getState(): Promise<LinkFlowStateSnapshot>;
   onStateUpdated(cb: (snapshot: LinkFlowStateSnapshot) => void): () => void;
+  onLaserState(cb: (state: LaserState) => void): () => void;
   onPhotoAdded(cb: (item: PhotoItem) => void): () => void;
   generatePairing(): Promise<PairingDisplayInfo>;
   unpairDevice(): Promise<LinkFlowStateSnapshot>;

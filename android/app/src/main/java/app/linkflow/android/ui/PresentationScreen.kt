@@ -1,0 +1,366 @@
+package app.linkflow.android.ui
+
+import android.view.KeyEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.linkflow.android.data.PresentationAction
+import app.linkflow.android.data.PresentationController
+import app.linkflow.android.data.PresentationKeys
+import app.linkflow.android.data.PresentationSettings
+import app.linkflow.android.ui.theme.LinkFlowTheme
+import kotlin.math.roundToInt
+
+/**
+ * リモコンの「発表」画面。スマホをレーザーポインターにして、スライドを前後に送る。
+ * 画面を開いている間だけ本体ボタン（音量・シャッター等）を MainActivity から受け取る。
+ */
+@Composable
+internal fun PresentationSection(
+    isPaired: Boolean,
+    controller: PresentationController,
+    onPointerBusyChange: (Boolean) -> Unit,
+) {
+    val extra = LinkFlowTheme.extra
+    val settings = controller.settings
+    val view = LocalView.current
+    val haptic = LocalHapticFeedback.current
+
+    val pointerActive by controller.pointerActive.collectAsState()
+    val bindings by controller.bindings.collectAsState()
+    val capturing by controller.capturing.collectAsState()
+    val sensorSupported = controller.isSensorSupported
+
+    var displayTarget by remember { mutableStateOf(settings.displayTarget) }
+    var sensitivityDeg by remember { mutableFloatStateOf(settings.sensitivityDeg) }
+    var showKeySettings by remember { mutableStateOf(false) }
+
+    // 画面を開いている間だけ本体ボタンを受け取り、画面を消さない（消えると本体ボタンが届かない）。
+    // 離れるときは必ずポインターを止める（controller.setScreenOpen(false) が laser_stop まで行う）
+    DisposableEffect(controller) {
+        controller.setScreenOpen(true)
+        view.keepScreenOn = true
+        onDispose {
+            controller.setScreenOpen(false)
+            view.keepScreenOn = false
+            onPointerBusyChange(false)
+        }
+    }
+
+    LaunchedEffect(pointerActive) { onPointerBusyChange(pointerActive) }
+
+    // 触覚フィードバック（押した瞬間・前へ/次へを送るたび）
+    LaunchedEffect(controller) {
+        controller.haptics.collect { kind ->
+            haptic.performHapticFeedback(
+                if (kind == PresentationController.Haptic.POINTER) {
+                    HapticFeedbackType.LongPress
+                } else {
+                    HapticFeedbackType.TextHandleMove
+                },
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!sensorSupported) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "この端末にはジャイロセンサーがありません。ポインターは使えませんが、前へ・次へは使えます。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        // 押している間ポインター。画面を見ずに親指で押さえられるよう広く取る
+        val padEnabled = sensorSupported && isPaired
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (pointerActive) extra.priSoft else extra.pad)
+                .border(
+                    width = 2.dp,
+                    color = if (pointerActive) extra.priText else extra.padLine,
+                    shape = RoundedCornerShape(20.dp),
+                )
+                .semantics {
+                    contentDescription = "ポインター（押している間）"
+                    stateDescription = if (pointerActive) "ポインター動作中" else "停止中"
+                }
+                .pointerInput(padEnabled) {
+                    if (!padEnabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        controller.setTouchPressed(true)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                                if (event.changes.none { it.pressed }) break
+                            }
+                        } finally {
+                            controller.setTouchPressed(false)
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(24.dp),
+            ) {
+                Text(
+                    text = when {
+                        !sensorSupported -> "ポインターは使えません"
+                        !isPaired -> "先に PC とペアリングしてください"
+                        pointerActive -> "ポインター動作中"
+                        else -> "押してポインター"
+                    },
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (pointerActive) extra.priText else extra.padInk,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "押している間、スマホを振るとポインターが動きます",
+                    fontSize = 13.sp,
+                    color = if (pointerActive) extra.priText else extra.padMute,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        // 前へ・次へ
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            LfButton(
+                onClick = { controller.sendSlide(next = false) },
+                height = 72.dp,
+                radius = 16.dp,
+                enabled = isPaired,
+                description = "前へ（スライドを戻す）",
+                modifier = Modifier.weight(1f),
+            ) {
+                LfButtonIcon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, size = 26.dp)
+                LfButtonLabel("前へ", size = 18)
+            }
+            LfButton(
+                onClick = { controller.sendSlide(next = true) },
+                height = 72.dp,
+                radius = 16.dp,
+                enabled = isPaired,
+                description = "次へ（スライドを送る）",
+                container = extra.priSoft,
+                content = extra.priText,
+                border = null,
+                modifier = Modifier.weight(1f),
+            ) {
+                LfButtonLabel("次へ", size = 18)
+                LfButtonIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, size = 26.dp)
+            }
+        }
+
+        // 出す画面
+        LfCard {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(text = "ポインターを出す画面", fontSize = 15.sp)
+                LfSegmented(
+                    segments = listOf(LfSegment("外部画面"), LfSegment("メイン画面")),
+                    selectedIndex = if (displayTarget == PresentationSettings.DISPLAY_PRIMARY) 1 else 0,
+                    onSelect = {
+                        displayTarget = if (it == 1) {
+                            PresentationSettings.DISPLAY_PRIMARY
+                        } else {
+                            PresentationSettings.DISPLAY_EXTERNAL
+                        }
+                        settings.displayTarget = displayTarget
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "外部画面がないときは PC のメイン画面に出ます",
+                    fontSize = 12.sp,
+                    color = extra.mute,
+                )
+            }
+        }
+
+        // 感度
+        LfCard {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val degLabel = "${sensitivityDeg.roundToInt()}°"
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = "感度", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(text = "左右 $degLabel で画面の幅", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Slider(
+                    value = sensitivityDeg,
+                    onValueChange = { sensitivityDeg = it },
+                    onValueChangeFinished = { settings.sensitivityDeg = sensitivityDeg },
+                    valueRange = 15f..60f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = extra.surface2,
+                    ),
+                    modifier = Modifier.semantics { stateDescription = "左右 $degLabel で画面の幅" },
+                )
+                Text(
+                    text = "角度が小さいほど、少し振るだけで大きく動きます",
+                    fontSize = 12.sp,
+                    color = extra.mute,
+                )
+            }
+        }
+
+        // 本体ボタンの割り当て（ダイアログだと本体ボタンが Activity に届かないため、画面内に出す）
+        LfCard {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = "本体ボタンの割り当て", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    LfButton(
+                        onClick = {
+                            showKeySettings = !showKeySettings
+                            if (!showKeySettings) controller.cancelCapture()
+                        },
+                        height = 36.dp,
+                    ) { LfButtonLabel(if (showKeySettings) "閉じる" else "設定", size = 13) }
+                }
+                if (!showKeySettings) {
+                    Text(
+                        text = "音量キーやシャッターボタンで、ポインター・前へ・次へを操作できます",
+                        fontSize = 12.sp,
+                        color = extra.mute,
+                    )
+                } else {
+                    PresentationAction.entries.forEach { action ->
+                        KeyBindingRow(
+                            action = action,
+                            keyCode = bindings.keyFor(action),
+                            waiting = capturing == action,
+                            enabled = capturing == null || capturing == action,
+                            onStart = { controller.startCapture(action) },
+                            onCancel = { controller.cancelCapture() },
+                            onClear = { controller.clearBinding(action) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyBindingRow(
+    action: PresentationAction,
+    keyCode: Int,
+    waiting: Boolean,
+    enabled: Boolean,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val extra = LinkFlowTheme.extra
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = action.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = PresentationKeys.keyLabel(keyCode) { KeyEvent.keyCodeToString(it) },
+                    fontSize = 13.sp,
+                    color = extra.mute,
+                )
+            }
+            if (!waiting) {
+                LfButton(onClick = onStart, enabled = enabled, height = 36.dp) {
+                    LfButtonLabel("変更", size = 13)
+                }
+            }
+        }
+        if (waiting) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = extra.priSoft,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "割り当てたいボタンを押してください",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = extra.priText,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LfButton(onClick = onCancel, height = 36.dp) { LfButtonLabel("キャンセル", size = 13) }
+                        LfButton(onClick = onClear, height = 36.dp) { LfButtonLabel("割り当てなしにする", size = 13) }
+                    }
+                }
+            }
+        }
+    }
+}

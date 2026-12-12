@@ -404,6 +404,33 @@ object Protocol {
             }
         }
 
+        // 発表モード（スマホをレーザーポインターにする）
+        /** ポインター開始。display は "external"（外部画面）または "primary"（メイン画面） */
+        data class LaserStart(val display: String = "external") : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "laser_start")
+                put("display", if (display == "primary") "primary" else "external")
+            }
+        }
+
+        /** ポインター移動。画面の幅・高さに対する割合（-1〜1）。右が +dx、下が +dy */
+        data class LaserMove(val dx: Float, val dy: Float) : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "laser_move")
+                put("dx", dx.coerceIn(-1f, 1f).toDouble())
+                put("dy", dy.coerceIn(-1f, 1f).toDouble())
+            }
+        }
+
+        data object LaserStop : RemoteInputCommand {
+            override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {
+                if (includeType) put("type", "remote_input")
+                put("action", "laser_stop")
+            }
+        }
+
         // Phase 3 拡張（正規化絶対座標 0.0..1.0）
         data class MouseAbsMove(val xRatio: Float, val yRatio: Float) : RemoteInputCommand {
             override fun toJson(includeType: Boolean): JSONObject = JSONObject().apply {

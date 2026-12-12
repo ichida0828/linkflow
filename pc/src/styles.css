@@ -1506,3 +1506,57 @@ a {
     animation: none;
   }
 }
+
+/* 発表モードのレーザーポインター（?mode=laser の重ね窓。ほかの画面には影響しない） */
+html.laser-mode,
+body.laser-mode,
+.laser-mode #root {
+  background: transparent;
+  overflow: hidden;
+}
+
+.laser-root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.laser-root.visible {
+  opacity: 1;
+}
+
+.laser-dot,
+.laser-trail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  will-change: transform;
+}
+
+.laser-dot {
+  width: 16px;
+  height: 16px;
+  background: radial-gradient(circle, #fff 0%, #ffd6d6 25%, #ff2a2a 60%, #ff2a2a 100%);
+  box-shadow: 0 0 6px 2px rgba(255, 42, 42, 0.9), 0 0 16px 6px rgba(255, 42, 42, 0.45);
+}
+
+.laser-trail {
+  width: 12px;
+  height: 12px;
+  background: #ff2a2a;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .laser-root {
+    transition: none;
+  }
+
+  .laser-trail {
+    display: none;
+  }
+}

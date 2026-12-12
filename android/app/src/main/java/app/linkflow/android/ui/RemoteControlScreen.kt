@@ -82,6 +82,7 @@ import androidx.compose.ui.window.DialogProperties
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.PcScreenViewerClient
+import app.linkflow.android.data.PresentationController
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.ui.theme.LinkFlowTheme
 import kotlinx.coroutines.launch
@@ -143,6 +144,7 @@ fun RemoteControlScreen(
     pcClient: PcClient,
     pcScreenViewerClient: PcScreenViewerClient,
     authStore: AuthStore,
+    presentationController: PresentationController,
     onOpenPairing: () -> Unit,
     onPointerBusyChange: (Boolean) -> Unit = {},
 ) {
@@ -244,28 +246,23 @@ fun RemoteControlScreen(
             .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
+        // 切替が 3 つになり横に並べると幅が足りないため、タイトルの下に全幅で置く
+        Text(
+            text = "リモコン",
+            fontSize = 26.sp,
+            lineHeight = 29.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        LfSegmented(
+            segments = listOf(
+                LfSegment("パッド", LinkFlowIcons.Pad),
+                LfSegment("ミラー", LinkFlowIcons.Mirror),
+                LfSegment("発表", LinkFlowIcons.Present),
+            ),
+            selectedIndex = selectedSubTab,
+            onSelect = { selectedSubTab = it },
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "リモコン",
-                fontSize = 26.sp,
-                lineHeight = 29.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            LfSegmented(
-                segments = listOf(
-                    LfSegment("パッド", LinkFlowIcons.Pad),
-                    LfSegment("ミラー", LinkFlowIcons.Mirror),
-                ),
-                selectedIndex = selectedSubTab,
-                onSelect = { selectedSubTab = it },
-                modifier = Modifier.width(210.dp),
-            )
-        }
+        )
 
         if (!isPaired) {
             LfButton(
@@ -292,6 +289,15 @@ fun RemoteControlScreen(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
+        }
+
+        if (selectedSubTab == 2) {
+            PresentationSection(
+                isPaired = isPaired,
+                controller = presentationController,
+                onPointerBusyChange = { busy -> isPointerBusy = busy },
+            )
+            return@Column
         }
 
         if (selectedSubTab == 1) {

@@ -230,6 +230,9 @@ export type RemoteMediaCommand =
   | 'vol_mute';
 export type RemotePowerCommand = 'lock' | 'sleep';
 
+/** 発表モードのレーザーポインターを出す画面（external は外部ディスプレイ、なければプライマリ） */
+export type LaserDisplayTarget = 'external' | 'primary';
+
 export type RemoteInputCommand =
   | { type?: 'remote_input'; action: 'mouse_move'; dx: number; dy: number }
   | { type?: 'remote_input'; action: 'mouse_click'; button: RemoteMouseButton; doubleClick?: boolean }
@@ -255,7 +258,10 @@ export type RemoteInputCommand =
       startYRatio: number;
       endXRatio: number;
       endYRatio: number;
-    };
+    }
+  | { type?: 'remote_input'; action: 'laser_start'; display: LaserDisplayTarget }
+  | { type?: 'remote_input'; action: 'laser_move'; dx: number; dy: number }
+  | { type?: 'remote_input'; action: 'laser_stop' };
 
 export type RemoteInputWsMessage = RemoteInputCommand & { type: 'remote_input' };
 
@@ -535,6 +541,11 @@ function isNormalizedRatio(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
+/** レーザーの移動量（画面サイズに対する割合）。有限数で -1〜1 のみ有効 */
+function isLaserDelta(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= -1 && value <= 1;
+}
+
 /**
  * Phase 2 / Phase 3 リモコン入力ペイロード（WS / REST 共通）が仕様準拠か検証する。
  */
@@ -588,6 +599,12 @@ export function isValidRemoteInput(payload: unknown): payload is RemoteInputComm
         isNormalizedRatio(obj.endXRatio) &&
         isNormalizedRatio(obj.endYRatio)
       );
+    case 'laser_start':
+      return obj.display === 'external' || obj.display === 'primary';
+    case 'laser_move':
+      return isLaserDelta(obj.dx) && isLaserDelta(obj.dy);
+    case 'laser_stop':
+      return true;
     case 'text_input':
       return typeof obj.text === 'string' && obj.text.length <= 16384;
     case 'key_press':

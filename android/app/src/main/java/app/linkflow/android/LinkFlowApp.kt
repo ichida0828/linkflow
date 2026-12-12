@@ -15,7 +15,10 @@ import app.linkflow.android.data.LocalHttpServer
 import app.linkflow.android.data.MediaRepository
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
+import app.linkflow.android.data.LaserPointerTracker
 import app.linkflow.android.data.PcScreenViewerClient
+import app.linkflow.android.data.PresentationController
+import app.linkflow.android.data.PresentationSettings
 import app.linkflow.android.data.PowerProfile
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.TlsHelper
@@ -45,6 +48,8 @@ class LinkFlowApp : Application() {
     lateinit var pcClient: PcClient
         private set
     lateinit var pcScreenViewerClient: PcScreenViewerClient
+        private set
+    lateinit var presentationController: PresentationController
         private set
 
     @Volatile
@@ -100,6 +105,17 @@ class LinkFlowApp : Application() {
         pcScreenViewerClient = PcScreenViewerClient(
             authStore = authStore,
             pcClient = pcClient,
+        )
+        presentationController = PresentationController(
+            pcClient = pcClient,
+            settings = PresentationSettings(
+                this,
+                hasCameraKey = android.view.KeyCharacterMap.deviceHasKey(android.view.KeyEvent.KEYCODE_CAMERA),
+            ),
+            isPaired = { authStore.isPaired() },
+            tracker = LaserPointerTracker(this) { dx, dy ->
+                pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.LaserMove(dx, dy))
+            },
         )
     }
 
