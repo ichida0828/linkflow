@@ -52,6 +52,7 @@ class LinkFlowService : Service() {
         const val SERVICE_CHANNEL_ID = "linkflow_service"
         const val CAMERA_SCAN_CHANNEL_ID = "linkflow_camera_scan"
         private const val NOTIFICATION_ID = 1001
+        private const val ACTION_STOP_PRESENTATION = "app.linkflow.android.action.STOP_PRESENTATION"
         private const val CAMERA_SCAN_NOTIFICATION_ID = 1006
 
         /**
@@ -132,7 +133,11 @@ class LinkFlowService : Service() {
     private var serverStopped = false
 
     // 通知は表示内容（タイトル・本文）が変わったときだけ再投稿する
-    private data class NotificationContent(val title: String, val detail: String)
+    private data class NotificationContent(
+        val title: String,
+        val detail: String,
+        val presentation: Boolean = false,
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -172,8 +177,21 @@ class LinkFlowService : Service() {
 
         // 通知: 表示内容が実際に変わったときだけ再投稿（再接続ループでの無駄な更新を防ぐ）
         serviceScope.launch {
-            app.pcClient.connectionState
-                .map { buildNotificationContent(it) }
+            combine(
+                app.pcClient.connectionState,
+                app.presentationController.backgroundActive,
+            ) { state, presentation ->
+                // 発表モードの裏の操作中は、操作方法を通知に出す
+                if (presentation) {
+                    NotificationContent(
+                        title = "発表モード中",
+                        detail = "音量−でポインター、音量＋で次へ（2 回で前へ）",
+                        presentation = true,
+                    )
+                } else {
+                    buildNotificationContent(state)
+                }
+            }
                 .distinctUntilChanged()
                 .collect { content ->
                     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -197,6 +215,10 @@ class LinkFlowService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 通知の「発表モードを終了」
+        if (intent?.action == ACTION_STOP_PRESENTATION) {
+            app.presentationController.stopBackground()
+        }
         return START_STICKY
     }
 
@@ -520,14 +542,24 @@ class LinkFlowService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        return NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(content.title)
             .setContentText(content.detail)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
-            .addAction(R.drawable.ic_clipboard_sync, "クリップボード送信", sendClipboardIntent)
-            .build()
+        if (content.presentation) {
+            val stopPresentationIntent = PendingIntent.getService(
+                this,
+                2,
+                Intent(this, LinkFlowService::class.java).setAction(ACTION_STOP_PRESENTATION),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(R.drawable.ic_notification, "発表モードを終了", stopPresentationIntent)
+        } else {
+            builder.addAction(R.drawable.ic_clipboard_sync, "クリップボード送信", sendClipboardIntent)
+        }
+        return builder.build()
     }
 }

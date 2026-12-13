@@ -17,6 +17,7 @@ import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.LaserPointerTracker
 import app.linkflow.android.data.PcScreenViewerClient
+import app.linkflow.android.data.PresentationBackgroundSession
 import app.linkflow.android.data.PresentationController
 import app.linkflow.android.data.PresentationSettings
 import app.linkflow.android.data.PowerProfile
@@ -116,7 +117,22 @@ class LinkFlowApp : Application() {
             tracker = LaserPointerTracker(this) { dx, dy ->
                 pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.LaserMove(dx, dy))
             },
+            backgroundSession = PresentationBackgroundSession(this) { action ->
+                presentationController.handleBackgroundAction(action)
+            },
         )
+    }
+
+    /**
+     * 発表の画面を開いたままアプリが裏に回ったとき、音量ボタンでの裏の操作を始める。始められたら true。
+     * 裏でセンサーを使い続けるには常駐サービス（フォアグラウンド）が要るため、
+     * 「常駐サービス」設定が OFF のときは始めない（OFF の設定を勝手に上書きしない）。
+     */
+    fun startPresentationBackground(): Boolean {
+        if (!authStore.serviceEnabled) return false
+        if (!presentationController.startBackground()) return false
+        syncForegroundServiceState()
+        return true
     }
 
     fun currentPowerProfile(): PowerProfile {

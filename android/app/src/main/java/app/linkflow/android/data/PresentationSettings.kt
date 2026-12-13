@@ -24,6 +24,7 @@ class PresentationSettings(
         private const val KEY_PREV = "key_prev"
         private const val KEY_DISPLAY = "display_target"
         private const val KEY_SENSITIVITY_DEG = "sensitivity_deg"
+        private const val KEY_BACKGROUND_CONTROL = "background_control"
         const val DISPLAY_EXTERNAL = "external"
         const val DISPLAY_PRIMARY = "primary"
     }
@@ -61,4 +62,9 @@ class PresentationSettings(
     var sensitivityDeg: Float
         get() = LaserMath.clampSensitivity(prefs.getFloat(KEY_SENSITIVITY_DEG, LaserMath.DEFAULT_SENSITIVITY_DEG))
         set(value) = prefs.edit().putFloat(KEY_SENSITIVITY_DEG, LaserMath.clampSensitivity(value)).apply()
+
+    /** LinkFlow が裏にいる間も音量ボタンで操作するか（既定 ON） */
+    var backgroundControlEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BACKGROUND_CONTROL, true)
+        set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_CONTROL, value).apply()
 }

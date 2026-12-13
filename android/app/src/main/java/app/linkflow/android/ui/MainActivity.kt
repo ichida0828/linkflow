@@ -99,10 +99,18 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // 戻ってきたら裏の操作（音量ボタン）を止め、ポインターが出ていれば止めて画面側の操作に戻す
+        app.presentationController.stopBackground()
+    }
+
     override fun onStop() {
         super.onStop()
-        // バックグラウンドに行ったらセンサーを解除してポインターを止める
-        app.presentationController.forceStop()
+        // 発表の画面を開いたまま裏に回ったときは、音量ボタンでの裏の操作に切り替える。
+        // それ以外（別の画面・設定 OFF・サービス OFF・画面回転）は今までどおりセンサーを解除してポインターを止める
+        val startedBackground = !isChangingConfigurations && app.startPresentationBackground()
+        if (!startedBackground) app.presentationController.forceStop()
     }
 
     override fun onNewIntent(intent: Intent) {

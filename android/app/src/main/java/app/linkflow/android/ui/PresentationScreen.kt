@@ -3,6 +3,7 @@ package app.linkflow.android.ui
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,6 +41,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -75,6 +80,7 @@ internal fun PresentationSection(
     var displayTarget by remember { mutableStateOf(settings.displayTarget) }
     var sensitivityDeg by remember { mutableFloatStateOf(settings.sensitivityDeg) }
     var showKeySettings by remember { mutableStateOf(false) }
+    var backgroundControl by remember { mutableStateOf(settings.backgroundControlEnabled) }
 
     // 画面を開いている間だけ本体ボタンを受け取り、画面を消さない（消えると本体ボタンが届かない）。
     // 離れるときは必ずポインターを止める（controller.setScreenOpen(false) が laser_stop まで行う）
@@ -266,6 +272,44 @@ internal fun PresentationSection(
                 )
                 Text(
                     text = "角度が小さいほど、少し振るだけで大きく動きます",
+                    fontSize = 12.sp,
+                    color = extra.mute,
+                )
+            }
+        }
+
+        // 裏でも音量ボタンで操作する
+        LfCard {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Switch) {
+                            backgroundControl = !backgroundControl
+                            settings.backgroundControlEnabled = backgroundControl
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(text = "裏でも音量ボタンで操作する", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = backgroundControl,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = extra.off,
+                            uncheckedBorderColor = Color.Transparent,
+                        ),
+                    )
+                }
+                Text(
+                    text = "別のアプリを見ているときの操作です。音量−：ポインターの表示／非表示、音量＋：次へ（すばやく 2 回で前へ）。" +
+                        "常駐サービスが OFF のときは使えません",
                     fontSize = 12.sp,
                     color = extra.mute,
                 )
