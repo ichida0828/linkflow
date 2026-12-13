@@ -11,7 +11,6 @@ import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -26,7 +25,7 @@ import android.os.VibratorManager
  * 1. 無音の音声を流して「メディア音量」を操作対象にする（オーディオフォーカスは取らないので他のアプリは止まらない）。
  * 2. メディア音量を真ん中に合わせておき、音量ボタンで変わったら上がった／下がったを判定して、すぐ真ん中に戻す。
  * 3. 終わったら元の音量に戻す。
- * 押下は「押した」しか分からないため、判定は [BackgroundVolumeGesture] に任せる。
+ * 音量変化の通知は約 0.5 秒遅れて最新の 1 件にまとめて届くため、変化した段数で判定する（[BackgroundVolumeGesture.actionsForSteps]）。
  */
 class PresentationBackgroundSession(
     private val context: Context,
@@ -48,9 +47,7 @@ class PresentationBackgroundSession(
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private val gesture = BackgroundVolumeGesture()
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val tickRunnable = Runnable { dispatch(gesture.tick(SystemClock.uptimeMillis())) }
 
     private var running = false
     private var baseline = -1
@@ -61,7 +58,6 @@ class PresentationBackgroundSession(
     @Synchronized
     fun start(): Boolean {
         if (running) return true
-        gesture.reset()
         return runCatching {
             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val base = baselineFor(max)
@@ -101,8 +97,6 @@ class PresentationBackgroundSession(
 
     private fun cleanUp() {
         running = false
-        handler.removeCallbacks(tickRunnable)
-        gesture.reset()
         receiver?.let { r -> runCatching { context.unregisterReceiver(r) } }
         receiver = null
         track?.let { t ->
@@ -148,19 +142,11 @@ class PresentationBackgroundSession(
     private fun onVolumeChanged(value: Int) {
         val base = synchronized(this) { if (running) baseline else -1 }
         if (base < 0 || value == base) return // 自分で戻したときの通知は無視
-        val direction = directionOf(base, value)
         // すぐ真ん中に戻して、次の押下も判定できるようにする
         runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, base, 0) }
-        dispatch(gesture.onAdjust(direction, SystemClock.uptimeMillis()))
-    }
-
-    private fun dispatch(actions: List<BackgroundVolumeGesture.Action>) {
-        handler.removeCallbacks(tickRunnable)
-        // 保留中の「次へ」があれば、確定する時刻に tick する
-        gesture.pendingFlushAtMs()?.let { at ->
-            handler.postDelayed(tickRunnable, (at - SystemClock.uptimeMillis()).coerceAtLeast(1L))
+        BackgroundVolumeGesture.actionsForSteps(value - base).forEach { action ->
+            handler.post { runCatching { onAction(action) } }
         }
-        actions.forEach { runCatching { onAction(it) } }
     }
 
     /** 画面を見ずに状態が分かるよう、ごく短く振動する。ON は 1 回、OFF は 2 回、次へ・前へは 1 回 */

@@ -20,6 +20,21 @@ class BackgroundVolumeGesture(
     companion object {
         const val DEFAULT_REPEAT_GAP_MS = 100L
         const val DEFAULT_DOUBLE_PRESS_MS = 350L
+
+        /**
+         * 裏での音量ボタンの操作を、まとめて届いた音量の変化量（段数）から決める。
+         * Android は裏にいるアプリへの音量変化の通知を約 0.5 秒遅らせ、その間の変化を最新の 1 件にまとめる
+         * （2026-12-13 Xperia・Android 16 の実機で確認）。そのため押した時刻ではなく、まとめて届いた段数で判定する。
+         * - 下がった（負）：押した回数が奇数ならポインターの表示／非表示を切り替え（偶数なら元に戻るので何もしない）
+         * - 1 段上がった：次へ
+         * - 2 段以上上がった（約 0.5 秒以内に 2 回以上押した）：前へ
+         */
+        fun actionsForSteps(steps: Int): List<Action> = when {
+            steps < 0 -> if ((-steps) % 2 == 1) listOf(Action.TOGGLE_POINTER) else emptyList()
+            steps == 1 -> listOf(Action.NEXT)
+            steps >= 2 -> listOf(Action.PREV)
+            else -> emptyList()
+        }
     }
 
     private var lastDownMs: Long? = null
