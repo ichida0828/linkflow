@@ -17,7 +17,6 @@ import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.LaserPointerTracker
 import app.linkflow.android.data.PcScreenViewerClient
-import app.linkflow.android.data.PresentationBackgroundSession
 import app.linkflow.android.data.PresentationController
 import app.linkflow.android.data.PresentationSettings
 import app.linkflow.android.data.PowerProfile
@@ -26,6 +25,7 @@ import app.linkflow.android.data.TlsHelper
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.service.LinkFlowService
 import app.linkflow.android.ui.DocumentScannerActivity
+import app.linkflow.android.ui.PresentationOverlay
 
 /**
  * アプリ全体の共有コンポーネントを保持する Application クラス。
@@ -107,16 +107,20 @@ class LinkFlowApp : Application() {
             authStore = authStore,
             pcClient = pcClient,
         )
+        val presentationSettings = PresentationSettings(this)
         presentationController = PresentationController(
             pcClient = pcClient,
-            settings = PresentationSettings(this),
+            settings = presentationSettings,
             isPaired = { authStore.isPaired() },
             tracker = LaserPointerTracker(this) { dx, dy ->
                 pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.LaserMove(dx, dy))
             },
-            backgroundSession = PresentationBackgroundSession(this) { action ->
-                presentationController.handleBackgroundAction(action)
-            },
+            backgroundUi = PresentationOverlay(
+                context = this,
+                settings = presentationSettings,
+                onPointer = { pressed -> presentationController.setOverlayPointerPressed(pressed) },
+                onSlide = { next -> presentationController.sendOverlaySlide(next) },
+            ),
             // 「次へ」の 2 回押し待ちの確定は main Looper で行う
             scheduler = { delayMs, task ->
                 val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -128,7 +132,7 @@ class LinkFlowApp : Application() {
     }
 
     /**
-     * 発表の画面を開いたままアプリが裏に回ったとき、音量ボタンでの裏の操作を始める。始められたら true。
+     * 発表の画面を開いたままアプリが裏に回ったとき、別のアプリの上に操作ボタンを重ねる。始められたら true。
      * 裏でセンサーを使い続けるには常駐サービス（フォアグラウンド）が要るため、
      * 「常駐サービス」設定が OFF のときは始めない（OFF の設定を勝手に上書きしない）。
      */

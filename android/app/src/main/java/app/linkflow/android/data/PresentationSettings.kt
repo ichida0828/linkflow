@@ -21,7 +21,9 @@ class PresentationSettings(
         private const val KEY_PREV = "key_prev"
         private const val KEY_DISPLAY = "display_target"
         private const val KEY_SENSITIVITY_DEG = "sensitivity_deg"
-        private const val KEY_BACKGROUND_CONTROL = "background_control"
+        private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        private const val KEY_OVERLAY_Y = "overlay_y_fraction"
+        private const val KEY_OVERLAY_LEFT = "overlay_on_left"
         const val DISPLAY_EXTERNAL = "external"
         const val DISPLAY_PRIMARY = "primary"
     }
@@ -60,8 +62,18 @@ class PresentationSettings(
         get() = LaserMath.clampSensitivity(prefs.getFloat(KEY_SENSITIVITY_DEG, LaserMath.DEFAULT_SENSITIVITY_DEG))
         set(value) = prefs.edit().putFloat(KEY_SENSITIVITY_DEG, LaserMath.clampSensitivity(value)).apply()
 
-    /** LinkFlow が裏にいる間も音量ボタンで操作するか（既定 ON） */
-    var backgroundControlEnabled: Boolean
-        get() = prefs.getBoolean(KEY_BACKGROUND_CONTROL, true)
-        set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_CONTROL, value).apply()
+    /** 発表の画面を開いたまま裏に回ったとき、別のアプリの上に操作ボタンを重ねるか（既定 ON） */
+    var overlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_OVERLAY_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, value).apply()
+
+    /** 重ねたボタンの高さ（画面の高さに対する割合 0〜1） */
+    var overlayYFraction: Float
+        get() = OverlayPlacement.clampFraction(prefs.getFloat(KEY_OVERLAY_Y, OverlayPlacement.DEFAULT_Y_FRACTION))
+        set(value) = prefs.edit().putFloat(KEY_OVERLAY_Y, OverlayPlacement.clampFraction(value)).apply()
+
+    /** 重ねたボタンを左端に寄せるか（既定は右端） */
+    var overlayOnLeft: Boolean
+        get() = prefs.getBoolean(KEY_OVERLAY_LEFT, false)
+        set(value) = prefs.edit().putBoolean(KEY_OVERLAY_LEFT, value).apply()
 }

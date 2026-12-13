@@ -185,7 +185,7 @@ class LinkFlowService : Service() {
                 if (presentation) {
                     NotificationContent(
                         title = "発表モード中",
-                        detail = "音量−でポインター、音量＋で次へ（2 回で前へ）",
+                        detail = "画面の端のボタンで操作できます",
                         presentation = true,
                     )
                 } else {

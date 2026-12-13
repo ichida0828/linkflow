@@ -1,5 +1,8 @@
 package app.linkflow.android.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,7 +43,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,7 +88,18 @@ internal fun PresentationSection(
     var displayTarget by remember { mutableStateOf(settings.displayTarget) }
     var sensitivityDeg by remember { mutableFloatStateOf(settings.sensitivityDeg) }
     var showKeySettings by remember { mutableStateOf(false) }
-    var backgroundControl by remember { mutableStateOf(settings.backgroundControlEnabled) }
+    var overlayEnabled by remember { mutableStateOf(settings.overlayEnabled) }
+    val context = LocalContext.current
+    // 設定から戻ってきたら許可の状態を読み直す
+    var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) overlayAllowed = Settings.canDrawOverlays(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // 画面を開いている間だけ本体ボタンを受け取り、画面を消さない（消えると本体ボタンが届かない）。
     // 離れるときは必ずポインターを止める（controller.setScreenOpen(false) が laser_stop まで行う）
@@ -284,7 +302,7 @@ internal fun PresentationSection(
             }
         }
 
-        // 裏でも音量ボタンで操作する
+        // 別のアプリの上に操作ボタンを重ねる
         LfCard {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -294,15 +312,15 @@ internal fun PresentationSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(role = Role.Switch) {
-                            backgroundControl = !backgroundControl
-                            settings.backgroundControlEnabled = backgroundControl
+                            overlayEnabled = !overlayEnabled
+                            settings.overlayEnabled = overlayEnabled
                         },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(text = "裏でも音量ボタンで操作する", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(text = "別のアプリの上にボタンを表示する", fontSize = 15.sp, modifier = Modifier.weight(1f))
                     Switch(
-                        checked = backgroundControl,
+                        checked = overlayEnabled,
                         onCheckedChange = null,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
@@ -314,11 +332,34 @@ internal fun PresentationSection(
                     )
                 }
                 Text(
-                    text = "別のアプリを見ているときの操作です。音量−：ポインターの表示／非表示、音量＋：次へ（すばやく 2 回で前へ）。" +
+                    text = "この画面を開いたまま原稿などのアプリに移ると、画面の端に操作ボタンが出ます。" +
+                        "丸いボタンを押している間ポインター、上下のボタンで前へ・次へ。上のつまみで位置を動かせます。" +
                         "常駐サービスが OFF のときは使えません",
                     fontSize = 12.sp,
                     color = extra.mute,
                 )
+                if (overlayEnabled && !overlayAllowed) {
+                    Text(
+                        text = "「他のアプリの上に重ねて表示」の許可が必要です",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    LfButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:" + context.packageName),
+                                    ),
+                                )
+                            }
+                        },
+                        description = "重ねて表示を許可する設定を開く",
+                    ) {
+                        LfButtonLabel("許可する")
+                    }
+                }
             }
         }
 

@@ -2,7 +2,7 @@ package app.linkflow.android.data
 
 /**
  * 画面表示中の本体ボタンの判定（Android に依存しない）。時刻はすべて引数で渡す。
- * 裏にいるときの音量ボタン操作（[BackgroundVolumeGesture]）と同じ感覚にそろえる。
+ * 音量−の短押しで出しっぱなし・長押しで押している間だけ、音量＋の 2 回押しで前へ。
  */
 
 /**
@@ -89,7 +89,7 @@ class DoublePressGesture(private val doublePressMs: Long = DEFAULT_DOUBLE_PRESS_
     enum class Action { NEXT, PREV }
 
     companion object {
-        const val DEFAULT_DOUBLE_PRESS_MS = BackgroundVolumeGesture.DEFAULT_DOUBLE_PRESS_MS
+        const val DEFAULT_DOUBLE_PRESS_MS = 350L
     }
 
     /** 1 回目の時刻（2 回目を待っている間だけ入る） */

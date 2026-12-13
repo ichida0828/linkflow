@@ -17,7 +17,7 @@ class PresentationController(
     val settings: PresentationSettings,
     private val isPaired: () -> Boolean,
     private val tracker: LaserPointerTracker,
-    private val backgroundSession: PresentationBackgroundSession? = null,
+    private val backgroundUi: PresentationBackgroundUi? = null,
     /** 「次へ」の 2 回押し待ちを確定するタイマー。delayMs 後に task を実行し、返した関数でキャンセルする（本番は main Looper の Handler） */
     private val scheduler: (delayMs: Long, task: Runnable) -> (() -> Unit) = { _, _ -> {} },
     /** 時刻（ミリ秒、単調増加）。テストで差し替える */
@@ -48,7 +48,7 @@ class PresentationController(
     private val _pointerActive = MutableStateFlow(false)
     val pointerActive: StateFlow<Boolean> = _pointerActive.asStateFlow()
 
-    /** LinkFlow が裏にいる間の音量ボタン操作を受け付けているか */
+    /** LinkFlow が裏にいる間、別のアプリの上にボタンを重ねて操作を受け付けているか */
     private val _backgroundActive = MutableStateFlow(false)
     val backgroundActive: StateFlow<Boolean> = _backgroundActive.asStateFlow()
 
@@ -57,7 +57,7 @@ class PresentationController(
 
     private val lock = Any()
     private var touchDown = false
-    private var bgPointerOn = false
+    private var overlayPointerDown = false
     private val pointerGesture = PointerPressGesture()
     private val nextGesture = DoublePressGesture()
     private var pendingCancel: (() -> Unit)? = null
@@ -82,7 +82,7 @@ class PresentationController(
     fun forceStop() {
         synchronized(lock) {
             touchDown = false
-            bgPointerOn = false
+            overlayPointerDown = false
             pointerGesture.clear()
         }
         refreshPointer()
@@ -92,7 +92,7 @@ class PresentationController(
     }
 
     private fun refreshPointer() {
-        val shouldBeActive = synchronized(lock) { touchDown || pointerGesture.isActive || bgPointerOn } && tracker.isSupported
+        val shouldBeActive = synchronized(lock) { touchDown || pointerGesture.isActive || overlayPointerDown } && tracker.isSupported
         if (shouldBeActive == _pointerActive.value) return
         _pointerActive.value = shouldBeActive
         if (shouldBeActive) {
@@ -113,16 +113,16 @@ class PresentationController(
 
     /**
      * 発表の画面を開いたままアプリが裏に回ったとき（MainActivity.onStop）に呼ぶ。
-     * 音量ボタンでの裏の操作を始められたら true。始められない（設定 OFF・未ペアリング・発表の画面でない）ときは false。
+     * 別のアプリの上に操作ボタンを重ねられたら true。始められない（設定 OFF・未許可・未ペアリング・発表の画面でない）ときは false。
      */
     fun startBackground(): Boolean {
-        val session = backgroundSession ?: return false
-        if (!_screenOpen.value || !settings.backgroundControlEnabled || !isPaired()) return false
+        val ui = backgroundUi ?: return false
+        if (!_screenOpen.value || !settings.overlayEnabled || !isPaired() || !ui.canShow()) return false
         if (_backgroundActive.value) return true
         // 画面側の押下状態は持ち越さない
         forceStop()
         _capturing.value = null
-        if (!session.start()) return false
+        if (!ui.show()) return false
         _backgroundActive.value = true
         return true
     }
@@ -131,37 +131,21 @@ class PresentationController(
     fun stopBackground() {
         if (!_backgroundActive.value) return
         _backgroundActive.value = false
-        backgroundSession?.stop()
+        backgroundUi?.hide()
         forceStop()
     }
 
-    /** 裏の音量ボタン操作。送れない（未ペアリング・未接続）ときは何もしない */
-    internal fun handleBackgroundAction(action: BackgroundVolumeGesture.Action) {
+    /** 重ねたボタンの「ポインター」を押した・離した。裏の操作中でなければ無視する */
+    fun setOverlayPointerPressed(pressed: Boolean) {
+        if (pressed && (!_backgroundActive.value || !isPaired())) return
+        synchronized(lock) { overlayPointerDown = pressed }
+        refreshPointer()
+    }
+
+    /** 重ねたボタンの「前へ」「次へ」。裏の操作中でなければ無視する */
+    fun sendOverlaySlide(next: Boolean) {
         if (!_backgroundActive.value || !isPaired()) return
-        when (action) {
-            BackgroundVolumeGesture.Action.TOGGLE_POINTER -> {
-                if (!tracker.isSupported) return
-                synchronized(lock) { bgPointerOn = !bgPointerOn }
-                refreshPointer()
-                backgroundSession?.vibrate(
-                    if (_pointerActive.value) {
-                        PresentationBackgroundSession.Vibe.POINTER_ON
-                    } else {
-                        PresentationBackgroundSession.Vibe.POINTER_OFF
-                    },
-                )
-            }
-            BackgroundVolumeGesture.Action.NEXT, BackgroundVolumeGesture.Action.PREV -> {
-                backgroundSession?.vibrate(PresentationBackgroundSession.Vibe.SLIDE)
-                runCatching {
-                    pcClient.sendRemoteInputAsync(
-                        Protocol.RemoteInputCommand.KeyPress(
-                            if (action == BackgroundVolumeGesture.Action.NEXT) "right" else "left",
-                        ),
-                    )
-                }
-            }
-        }
+        pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.KeyPress(if (next) "right" else "left"))
     }
 
     fun startCapture(action: PresentationAction) {
