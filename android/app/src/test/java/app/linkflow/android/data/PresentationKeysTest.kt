@@ -14,20 +14,19 @@ import org.junit.Test
 class PresentationKeysTest {
 
     @Test
-    fun defaults_volumeKeysAndOptionalShutter() {
-        val noCamera = PresentationKeys.defaultBindings(hasCameraKey = false)
-        assertEquals(NONE, noCamera.pointer)
-        assertEquals(KEYCODE_VOLUME_UP, noCamera.next)
-        assertEquals(KEYCODE_VOLUME_DOWN, noCamera.prev)
-        val withCamera = PresentationKeys.defaultBindings(hasCameraKey = true)
-        assertEquals(KEYCODE_CAMERA, withCamera.pointer)
+    fun defaults_matchBackgroundVolumeControl() {
+        // 裏の操作と同じ: 音量−＝ポインター、音量＋＝次へ、前へ＝割り当てなし
+        val d = PresentationKeys.defaultBindings()
+        assertEquals(KEYCODE_VOLUME_DOWN, d.pointer)
+        assertEquals(KEYCODE_VOLUME_UP, d.next)
+        assertEquals(NONE, d.prev)
     }
 
     @Test
     fun actionFor_mapsAssignedKeys() {
-        val b = PresentationKeys.defaultBindings(false)
+        val b = PresentationKeys.defaultBindings()
         assertEquals(PresentationAction.NEXT, PresentationKeys.actionFor(b, KEYCODE_VOLUME_UP))
-        assertEquals(PresentationAction.PREV, PresentationKeys.actionFor(b, KEYCODE_VOLUME_DOWN))
+        assertEquals(PresentationAction.POINTER, PresentationKeys.actionFor(b, KEYCODE_VOLUME_DOWN))
         assertNull(PresentationKeys.actionFor(b, 66))
         assertNull(PresentationKeys.actionFor(b, NONE))
         assertNull(PresentationKeys.actionFor(b, 0))
@@ -53,11 +52,11 @@ class PresentationKeysTest {
 
     @Test
     fun assign_movesKeyFromOtherAction() {
-        val b = PresentationKeys.defaultBindings(false)
+        val b = PresentationKeys.defaultBindings()
         val r = PresentationKeys.assign(b, PresentationAction.POINTER, KEYCODE_VOLUME_UP)
         assertEquals(KEYCODE_VOLUME_UP, r.pointer)
         assertEquals(NONE, r.next)
-        assertEquals(KEYCODE_VOLUME_DOWN, r.prev)
+        assertEquals(NONE, r.prev)
     }
 
     @Test
@@ -71,10 +70,10 @@ class PresentationKeysTest {
 
     @Test
     fun assign_none_justClears() {
-        val b = PresentationKeys.defaultBindings(true)
+        val b = PresentationKeys.defaultBindings()
         val r = PresentationKeys.assign(b, PresentationAction.NEXT, NONE)
         assertEquals(NONE, r.next)
-        assertEquals(KEYCODE_CAMERA, r.pointer)
+        assertEquals(KEYCODE_VOLUME_DOWN, r.pointer)
     }
 
     @Test

@@ -109,10 +109,7 @@ class LinkFlowApp : Application() {
         )
         presentationController = PresentationController(
             pcClient = pcClient,
-            settings = PresentationSettings(
-                this,
-                hasCameraKey = android.view.KeyCharacterMap.deviceHasKey(android.view.KeyEvent.KEYCODE_CAMERA),
-            ),
+            settings = PresentationSettings(this),
             isPaired = { authStore.isPaired() },
             tracker = LaserPointerTracker(this) { dx, dy ->
                 pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.LaserMove(dx, dy))
@@ -120,6 +117,13 @@ class LinkFlowApp : Application() {
             backgroundSession = PresentationBackgroundSession(this) { action ->
                 presentationController.handleBackgroundAction(action)
             },
+            // 「次へ」の 2 回押し待ちの確定は main Looper で行う
+            scheduler = { delayMs, task ->
+                val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                handler.postDelayed(task, delayMs)
+                ({ handler.removeCallbacks(task) })
+            },
+            clock = { android.os.SystemClock.uptimeMillis() },
         )
     }
 

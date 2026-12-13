@@ -18,8 +18,13 @@ class PresentationController(
     private val isPaired: () -> Boolean,
     private val tracker: LaserPointerTracker,
     private val backgroundSession: PresentationBackgroundSession? = null,
+    /** 「次へ」の 2 回押し待ちを確定するタイマー。delayMs 後に task を実行し、返した関数でキャンセルする（本番は main Looper の Handler） */
+    private val scheduler: (delayMs: Long, task: Runnable) -> (() -> Unit) = { _, _ -> {} },
+    /** 時刻（ミリ秒、単調増加）。テストで差し替える */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    enum class Haptic { POINTER, SLIDE }
+    /** POINTER: 表示した、POINTER_OFF: 出しっぱなしのポインターを押下で消した（短く 2 回）、SLIDE: 前へ/次へを送った */
+    enum class Haptic { POINTER, POINTER_OFF, SLIDE }
 
     // KeyEvent.ACTION_DOWN / ACTION_UP と同じ値（MainActivity から渡される action と比べる）
     companion object {
@@ -53,7 +58,9 @@ class PresentationController(
     private val lock = Any()
     private var touchDown = false
     private var bgPointerOn = false
-    private val keyState = PointerKeyState()
+    private val pointerGesture = PointerPressGesture()
+    private val nextGesture = DoublePressGesture()
+    private var pendingCancel: (() -> Unit)? = null
 
     /** 発表の画面が表示されたら true、離れたら false。離れるときはポインターを必ず止める */
     fun setScreenOpen(open: Boolean) {
@@ -76,13 +83,16 @@ class PresentationController(
         synchronized(lock) {
             touchDown = false
             bgPointerOn = false
-            keyState.clear()
+            pointerGesture.clear()
         }
         refreshPointer()
+        // 「次へ」の 2 回押し待ちが残っていれば、期限を待たず「次へ」として送る
+        dispatchNext(nextGesture.flushNow())
+        scheduleNextFlush()
     }
 
     private fun refreshPointer() {
-        val shouldBeActive = synchronized(lock) { touchDown || keyState.isActive || bgPointerOn } && tracker.isSupported
+        val shouldBeActive = synchronized(lock) { touchDown || pointerGesture.isActive || bgPointerOn } && tracker.isSupported
         if (shouldBeActive == _pointerActive.value) return
         _pointerActive.value = shouldBeActive
         if (shouldBeActive) {
@@ -168,9 +178,34 @@ class PresentationController(
         _capturing.value = null
     }
 
+    /** 本体ボタンの割り当てを初期設定（ポインター＝音量−、次へ＝音量＋、前へ＝割り当てなし）に戻す */
+    fun resetBindings() {
+        saveBindings(PresentationKeys.defaultBindings())
+        _capturing.value = null
+    }
+
     private fun saveBindings(value: KeyBindings) {
         settings.bindings = value
         _bindings.value = value
+        // 割り当てが変わったら 2 回押し待ちは打ち切る（保留中の「次へ」は送る）
+        dispatchNext(nextGesture.flushNow())
+        scheduleNextFlush()
+    }
+
+    private fun dispatchNext(actions: List<DoublePressGesture.Action>) {
+        actions.forEach { sendSlide(next = it == DoublePressGesture.Action.NEXT) }
+    }
+
+    /** 保留中の「次へ」があれば、確定する時刻に tick するタイマーを張り直す */
+    private fun scheduleNextFlush() {
+        pendingCancel?.invoke()
+        pendingCancel = null
+        val at = nextGesture.pendingFlushAtMs() ?: return
+        pendingCancel = scheduler((at - clock()).coerceAtLeast(1L)) {
+            pendingCancel = null
+            dispatchNext(nextGesture.tick(clock()))
+            scheduleNextFlush()
+        }
     }
 
     /**
@@ -197,17 +232,30 @@ class PresentationController(
         val mapped = PresentationKeys.actionFor(_bindings.value, keyCode) ?: return false
         when (mapped) {
             PresentationAction.POINTER -> {
-                if (action == ACTION_DOWN && repeatCount == 0) {
-                    synchronized(lock) { keyState.onKey(keyCode, down = true) }
+                // 繰り返し信号（repeatCount > 0）は無視する。短押し/長押しの判定は PointerPressGesture
+                val down = action == ACTION_DOWN && repeatCount == 0
+                if (down || action == ACTION_UP) {
+                    val wasActive = _pointerActive.value
+                    val result = synchronized(lock) { pointerGesture.onKey(keyCode, down, clock()) }
                     refreshPointer()
-                } else if (action == ACTION_UP) {
-                    synchronized(lock) { keyState.onKey(keyCode, down = false) }
-                    refreshPointer()
+                    // 出しっぱなしを押下で消したときは、裏と同じく短く 2 回振動する
+                    if (result.toggledOff && wasActive && !_pointerActive.value) {
+                        _haptics.tryEmit(Haptic.POINTER_OFF)
+                    }
                 }
             }
-            PresentationAction.NEXT, PresentationAction.PREV -> {
+            PresentationAction.PREV -> {
+                if (action == ACTION_DOWN && repeatCount == 0) sendSlide(next = false)
+            }
+            PresentationAction.NEXT -> {
                 if (action == ACTION_DOWN && repeatCount == 0) {
-                    sendSlide(mapped == PresentationAction.NEXT)
+                    if (_bindings.value.prev == PresentationKeys.NONE) {
+                        // 前へが割り当てなし: 350ms 以内の 2 回押しで前へ。1 回目は待ってから送る
+                        dispatchNext(nextGesture.onPress(clock()))
+                        scheduleNextFlush()
+                    } else {
+                        sendSlide(next = true)
+                    }
                 }
             }
         }

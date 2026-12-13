@@ -24,19 +24,20 @@ class PresentationSettingsTest {
 
     @Test
     fun defaults_whenNothingSaved() {
-        val s = PresentationSettings(prefs, hasCameraKey = true)
-        assertEquals(PresentationKeys.defaultBindings(true), s.bindings)
+        val s = PresentationSettings(prefs)
+        assertEquals(PresentationKeys.defaultBindings(), s.bindings)
         assertEquals("external", s.displayTarget)
         assertEquals(30f, s.sensitivityDeg, 0f)
+        assertEquals(PresentationKeys.NONE, s.bindings.prev)
     }
 
     @Test
     fun savedValues_persistAndNoneIsDistinctFromDefault() {
-        val s = PresentationSettings(prefs, hasCameraKey = false)
+        val s = PresentationSettings(prefs)
         s.bindings = KeyBindings(pointer = PresentationKeys.KEYCODE_FOCUS, next = PresentationKeys.NONE, prev = 93)
         s.displayTarget = "primary"
         s.sensitivityDeg = 45f
-        val again = PresentationSettings(prefs, hasCameraKey = false)
+        val again = PresentationSettings(prefs)
         assertEquals(PresentationKeys.KEYCODE_FOCUS, again.bindings.pointer)
         assertEquals(PresentationKeys.NONE, again.bindings.next) // 既定の音量＋に戻らない
         assertEquals(93, again.bindings.prev)
@@ -46,7 +47,7 @@ class PresentationSettingsTest {
 
     @Test
     fun sensitivity_isClampedToRange() {
-        val s = PresentationSettings(prefs, hasCameraKey = false)
+        val s = PresentationSettings(prefs)
         s.sensitivityDeg = 5f
         assertEquals(15f, s.sensitivityDeg, 0f)
         s.sensitivityDeg = 500f

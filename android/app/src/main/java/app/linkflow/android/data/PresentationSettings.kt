@@ -5,16 +5,13 @@ import android.content.SharedPreferences
 
 /**
  * 発表モードの設定（本体ボタンの割り当て・出す画面・感度）を SharedPreferences で保存する。
- * hasCameraKey は端末にシャッターボタンがあるか（既定の割り当てに使う）。
  */
 class PresentationSettings(
     private val prefs: SharedPreferences,
-    private val hasCameraKey: Boolean,
 ) {
 
-    constructor(context: Context, hasCameraKey: Boolean) : this(
+    constructor(context: Context) : this(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-        hasCameraKey,
     )
 
     companion object {
@@ -38,7 +35,7 @@ class PresentationSettings(
     /** 保存が無い操作は既定の割り当て。「割り当てなし」は NONE（-1）を保存して区別する */
     var bindings: KeyBindings
         get() {
-            val defaults = PresentationKeys.defaultBindings(hasCameraKey)
+            val defaults = PresentationKeys.defaultBindings()
             return KeyBindings(
                 pointer = prefs.getInt(KEY_POINTER, defaults.pointer),
                 next = prefs.getInt(KEY_NEXT, defaults.next),

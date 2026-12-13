@@ -2,7 +2,7 @@ package app.linkflow.android.data
 
 /** 発表モードで本体ボタンに割り当てる操作 */
 enum class PresentationAction(val label: String) {
-    POINTER("ポインター（押している間）"),
+    POINTER("ポインター"),
     NEXT("次へ"),
     PREV("前へ"),
 }
@@ -34,10 +34,14 @@ object PresentationKeys {
     const val KEYCODE_CAMERA = 27
     const val KEYCODE_FOCUS = 80
 
-    fun defaultBindings(hasCameraKey: Boolean): KeyBindings = KeyBindings(
-        pointer = if (hasCameraKey) KEYCODE_CAMERA else NONE,
+    /**
+     * 初期設定。裏にいるときの音量ボタン操作と同じ: 音量−＝ポインター、音量＋＝次へ、前へ＝割り当てなし
+     * （前へが割り当てなしのときは、次へをすばやく 2 回押すと前へになる）。シャッターは手動で割り当てる。
+     */
+    fun defaultBindings(): KeyBindings = KeyBindings(
+        pointer = KEYCODE_VOLUME_DOWN,
         next = KEYCODE_VOLUME_UP,
-        prev = KEYCODE_VOLUME_DOWN,
+        prev = NONE,
     )
 
     /** シャッターは半押しで FOCUS、全押しで CAMERA が届く */

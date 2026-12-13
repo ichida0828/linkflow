@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import app.linkflow.android.data.PresentationAction
 import app.linkflow.android.data.PresentationController
 import app.linkflow.android.data.PresentationKeys
@@ -99,13 +100,18 @@ internal fun PresentationSection(
     // 触覚フィードバック（押した瞬間・前へ/次へを送るたび）
     LaunchedEffect(controller) {
         controller.haptics.collect { kind ->
-            haptic.performHapticFeedback(
-                if (kind == PresentationController.Haptic.POINTER) {
-                    HapticFeedbackType.LongPress
-                } else {
-                    HapticFeedbackType.TextHandleMove
-                },
-            )
+            when (kind) {
+                PresentationController.Haptic.POINTER ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                // 出しっぱなしのポインターを消したときは、裏と同じく短く 2 回
+                PresentationController.Haptic.POINTER_OFF -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    delay(90)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+                PresentationController.Haptic.SLIDE ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
         }
     }
 
@@ -334,7 +340,7 @@ internal fun PresentationSection(
                 }
                 if (!showKeySettings) {
                     Text(
-                        text = "音量キーやシャッターボタンで、ポインター・前へ・次へを操作できます",
+                        text = "初期設定は 音量−：ポインター、音量＋：次へ（すばやく 2 回で前へ）。シャッターなどにも割り当てられます",
                         fontSize = 12.sp,
                         color = extra.mute,
                     )
@@ -342,6 +348,22 @@ internal fun PresentationSection(
                     PresentationAction.entries.forEach { action ->
                         KeyBindingRow(
                             action = action,
+                            hint = when (action) {
+                                PresentationAction.POINTER ->
+                                    "1 回押すと表示、もう 1 回で消す。長押しの間だけ表示も可"
+                                PresentationAction.NEXT ->
+                                    if (bindings.prev == PresentationKeys.NONE) {
+                                        "前へが割り当てなしのとき、2 回すばやく押すと前へ"
+                                    } else {
+                                        null
+                                    }
+                                PresentationAction.PREV ->
+                                    if (bindings.prev == PresentationKeys.NONE) {
+                                        "割り当てなしでも、次へを 2 回すばやく押すと前へになります"
+                                    } else {
+                                        null
+                                    }
+                            },
                             keyCode = bindings.keyFor(action),
                             waiting = capturing == action,
                             enabled = capturing == null || capturing == action,
@@ -349,6 +371,19 @@ internal fun PresentationSection(
                             onCancel = { controller.cancelCapture() },
                             onClear = { controller.clearBinding(action) },
                         )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "初期設定は 音量−：ポインター、音量＋：次へ、前へ：割り当てなし",
+                            fontSize = 12.sp,
+                            color = extra.mute,
+                            modifier = Modifier.weight(1f),
+                        )
+                        LfButton(
+                            onClick = { controller.resetBindings() },
+                            enabled = capturing == null,
+                            height = 36.dp,
+                        ) { LfButtonLabel("初期設定に戻す", size = 13) }
                     }
                 }
             }
@@ -359,6 +394,7 @@ internal fun PresentationSection(
 @Composable
 private fun KeyBindingRow(
     action: PresentationAction,
+    hint: String?,
     keyCode: Int,
     waiting: Boolean,
     enabled: Boolean,
@@ -376,6 +412,9 @@ private fun KeyBindingRow(
                     fontSize = 13.sp,
                     color = extra.mute,
                 )
+                if (hint != null) {
+                    Text(text = hint, fontSize = 12.sp, color = extra.mute)
+                }
             }
             if (!waiting) {
                 LfButton(onClick = onStart, enabled = enabled, height = 36.dp) {
