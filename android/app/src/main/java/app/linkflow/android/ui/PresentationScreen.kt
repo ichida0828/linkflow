@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -114,6 +115,9 @@ internal fun PresentationSection(
     }
 
     LaunchedEffect(pointerActive) { onPointerBusyChange(pointerActive) }
+
+    // Android 16（targetSdk 36）以降は「戻る」が KeyEvent として届かないため、割り当て待ちの取り消しはここで受ける
+    BackHandler(enabled = capturing != null) { controller.cancelCapture() }
 
     // 触覚フィードバック（押した瞬間・前へ/次へを送るたび）
     LaunchedEffect(controller) {

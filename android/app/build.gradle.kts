@@ -31,14 +31,14 @@ val signingProps: Map<String, String>? = run {
 
 android {
     namespace = "app.linkflow.android"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.linkflow.android"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 209
-        versionName = "2.0.9"
+        targetSdk = 36
+        versionCode = 210
+        versionName = "2.0.10"
         // 画面は日本語のみなので、不要な他言語リソースを省く
         resourceConfigurations += listOf("ja", "en")
     }
