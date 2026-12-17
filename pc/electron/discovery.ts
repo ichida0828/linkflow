@@ -271,13 +271,35 @@ export function shouldRedetectGateway(input: {
 }
 
 export interface DiscoveryOptions {
-  /** スマートフォンと WebSocket 接続中か（接続中はノック間隔を延ばす） */
-  isWsConnected?: () => boolean;
+  /** スマートフォンと WebSocket 接続中か（接続中はノック間隔を延ばす）。deviceId は端末ごとの判定用 */
+  isWsConnected?: (deviceId?: string) => boolean;
   /** PC がバッテリー駆動中か（駆動中はノック間隔を延ばす） */
   isOnBattery?: () => boolean;
   /** テスト用: ゲートウェイ検出関数の差し替え */
   gatewayDetector?: () => Promise<string | null>;
   now?: () => number;
+}
+
+/** 端末ごとの到達状態（複数端末では端末ごとに独立して管理する） */
+interface DeviceReach {
+  activeHost: string | null;
+  androidReachable: boolean;
+  lastKnockAt: number | null;
+  resolvedTransport: TransportType | null;
+  consecutiveFailures: number;
+  /** 直近でノックを試した時刻（次の予定の判定用） */
+  lastAttemptAt: number;
+}
+
+function createDeviceReach(): DeviceReach {
+  return {
+    activeHost: null,
+    androidReachable: false,
+    lastKnockAt: null,
+    resolvedTransport: null,
+    consecutiveFailures: 0,
+    lastAttemptAt: 0
+  };
 }
 
 export interface DiscoveryEvents {
@@ -296,7 +318,7 @@ export interface DiscoveryEvents {
  */
 export class DiscoveryManager {
   private readonly security: SecurityManager;
-  private readonly getClient: () => AndroidHttpsClient | null;
+  private readonly getClient: (deviceId?: string) => AndroidHttpsClient | null;
   private readonly events: DiscoveryEvents;
 
   private bonjour: Bonjour | null = null;
@@ -309,20 +331,17 @@ export class DiscoveryManager {
   private readonly options: DiscoveryOptions;
   private gatewayDetectedAt: number | null = null;
   private gatewayIpKey: string | null = null;
-  private consecutiveKnockFailures = 0;
   private lastHostIpKey = '';
 
   private pcHosts: string[] = [];
   private tetheringGatewayIp: string | null = null;
-  private activeHost: string | null = null;
-  private androidReachable = false;
-  private lastKnockAt: number | null = null;
-  private resolvedTransport: TransportType | null = null;
+  /** 端末ごとの到達状態（キーは deviceId） */
+  private readonly reach = new Map<string, DeviceReach>();
   private lastEmittedStateKey: string | null = null;
 
   constructor(
     security: SecurityManager,
-    getClient: () => AndroidHttpsClient | null,
+    getClient: (deviceId?: string) => AndroidHttpsClient | null,
     events: DiscoveryEvents = {},
     options: DiscoveryOptions = {}
   ) {
@@ -332,15 +351,49 @@ export class DiscoveryManager {
     this.events = events;
   }
 
-  getNetworkSnapshot() {
+  /** ペアリング済みの全端末（security が複数端末に未対応のモックなら、単一端末として扱う） */
+  private listDevices(): PairedDeviceInfo[] {
+    const multi = (this.security as Partial<SecurityManager>).getPairedDevices;
+    if (typeof multi === 'function') {
+      return multi.call(this.security);
+    }
+    const single = this.security.getPairedDevice();
+    return single ? [single] : [];
+  }
+
+  private activeDeviceId(): string | null {
+    return this.security.getPairedDevice()?.deviceId ?? null;
+  }
+
+  private getReach(deviceId: string | null | undefined): DeviceReach {
+    const id = deviceId ?? this.activeDeviceId();
+    if (!id) return createDeviceReach();
+    let entry = this.reach.get(id);
+    if (!entry) {
+      entry = createDeviceReach();
+      this.reach.set(id, entry);
+    }
+    return entry;
+  }
+
+  /** 端末ごとの到達状態のスナップショット（deviceId 省略時はアクティブ端末） */
+  getNetworkSnapshot(deviceId?: string) {
+    const r = this.getReach(deviceId);
     return {
       pcHosts: [...this.pcHosts],
       tetheringGatewayIp: this.tetheringGatewayIp,
-      activeHost: this.activeHost,
-      androidReachable: this.androidReachable,
-      lastKnockAt: this.lastKnockAt,
-      resolvedTransport: this.resolvedTransport
+      activeHost: r.activeHost,
+      androidReachable: r.androidReachable,
+      lastKnockAt: r.lastKnockAt,
+      resolvedTransport: r.resolvedTransport
     };
+  }
+
+  /** ペアリングを解除した端末の状態を捨てる */
+  forgetDevice(deviceId: string): void {
+    if (this.reach.delete(deviceId)) {
+      this.emitStatus();
+    }
   }
 
   /**
@@ -352,7 +405,7 @@ export class DiscoveryManager {
     const nextIpKey = [...this.pcHosts].sort().join(',');
     if (this.lastHostIpKey !== nextIpKey) {
       this.lastHostIpKey = nextIpKey;
-      this.consecutiveKnockFailures = 0;
+      for (const r of this.reach.values()) r.consecutiveFailures = 0;
     }
     return { pcHosts: [...this.pcHosts] };
   }
@@ -429,35 +482,70 @@ export class DiscoveryManager {
     this.gatewayIpKey = ipKey;
   }
 
-  /** 現在の状態に応じた次回ノック予定間隔（ms・主にテスト用） */
-  getCurrentKnockIntervalMs(): number {
+  /** 端末ごとの次回ノック予定間隔（ms） */
+  private getKnockIntervalMsFor(deviceId: string | null): number {
     return resolveNextKnockIntervalMs({
-      isWsConnected: Boolean(this.options.isWsConnected?.()),
-      consecutiveFailures: this.consecutiveKnockFailures,
+      isWsConnected: Boolean(this.options.isWsConnected?.(deviceId ?? undefined)),
+      consecutiveFailures: this.getReach(deviceId).consecutiveFailures,
       onBattery: Boolean(this.options.isOnBattery?.())
     });
+  }
+
+  /** 現在の状態に応じた次回ノック予定間隔（ms・アクティブ端末の分。主にテスト用） */
+  getCurrentKnockIntervalMs(): number {
+    return this.getKnockIntervalMsFor(this.activeDeviceId());
+  }
+
+  /** 全端末のうち、いちばん早い予定の間隔（端末が無ければ既定の間隔） */
+  private getNextTimerDelayMs(): number {
+    const devices = this.listDevices();
+    if (devices.length === 0) return this.getCurrentKnockIntervalMs();
+    return Math.min(...devices.map((d) => this.getKnockIntervalMsFor(d.deviceId)));
   }
 
   /** 接続状態に応じた間隔で次回ノックを予約する（自己再スケジュール） */
   private scheduleNextKnock(): void {
     if (!this.running || this.paused) return;
     if (this.knockTimer) clearTimeout(this.knockTimer);
-    const interval = this.getCurrentKnockIntervalMs();
+    const interval = this.getNextTimerDelayMs();
     this.knockTimer = setTimeout(() => {
       this.knockTimer = null;
-      void this.knockOnce(this.knockPort).finally(() => this.scheduleNextKnock());
+      void this.knockDueDevices(this.knockPort).finally(() => this.scheduleNextKnock());
     }, interval);
   }
 
-  /** WS 切断時などに即座にノックして、以降の予約を引き直す */
-  kick(): void {
+  /** 予定の時刻が来た端末だけノックする（接続済みの端末の間隔は延びたまま保つ） */
+  private async knockDueDevices(pcPort: number): Promise<boolean> {
+    const now = Date.now();
+    const due = this.listDevices().filter((d) => {
+      const r = this.getReach(d.deviceId);
+      // タイマーの誤差を見込んで 50ms 手前から「予定時刻」とみなす
+      return now - r.lastAttemptAt >= this.getKnockIntervalMsFor(d.deviceId) - 50;
+    });
+    if (due.length === 0) return false;
+    return this.knockDevices(
+      due.map((d) => d.deviceId),
+      pcPort
+    );
+  }
+
+  /**
+   * WS 切断時などに即座にノックして、以降の予約を引き直す。
+   * deviceId を渡すと、その端末だけを（失敗回数を戻して）すぐ探し直す。
+   */
+  kick(deviceId?: string): void {
     if (!this.running || this.paused) return;
-    this.consecutiveKnockFailures = 0;
+    if (deviceId) {
+      this.getReach(deviceId).consecutiveFailures = 0;
+    } else {
+      for (const r of this.reach.values()) r.consecutiveFailures = 0;
+    }
     if (this.knockTimer) {
       clearTimeout(this.knockTimer);
       this.knockTimer = null;
     }
-    void this.knockOnce(this.knockPort).finally(() => this.scheduleNextKnock());
+    const task = deviceId ? this.knockDevice(deviceId, this.knockPort) : this.knockOnce(this.knockPort);
+    void task.finally(() => this.scheduleNextKnock());
   }
 
   /** スリープ時などにノックタイマーを一時停止する（mDNS や稼働状態自体は維持）。 */
@@ -473,7 +561,7 @@ export class DiscoveryManager {
   resume(): void {
     if (!this.running || !this.paused) return;
     this.paused = false;
-    this.consecutiveKnockFailures = 0;
+    for (const r of this.reach.values()) r.consecutiveFailures = 0;
     this.kick();
   }
 
@@ -484,7 +572,7 @@ export class DiscoveryManager {
       clearInterval(this.networkWatchTimer);
       this.networkWatchTimer = null;
     }
-    this.consecutiveKnockFailures = 0;
+    for (const r of this.reach.values()) r.consecutiveFailures = 0;
     this.lastEmittedStateKey = null;
     if (this.knockTimer) {
       clearTimeout(this.knockTimer);
@@ -505,20 +593,57 @@ export class DiscoveryManager {
   }
 
   /**
-   * 優先順位（LAN → テザリング）に従って Android :51821 へ /api/knock を試行する。
+   * 優先順位（LAN → テザリング）に従って、ペアリング済みの全端末へ Android :51821 の /api/knock を試行する。
+   * 端末ごとに独立して試し、1 台でも到達できれば true。
    */
   async knockOnce(pcPort = PC_SERVER_PORT): Promise<boolean> {
+    return this.knockDevices(
+      this.listDevices().map((d) => d.deviceId),
+      pcPort
+    );
+  }
+
+  /** 指定した 1 台だけノックする（端末の追加直後などに使う） */
+  async knockDevice(deviceId: string, pcPort = PC_SERVER_PORT): Promise<boolean> {
+    return this.knockDevices([deviceId], pcPort);
+  }
+
+  private async knockDevices(deviceIds: string[], pcPort: number): Promise<boolean> {
     const { pcHosts } = this.refreshLocalHosts();
     await this.refreshGateway();
 
-    const paired = this.security.getPairedDevice();
-    const client = this.getClient();
-    if (!paired || !client) {
-      this.consecutiveKnockFailures = 0;
-      this.androidReachable = false;
-      this.activeHost = null;
-      this.resolvedTransport = null;
+    const all = this.listDevices();
+    // 解除された端末の状態を捨てる
+    for (const id of [...this.reach.keys()]) {
+      if (!all.some((d) => d.deviceId === id)) this.reach.delete(id);
+    }
+
+    if (all.length === 0) {
       this.emitStatus();
+      return false;
+    }
+
+    const targets = all.filter((d) => deviceIds.includes(d.deviceId));
+    const results = await Promise.all(
+      targets.map((device) => this.knockSingle(device, pcHosts, pcPort))
+    );
+    this.emitStatus();
+    return results.some(Boolean);
+  }
+
+  private async knockSingle(
+    paired: PairedDeviceInfo,
+    pcHosts: string[],
+    pcPort: number
+  ): Promise<boolean> {
+    const r = this.getReach(paired.deviceId);
+    r.lastAttemptAt = Date.now();
+    const client = this.getClient(paired.deviceId);
+    if (!client) {
+      r.consecutiveFailures = 0;
+      r.androidReachable = false;
+      r.activeHost = null;
+      r.resolvedTransport = null;
       return false;
     }
 
@@ -531,12 +656,11 @@ export class DiscoveryManager {
       try {
         const res = await client.knock(candidate.host, paired.androidPort, pcHosts, pcPort);
         if (res.ok) {
-          this.consecutiveKnockFailures = 0;
-          this.activeHost = candidate.host;
-          this.androidReachable = true;
-          this.lastKnockAt = Date.now();
-          this.resolvedTransport = candidate.transport;
-          this.emitStatus();
+          r.consecutiveFailures = 0;
+          r.activeHost = candidate.host;
+          r.androidReachable = true;
+          r.lastKnockAt = Date.now();
+          r.resolvedTransport = candidate.transport;
           return true;
         }
       } catch {
@@ -544,20 +668,22 @@ export class DiscoveryManager {
       }
     }
 
-    this.consecutiveKnockFailures++;
-    this.androidReachable = false;
-    this.activeHost = null;
-    this.resolvedTransport = null;
-    this.emitStatus();
+    r.consecutiveFailures++;
+    r.androidReachable = false;
+    r.activeHost = null;
+    r.resolvedTransport = null;
     return false;
   }
 
   /**
-   * Android へファイルを送信・写真取得する際に使う直結最優先ホストを返す。
+   * Android へファイルを送信・写真取得する際に使う直結最優先ホストを返す（deviceId 省略時はアクティブ端末）。
    */
-  resolveBestTargetHost(): string | null {
-    if (this.activeHost) return this.activeHost;
-    const paired = this.security.getPairedDevice();
+  resolveBestTargetHost(deviceId?: string): string | null {
+    const r = this.getReach(deviceId);
+    if (r.activeHost) return r.activeHost;
+    const paired = deviceId
+      ? this.listDevices().find((d) => d.deviceId === deviceId)
+      : this.security.getPairedDevice();
     if (!paired) return null;
     const candidates = buildAndroidHostCandidates({
       lastLanIp: paired.lastLanIp,
@@ -568,12 +694,20 @@ export class DiscoveryManager {
 
   private emitStatus(): void {
     const snapshot = this.getNetworkSnapshot();
+    const activeId = this.activeDeviceId();
+    // アクティブ以外の端末の状態が変わったときも通知できるよう、鍵に含める
+    const othersKey = [...this.reach.entries()]
+      .filter(([id]) => id !== activeId)
+      .map(([id, r]) => `${id}:${r.androidReachable ? 1 : 0}:${r.activeHost ?? ''}:${r.resolvedTransport ?? ''}`)
+      .sort()
+      .join(';');
     const stateKey = [
       snapshot.androidReachable ? '1' : '0',
       snapshot.activeHost ?? '',
       snapshot.resolvedTransport ?? '',
       snapshot.tetheringGatewayIp ?? '',
-      snapshot.pcHosts.join(',')
+      snapshot.pcHosts.join(','),
+      ...(othersKey ? [othersKey] : [])
     ].join('|');
     if (this.lastEmittedStateKey === stateKey) {
       return;

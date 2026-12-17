@@ -1,0 +1,52 @@
+# Microsoft Store 向け MSIX（appx ターゲット）のパッケージ設定。
+# 使い方: npm run pack:store（先に electron-builder が必要: npm i -D electron-builder）
+#
+# ★ Partner Center で取得した値に置き換えるまで、Store には提出できない（下の <...> の部分）。
+#    - identityName        : Partner Center「製品 ID」の「パッケージ ID／名前（Identity Name）」
+#    - publisher           : 同「発行元（Publisher）」。CN=... の形をそのまま入れる
+#    - publisherDisplayName: 同「発行元の表示名」
+# 値の照合の決まり（予約済みアプリの Identity と一致が必要か）は未確認。
+#
+# Store 版には β版機能（ADB・scrcpy）を同梱しない。pc/bin/ は files に含めない。
+appId: app.linkflow.pc
+productName: LinkFlow
+copyright: LinkFlow
+
+directories:
+  output: release-store
+  buildResources: build-store
+
+# Store 版のビルド成果物（npm run build:store の出力）だけを入れる。
+# bin/（scrcpy・adb）は含めない。main は Store 版の出力へ差し替える
+files:
+  - dist-store/**
+  - dist-electron-store/**
+  - assets/**
+  - package.json
+  - "!**/*.map"
+extraMetadata:
+  main: dist-electron-store/main.js
+
+win:
+  icon: assets/icon.ico
+  target:
+    - target: appx
+      arch:
+        - x64
+
+appx:
+  identityName: "<PARTNER_CENTER_IDENTITY_NAME>"
+  publisher: "CN=<PARTNER_CENTER_PUBLISHER_ID>"
+  publisherDisplayName: "<PARTNER_CENTER_PUBLISHER_DISPLAY_NAME>"
+  applicationId: LinkFlow
+  displayName: LinkFlow
+  languages:
+    - ja-JP
+    - en-US
+  backgroundColor: "#000000"
+  showNameOnTiles: false
+  # ログイン時起動（windows.startupTask）を manifest に入れる。
+  # MSIX では app.setLoginItemSettings が効かないという報告があるため（実行時の切り替えは未対応・要確認）
+  addAutoLaunchExtension: true
+  # 受信用のファイアウォール規則（desktop2:FirewallRules）を manifest に入れる
+  customExtensionsPath: build-store/appx-extensions.xml

@@ -1,0 +1,12 @@
+<!--
+  AppxManifest.xml の <Application><Extensions> に追加する拡張（electron-builder の customExtensionsPath）。
+  LinkFlow は PC 側で TCP 51820 を待ち受け（スマホからの接続・ペアリング）、mDNS で告知する（UDP 5353）。
+  宣言しないと、初回にファイアウォールの許可ダイアログが出るという報告がある（msix.md の調査）。
+  ※ 実機の MSIX で動作確認していない（未確認）。Executable は electron-builder が配置する app\<製品名>.exe を想定。
+-->
+<desktop2:Extension Category="windows.firewallRules" xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2">
+  <desktop2:FirewallRules Executable="app\LinkFlow.exe">
+    <desktop2:Rule Direction="in" IPProtocol="TCP" LocalPortMin="51820" LocalPortMax="51820" Profile="all" />
+    <desktop2:Rule Direction="in" IPProtocol="UDP" LocalPortMin="5353" LocalPortMax="5353" Profile="all" />
+  </desktop2:FirewallRules>
+</desktop2:Extension>

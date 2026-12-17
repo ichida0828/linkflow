@@ -11,18 +11,20 @@ import java.util.UUID
 import javax.net.ssl.SSLServerSocketFactory
 
 /**
- * Android 側ローカル HTTPS サーバー（既定ポート 51821）。
+ * Android 側ローカル HTTPS サーバー（ポートは版ごと。git 版 51821 / play 版 51822）。
  * /api/health を除く全エンドポイントで Authorization: Bearer <authToken> 認証を要求する。
+ * 登録済みの全 PC のトークンを受け付け（定数時間で比較）、どの PC からかを特定して knock に伝える。
  */
 class LocalHttpServer(
     port: Int = Protocol.ANDROID_PORT,
     private val sslServerSocketFactory: SSLServerSocketFactory? = null,
-    private val authTokenProvider: () -> String?,
+    /** 登録済みの全 PC の pcId → authToken */
+    private val pcTokensProvider: () -> Map<String, String>,
     private val deviceIdProvider: () -> String,
     private val deviceNameProvider: () -> String,
     private val isMeteredProvider: () -> Boolean,
     private val photoProvider: PhotoProvider,
-    private val onKnock: (pcHosts: List<String>, pcPort: Int, remoteIp: String?) -> Unit,
+    private val onKnock: (pcId: String, pcHosts: List<String>, pcPort: Int, remoteIp: String?) -> Unit,
     private val onUpload: (
         transferId: String,
         fileName: String,
@@ -86,12 +88,11 @@ class LocalHttpServer(
                 return handleHealth()
             }
 
-            if (!isAuthorized(session)) {
-                return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
-            }
+            val authorizedPcId = authenticatePc(session)
+                ?: return jsonError(Response.Status.UNAUTHORIZED, "unauthorized")
 
             when {
-                method == Method.POST && uri == "/api/knock" -> handleKnock(session)
+                method == Method.POST && uri == "/api/knock" -> handleKnock(session, authorizedPcId)
                 method == Method.POST && uri == "/api/upload" -> handleUpload(session)
                 method == Method.POST && uri == "/api/open-url" -> handleOpenUrl(session)
                 method == Method.POST && uri == "/api/clipboard" -> handleClipboard(session)
@@ -128,7 +129,7 @@ class LocalHttpServer(
         return jsonOk(payload)
     }
 
-    private fun handleKnock(session: IHTTPSession): Response {
+    private fun handleKnock(session: IHTTPSession, pcId: String): Response {
         val bodyText = readBodyText(session)
         val json = if (bodyText.isBlank()) JSONObject() else JSONObject(bodyText)
         val req = Protocol.KnockRequest.fromJson(json)
@@ -138,7 +139,7 @@ class LocalHttpServer(
             req.pcHosts.forEach { if (it !in this) add(it) }
             if (remoteIp != null && remoteIp !in this) add(remoteIp)
         }
-        onKnock(mergedHosts, req.pcPort, remoteIp)
+        onKnock(pcId, mergedHosts, req.pcPort, remoteIp)
 
         val port = listeningPort.takeIf { it > 0 } ?: Protocol.ANDROID_PORT
         val res = Protocol.KnockResponse(
@@ -350,17 +351,24 @@ class LocalHttpServer(
         }
     }
 
-    private fun isAuthorized(session: IHTTPSession): Boolean {
-        val expected = authTokenProvider()?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        val authHeader = headerIgnoreCase(session.headers, "authorization") ?: return false
+    /**
+     * Bearer トークンから送ってきた PC の pcId を返す（認証できなければ null）。
+     * 全 PC のトークンを打ち切らずに定数時間で比較する。
+     */
+    private fun authenticatePc(session: IHTTPSession): String? {
+        val authHeader = headerIgnoreCase(session.headers, "authorization") ?: return null
         val prefix = "Bearer "
-        if (!authHeader.startsWith(prefix, ignoreCase = true)) return false
+        if (!authHeader.startsWith(prefix, ignoreCase = true)) return null
         val provided = authHeader.substring(prefix.length).trim()
-        if (provided.isEmpty()) return false
-        return MessageDigest.isEqual(
-            provided.toByteArray(StandardCharsets.UTF_8),
-            expected.toByteArray(StandardCharsets.UTF_8),
-        )
+        if (provided.isEmpty()) return null
+        val providedBytes = provided.toByteArray(StandardCharsets.UTF_8)
+        var matched: String? = null
+        for ((pcId, token) in pcTokensProvider()) {
+            val expected = token.trim().toByteArray(StandardCharsets.UTF_8)
+            val same = expected.isNotEmpty() && MessageDigest.isEqual(providedBytes, expected)
+            if (same && matched == null) matched = pcId
+        }
+        return matched
     }
 
     private fun readBodyText(session: IHTTPSession): String {

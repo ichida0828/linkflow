@@ -7,7 +7,7 @@ PC（Windows / Electron）とスマホ（Android / Kotlin）間で厳密に一�
 | 役割 | プロトコル | ポート | バインド |
 |---|---|---|---|
 | PC 側サーバー | HTTPS + WSS | `51820` | `0.0.0.0` |
-| Android 側サーバー | HTTPS | `51821` | `0.0.0.0` |
+| Android 側サーバー | HTTPS | `51821`（Git 版）／`51822`（公開版） | `0.0.0.0` |
 
 ## 2. TLS・証明書ピンニング・認証
 
@@ -431,3 +431,61 @@ v1 は全接続・両方向で同一の静的鍵を使っていたため、(1) �
 - 中継中のリモコン `mouse_move`（Android → PC）は 40ms 窓で `dx`/`dy` を合算して送信し、メッセージ数を削減する。
 - 中継中の発表モード `laser_move`（Android → PC）は、遅れを抑えるため 16ms 窓で `dx`/`dy` を合算して送信する。
 - **β 版機能（ADB / `scrcpy` 依存）**: 同一 Wi-Fi / テザリング / USB 接続時のみ利用可能（クラウド中継経由では対象外）。
+
+## 11. 版の分け方（Git 版・公開版）
+
+| | Git 版 | 公開版（スマホは Google Play、PC は Microsoft Store） |
+|---|---|---|
+| スマホのパッケージ名 | `app.linkflow.android`（今までどおり） | `app.linkflow` |
+| スマホのアプリ名 | `LinkFlow（Git）` | `LinkFlow` |
+| スマホの受け口のポート | `51821`（今までどおり） | `51822` |
+| β 版の機能（ADB / `scrcpy` が要る機能） | あり | なし |
+| 定期購入（Play Billing） | なし（無料コードだけ） | あり |
+
+- ポートはペアリング時に `androidPort` で PC へ伝えるので、PC は版を気にしなくてよい（既存の仕組み）。
+- 2 つの版は別のアプリとして並べて入れられる。ポートが違うので同時に動かせる。
+- スマホは Gradle の productFlavors（`git` / `play`）、PC はビルド時の `LINKFLOW_EDITION`（`git` / `store`、既定 `git`）で切り替える。
+
+### 11.1 複数端末
+
+- PC 1 台にスマホ・タブレットを 5 台までペアリングできる。全部同時につながり、操作系（送信・写真・スマホを鳴らす・β 版の機能）はアクティブ端末へ、受け身の機能（受信・通知・電池・クリップボード受信）は全端末から受ける。クリップボードは PC → 全端末へ送り、端末間で再転送しない。
+- 6 台目の `POST /api/pair` は `409` `{"ok":false,"error":"device_limit_reached","message":"<日本語の説明>"}`。登録済み端末の再ペアリングは満杯でも通る。
+- スマホは複数の PC を登録できるが、同時につなぐのは選んだ 1 台だけ。中継は 1 部屋 = 1 ペアのまま。
+
+## 12. 外出先の通信の利用資格（定期購入・無料コード）
+
+- スマホは中継の WebSocket 接続（`GET /ws?...&role=android`）に、利用資格があればヘッダー `X-LinkFlow-Entitlement: <base64url(JSON)>` を付ける。PC は付けない。
+  - 定期購入: `{"v":1,"kind":"play","packageName":"app.linkflow","productId":"linkflow_cloud","purchaseToken":"..."}`
+  - 無料コード: `{"v":1,"kind":"code","code":"XXXX-XXXX-XXXX-XXXX","deviceId":"<スマホの deviceId>"}`
+- 中継サーバーの動き（環境変数 `ENTITLEMENT_MODE`）
+  - `off`（既定）: 何も確かめない（今までどおり）。
+  - `log`: 確かめるが止めない（結果は件数だけを記録し、トークンやコードは記録しない）。
+  - `enforce`: 資格がなければ止める。
+- 確かめ方
+  - 定期購入: Google Play Developer API `purchases.subscriptionsv2.get` で状態を問い合わせ、`SUBSCRIPTION_STATE_ACTIVE` / `IN_GRACE_PERIOD` / `CANCELED`（期限前）なら有効。期限（`expiryTime`）まで部屋に覚えておく（24 時間ごとに問い合わせ直す）。サービスアカウントの鍵は秘密の設定 `GOOGLE_SERVICE_ACCOUNT_JSON`、パッケージ名は `PLAY_PACKAGE_NAME`。
+  - 無料コード: D1（`CODES_DB`）の `codes` 表にコードの SHA-256 を置く。初めて使われたときにその `deviceId` に結び付け、ほかのスマホでは使えない。期限（なしも可）と取り消しを持つ。発行・取り消しは `relay/scripts/codes.mjs`（手元のコマンド）で行う。
+- 部屋の資格: スマホが有効な資格で入ると、部屋（Durable Object）に `{kind, expiresAt}` を覚える。PC は部屋に有効な資格があるときだけ入れる。
+- `enforce` で資格がないとき: HTTP `402` `{"ok":false,"error":"entitlement required"}`。スマホは「外出先の通信には定期購入か無料コードが必要です」と表示し、PC は 60 秒以上の間隔で再試行する。
+- 期限が切れても、つながっている接続は切らない。次につなぐときから止める。
+
+## 13. WebRTC P2P（外出先の直接接続）
+
+- 中継の E2E v2 でつながったあと、スマホと PC が直接つながれるか試す。つながったら、内部多重化フレーム（10.4）を P2P で送り、中継は使わない（中継の WebSocket は閉じずに待機させる。Hibernation の自動応答で費用はほぼかからない。P2P が切れたらすぐ中継に戻る）。
+- シグナリング: 内部多重化フレーム `0x20` (`WEBRTC_SIGNAL`)、UTF-8 JSON。
+  - Android → PC `{"t":"p2p_hello","v":1}`: P2P を試したい合図。PC が対応していれば PC が offer を作る（PC が offer 側、Android が answer 側）。古い版は未知のフレーム種別を無視する。
+  - `{"t":"offer","sdp":"..."}` / `{"t":"answer","sdp":"..."}` / `{"t":"ice","candidate":"...","sdpMid":"...","sdpMLineIndex":0}` / `{"t":"close"}`
+- STUN: `stun:stun.cloudflare.com:3478`、`stun:stun.l.google.com:19302`。TURN は使わない（つながらないときは中継のまま）。
+- DataChannel: ラベル `linkflow`、ordered・reliable、バイナリ。1 メッセージ = `[1B 区切り][本体 最大 60 KiB]`。区切りは `0x00`=単独、`0x01`=最初、`0x02`=途中、`0x03`=最後。受信側はつなぎ合わせて 1 つの内部多重化フレームにする（最大 4 MiB）。DTLS で暗号化され、DTLS の指紋は E2E で守られたシグナリングで交換するので、P2P の中身に E2E v2 の暗号はかけない。
+- 10 秒以内に DataChannel が開かなければあきらめて中継のまま。次に試すのは 5 分後（もしくは中継につなぎ直したとき）。
+- 同じ Wi-Fi・テザリングで直接つながったら、P2P も閉じる（中継と同じ扱い）。
+- `transport` に `"p2p"` を足す。P2P のときは PC 画面の画質 `normal` を選べる（既定は `low`）。
+- 公開版では P2P も中継と同じく利用資格が要る（シグナリングが中継を通るため、中継で止まる）。
+- 細かい取り決め（実装で決めたもの）:
+  - `0x20` は必ず中継の WebSocket で送り受けする。P2P の経路から届いた `0x20` は捨てる。
+  - Android は中継で相手がオンラインになり鍵の交換が終わったら `p2p_hello` を送り、そこから 10 秒を数える。PC は P2P を試している最中・開いている最中に `p2p_hello` が来たら、今の試みを捨てて最初からやり直す。
+  - ICE の集め終わりは `candidate` が空の `ice` で知らせる（受けた側は `addIceCandidate` しない）。`answer` より先に届いた ICE は取っておく。
+  - `disconnected` が 5 秒続いたら切れたものとする。一度開いた P2P が切れたときは 5 分待たず、すぐ中継に戻る（Android は 30 秒後にもう一度試す）。中継が切れたら P2P も閉じる。
+  - Android も `network_status` の `transport` に `p2p` を入れて送る。PC は自分が見ている P2P の状態を優先する。
+  - HTTP トンネル（写真など）は、始めたときの経路のまま最後まで送る。途中で P2P が切れたらその要求は失敗にする。
+  - P2P の送信待ちが 512 KiB を超えたら、PC は画面フレームだけ捨てる。
+  - PC 画面の取り込みは全端末で 1 つなので、P2P の端末が `normal` を選ぶと、中継の端末にも同じ画質で届く（中継の端末の 1 秒 4 コマの制限はそのまま）。

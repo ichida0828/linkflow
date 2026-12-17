@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { ClipboardHistoryItem, LinkFlowStateSnapshot, MirroredNotificationItem } from '../electron/types';
+import { FEATURES } from './edition';
 import { Icon } from './ui/Icon';
 import { formatClock } from './ui/format';
 import { Card, Pill } from './ui/parts';
@@ -7,6 +8,11 @@ import { useToast } from './ui/Toast';
 
 interface ClipboardNotifyPanelProps {
   state: LinkFlowStateSnapshot;
+}
+
+/** 通知は (端末, キー) で区別する（別の端末が同じキーの通知を出しても混ざらない） */
+export function notificationId(item: Pick<MirroredNotificationItem, 'deviceId' | 'key'>): string {
+  return `${item.deviceId ?? ''}\u0000${item.key}`;
 }
 
 /** ふだん表示する件数（新しいものから） */
@@ -99,13 +105,13 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
 
   const handleReply = async (item: MirroredNotificationItem, e: React.FormEvent) => {
     e.preventDefault();
-    const text = (replyDrafts[item.key] ?? '').trim();
+    const text = (replyDrafts[notificationId(item)] ?? '').trim();
     if (!text) return;
-    setReplyingKey(item.key);
+    setReplyingKey(notificationId(item));
     try {
-      const ok = await window.linkflow.replyNotification(item.key, text);
+      const ok = await window.linkflow.replyNotification(item.key, text, item.deviceId);
       if (ok) {
-        setReplyDrafts((prev) => ({ ...prev, [item.key]: '' }));
+        setReplyDrafts((prev) => ({ ...prev, [notificationId(item)]: '' }));
         say(`「${item.appName}」へ返信を送りました`);
       } else {
         say('返信の送信に失敗しました');
@@ -122,7 +128,7 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
       <Card
         title="クリップボード"
         right={
-          state.settings.clipboardSyncEnabled && state.phoneClipboardLive ? (
+          FEATURES.betaFeatures && state.settings.clipboardSyncEnabled && state.phoneClipboardLive ? (
             <span title="ADB（β版）でつながっている間は、スマホでコピーした文字がすぐ PC に届きます">
               <Pill tone="ok">自動同期 ON・スマホから即時（β版）</Pill>
             </span>
@@ -211,20 +217,21 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
           <>
           <div style={listStyle(notifExpanded)}>
           {visibleItems(state.notifications, notifExpanded).map((item) => (
-            <div key={item.key} className="notif">
+            <div key={notificationId(item)} className="notif">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className="app-badge" aria-hidden="true">
                   {(item.appName || '?').slice(0, 1).toUpperCase()}
                 </span>
                 <span className="muted small ellipsis" style={{ flex: 1 }}>
                   {item.appName}・{formatClock(item.postedAt)}
+                  {state.devices.length >= 2 && item.deviceName ? `・${item.deviceName}` : ''}
                 </span>
                 <button
                   type="button"
                   className="icon-btn xs"
                   aria-label="この通知を消去"
                   title="消去"
-                  onClick={() => void window.linkflow.dismissNotification(item.key)}
+                  onClick={() => void window.linkflow.dismissNotification(item.key, item.deviceId)}
                 >
                   <Icon name="x" size={14} strokeWidth={2.2} />
                 </button>
@@ -256,16 +263,16 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
                     <input
                       className="input sm"
                       placeholder="返信を入力"
-                      value={replyDrafts[item.key] ?? ''}
-                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [item.key]: e.target.value }))}
+                      value={replyDrafts[notificationId(item)] ?? ''}
+                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [notificationId(item)]: e.target.value }))}
                     />
                   </label>
                   <button
                     className="btn sm"
                     type="submit"
-                    disabled={replyingKey === item.key || !(replyDrafts[item.key] ?? '').trim()}
+                    disabled={replyingKey === notificationId(item) || !(replyDrafts[notificationId(item)] ?? '').trim()}
                   >
-                    {replyingKey === item.key ? '送信中...' : '返信'}
+                    {replyingKey === notificationId(item) ? '送信中...' : '返信'}
                   </button>
                 </form>
               )}

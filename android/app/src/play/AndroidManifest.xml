@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 外出先の通信の定期購入（Google Play Billing）。play 版だけに入る -->
+    <uses-permission android:name="com.android.vending.BILLING" />
+</manifest>

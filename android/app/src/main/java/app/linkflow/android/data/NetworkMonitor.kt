@@ -153,7 +153,9 @@ class NetworkMonitor(private val context: Context) {
             connectedHost: String?,
             snapshot: NetworkSnapshot,
             isRelay: Boolean = false,
+            isP2p: Boolean = false,
         ): Protocol.TransportType {
+            if (isRelay && isP2p) return Protocol.TransportType.P2P
             if (isRelay || connectedHost == Protocol.RELAY_VIRTUAL_HOST) {
                 return Protocol.TransportType.RELAY
             }

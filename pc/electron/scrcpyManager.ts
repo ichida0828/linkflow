@@ -1,8 +1,15 @@
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseAdbDevicesOutput } from './apkInstaller';
+import {
+  filterPhysicalAdbDevices,
+  parseAdbDevicesOutput,
+  pickPreferredAdbSerial,
+  type AdbSerialHints
+} from './apkInstaller';
 import type { AppSettings, ScrcpyStatus } from './types';
+
+export { filterPhysicalAdbDevices, pickPreferredAdbSerial, type AdbSerialHints };
 
 export interface ScrcpyChildProcessLike {
   killed?: boolean;
@@ -77,6 +84,8 @@ export class ScrcpyManager {
   private readonly platform: NodeJS.Platform;
   private readonly onStatusChanged?: (status: ScrcpyStatus) => void;
 
+  /** アクティブ端末の手がかり（ADB の端末選びに使う） */
+  private adbHints: AdbSerialHints = {};
   private child: ScrcpyChildProcessLike | null = null;
   private lastError: string | null = null;
   private cachedExecutablePath: string | null | undefined = undefined;
@@ -102,6 +111,11 @@ export class ScrcpyManager {
     this.spawnRunner = options.spawnRunner ?? defaultSpawnRunner;
     this.platform = options.platform ?? process.platform;
     this.onStatusChanged = options.onStatusChanged;
+  }
+
+  /** アクティブ端末が切り替わったときに、ADB の端末選びの手がかりを更新する */
+  setAdbHints(hints: AdbSerialHints): void {
+    this.adbHints = { ...hints };
   }
 
   getCachedStatus(): ScrcpyStatus {
@@ -212,9 +226,12 @@ export class ScrcpyManager {
     return null;
   }
 
-  getPreferredAdbSerial(status: ScrcpyStatus = this.cachedStatus): string | null {
-    if (status.adbDevices.length === 0) return null;
-    return status.adbDevices[0] ?? null;
+  /** 実機の ADB シリアル（emulator-* は除外。hints があれば端末に合うものを優先） */
+  getPreferredAdbSerial(
+    status: ScrcpyStatus = this.cachedStatus,
+    hints: AdbSerialHints = {}
+  ): string | null {
+    return pickPreferredAdbSerial(status.adbDevices, hints);
   }
 
   private async detectAdbDevices(
@@ -225,7 +242,7 @@ export class ScrcpyManager {
       const { stdout } = await this.execRunner(adbCmd, ['devices'], 5000);
       return {
         adbAvailable: true,
-        adbDevices: parseAdbDevicesOutput(stdout)
+        adbDevices: filterPhysicalAdbDevices(parseAdbDevicesOutput(stdout))
       };
     } catch {
       return {
@@ -429,7 +446,7 @@ export class ScrcpyManager {
   }
 
   private pickTargetSerial(status: ScrcpyStatus, explicitSerial?: string): string {
-    const serial = explicitSerial ?? status.adbDevices[0];
+    const serial = explicitSerial ?? pickPreferredAdbSerial(status.adbDevices, this.adbHints);
     if (!serial) {
       const msg =
         'ADB 接続された Android 端末が見つかりません。ワイヤレスデバッグ接続または USB デバッグ接続を行ってから再度お試しください。';

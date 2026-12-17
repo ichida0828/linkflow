@@ -1,5 +1,7 @@
 import React from 'react';
 import type { AppSettings, LinkFlowStateSnapshot } from '../electron/types';
+import { FEATURES } from './edition';
+import { getSettingsLayout, isSettingsKeyAvailable, type SettingsKey } from './navigation';
 import { PairingPanel } from './PairingPanel';
 import {
   AdbDetail,
@@ -23,21 +25,7 @@ import { Icon, type IconName } from './ui/Icon';
 import { describeRoute, formatHotkey } from './ui/format';
 import { useToast } from './ui/Toast';
 
-/** 設定の詳細画面の種類 */
-export type SettingsKey =
-  | 'pair'
-  | 'conn'
-  | 'folder'
-  | 'metered'
-  | 'apk'
-  | 'clip'
-  | 'cursor'
-  | 'mirror'
-  | 'adb'
-  | 'power'
-  | 'edge'
-  | 'key'
-  | 'start';
+export type { SettingsKey };
 
 /** 詳細画面の見出し（ヘッダーの大見出しに出る） */
 export const SETTINGS_TITLES: Record<SettingsKey, string> = {
@@ -104,7 +92,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
   };
 
-  if (sub) {
+  // Store 版では β版の詳細画面を開かせない（古い状態が残っていても一覧へ戻す）
+  if (sub && isSettingsKeyAvailable(sub, FEATURES)) {
     const props = { state, patch };
     return (
       <div className="stack-14 narrow">
@@ -129,44 +118,27 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const route = describeRoute(connected, state.connection.transport);
   const adbCount = state.scrcpyStatus.adbDevices.length;
 
-  const groups: ReadonlyArray<{ title: string; rows: ReadonlyArray<[SettingsKey, string]> }> = [
-    {
-      title: '接続',
-      rows: [
-        ['pair', state.pairedDevice?.deviceName ?? '未ペアリング'],
-        ['conn', route.short]
-      ]
-    },
-    {
-      title: 'ファイル・写真',
-      rows: [
-        ['folder', ''],
-        ['metered', METERED_LABELS[s.meteredSyncMode]],
-        ['apk', onOff(s.adbSilentInstall)]
-      ]
-    },
-    {
-      title: 'クリップボード・通知',
-      rows: [['clip', s.privacyMode ? 'プライバシーモード' : `同期 ${onOff(s.clipboardSyncEnabled)}`]]
-    },
-    {
-      title: 'スマホ操作',
-      rows: [
-        ['cursor', s.seamlessCursorEnabled ? TRIGGER_LABELS[s.seamlessCursorTriggerMode] : 'OFF'],
-        ['mirror', `音声 ${onOff(s.scrcpyAudioEnabled)}`],
-        ['adb', adbCount > 0 ? `${adbCount} 台接続` : '未接続'],
-        ['power', s.allowRemotePowerControl ? '許可' : '許可しない']
-      ]
-    },
-    {
-      title: 'デスクトップ',
-      rows: [
-        ['edge', s.edgeDropEnabled ? (s.edgeDropSide === 'right' ? '右端' : '左端') : 'OFF'],
-        ['key', s.hotkeyEnabled ? formatHotkey(s.hotkey) : 'OFF'],
-        ['start', onOff(s.openAtLogin)]
-      ]
-    }
-  ];
+  // 各項目の右側に出す現在の値
+  const rowValues: Record<SettingsKey, string> = {
+    pair: state.pairedDevice?.deviceName ?? '未ペアリング',
+    conn: route.short,
+    folder: '',
+    metered: METERED_LABELS[s.meteredSyncMode],
+    apk: onOff(s.adbSilentInstall),
+    clip: s.privacyMode ? 'プライバシーモード' : `同期 ${onOff(s.clipboardSyncEnabled)}`,
+    cursor: s.seamlessCursorEnabled ? TRIGGER_LABELS[s.seamlessCursorTriggerMode] : 'OFF',
+    mirror: `音声 ${onOff(s.scrcpyAudioEnabled)}`,
+    adb: adbCount > 0 ? `${adbCount} 台接続` : '未接続',
+    power: s.allowRemotePowerControl ? '許可' : '許可しない',
+    edge: s.edgeDropEnabled ? (s.edgeDropSide === 'right' ? '右端' : '左端') : 'OFF',
+    key: s.hotkeyEnabled ? formatHotkey(s.hotkey) : 'OFF',
+    start: onOff(s.openAtLogin)
+  };
+  // Store 版では β版の項目（APK の自動インストール・シームレスカーソル・画面ミラー・ワイヤレス ADB）を出さない
+  const groups = getSettingsLayout(FEATURES).map((g) => ({
+    title: g.title,
+    rows: g.keys.map((key): [SettingsKey, string] => [key, rowValues[key]])
+  }));
 
   return (
     <div className="stack narrow" style={{ gap: 18 }}>

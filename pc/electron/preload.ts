@@ -18,6 +18,23 @@ import type {
   TransferRecord
 } from './types';
 
+/**
+ * 状態スナップショットに複数端末のフィールドが無い場合（古い本体が動いたまま画面だけ新しくなったとき）に
+ * 画面が落ちないよう、既定値を補う（preload は単一ファイルで動くので、ここに置く）。
+ */
+function withMultiDeviceDefaults(snapshot: LinkFlowStateSnapshot): LinkFlowStateSnapshot {
+  if (Array.isArray(snapshot.devices) && typeof snapshot.maxPairedDevices === 'number') {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    edition: snapshot.edition ?? 'git',
+    devices: Array.isArray(snapshot.devices) ? snapshot.devices : [],
+    activeDeviceId: snapshot.activeDeviceId ?? snapshot.pairedDevice?.deviceId ?? null,
+    maxPairedDevices: typeof snapshot.maxPairedDevices === 'number' ? snapshot.maxPairedDevices : 5
+  };
+}
+
 const api: LinkFlowBridgeApi = {
   onLaserState: (cb) => {
     const listener = (_event: Electron.IpcRendererEvent, state: LaserState) => {
@@ -29,11 +46,14 @@ const api: LinkFlowBridgeApi = {
     };
   },
 
-  getState: () => ipcRenderer.invoke('linkflow:get-state') as Promise<LinkFlowStateSnapshot>,
+  getState: () =>
+    (ipcRenderer.invoke('linkflow:get-state') as Promise<LinkFlowStateSnapshot>).then(
+      withMultiDeviceDefaults
+    ),
 
   onStateUpdated: (cb) => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: LinkFlowStateSnapshot) => {
-      cb(snapshot);
+      cb(withMultiDeviceDefaults(snapshot));
     };
     ipcRenderer.on('linkflow:state-updated', listener);
     return () => {
@@ -54,8 +74,15 @@ const api: LinkFlowBridgeApi = {
   generatePairing: () =>
     ipcRenderer.invoke('linkflow:generate-pairing') as Promise<PairingDisplayInfo>,
 
-  unpairDevice: () =>
-    ipcRenderer.invoke('linkflow:unpair-device') as Promise<LinkFlowStateSnapshot>,
+  unpairDevice: (deviceId?: string) =>
+    (ipcRenderer.invoke('linkflow:unpair-device', deviceId) as Promise<LinkFlowStateSnapshot>).then(
+      withMultiDeviceDefaults
+    ),
+
+  selectDevice: (deviceId: string) =>
+    (ipcRenderer.invoke('linkflow:select-device', deviceId) as Promise<LinkFlowStateSnapshot>).then(
+      withMultiDeviceDefaults
+    ),
 
   updateSettings: (partial: Partial<AppSettings>) =>
     ipcRenderer.invoke('linkflow:update-settings', partial) as Promise<AppSettings>,
@@ -99,11 +126,11 @@ const api: LinkFlowBridgeApi = {
   sendClipboardText: (text: string) =>
     ipcRenderer.invoke('linkflow:send-clipboard-text', text) as Promise<ClipboardHistoryItem>,
 
-  replyNotification: (key: string, text: string) =>
-    ipcRenderer.invoke('linkflow:reply-notification', key, text) as Promise<boolean>,
+  replyNotification: (key: string, text: string, deviceId?: string) =>
+    ipcRenderer.invoke('linkflow:reply-notification', key, text, deviceId) as Promise<boolean>,
 
-  dismissNotification: (key: string) =>
-    ipcRenderer.invoke('linkflow:dismiss-notification', key) as Promise<void>,
+  dismissNotification: (key: string, deviceId?: string) =>
+    ipcRenderer.invoke('linkflow:dismiss-notification', key, deviceId) as Promise<void>,
 
   toggleFindPhone: (action?: 'start' | 'stop') =>
     ipcRenderer.invoke('linkflow:toggle-find-phone', action) as Promise<boolean>,

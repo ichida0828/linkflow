@@ -1,4 +1,10 @@
 import { HEALTH_RESPONSE, validateWsParams } from './protocol';
+import {
+  ENTITLEMENT_HEADER,
+  entitlementRequiredResponse,
+  getEntitlementMode,
+  parseEntitlementHeader,
+} from './entitlement';
 import { RelayRoom, type RelayEnv } from './relayRoom';
 
 export { RelayRoom };
@@ -41,6 +47,14 @@ export default {
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader?.toLowerCase() !== 'websocket') {
       return jsonResponse(426, { ok: false, error: 'Upgrade: websocket required' });
+    }
+
+    // 資格確認（off のときは何も触らない）。android は資格ヘッダーの形式を先に確かめ、
+    // enforce で形式が不正・なしなら DO を起こさず 402 を返す。PC の判定は部屋の記憶が要るので DO 側で行う
+    if (getEntitlementMode(env) === 'enforce' && validated.role === 'android') {
+      if (!parseEntitlementHeader(request.headers.get(ENTITLEMENT_HEADER))) {
+        return entitlementRequiredResponse();
+      }
     }
 
     const roomObjectId = env.RELAY_ROOM.idFromName(validated.roomId);

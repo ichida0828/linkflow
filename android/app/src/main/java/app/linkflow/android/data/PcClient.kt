@@ -70,6 +70,13 @@ class PcClient(
     private val localServerPortProvider: () -> Int = { 0 },
     private val portOverride: Int? = null,
     private val powerProfileProvider: () -> PowerProfile = { PowerProfile() },
+    /** 中継へ接続するときに付ける利用資格ヘッダー（X-LinkFlow-Entitlement）の値。資格がなければ null */
+    private val entitlementHeaderProvider: () -> String? = { null },
+    /** アクティブ PC が切り替わった（解除で変わった場合も含む）とき。PC 画面ミラーの切断などに使う */
+    private val onActivePcChanged: () -> Unit = {},
+    /** WebRTC P2P の実体を作る（null なら P2P は使わない）。中継につながったあとに、直接つなげるか試す */
+    private val p2pHostFactory: ((P2pHostEvents) -> P2pHost)? = null,
+    private val nowProvider: () -> Long = { System.currentTimeMillis() },
 ) {
 
     enum class ConnectionStatus(val displayLabel: String) {
@@ -104,6 +111,15 @@ class PcClient(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _connectionState = MutableStateFlow(ConnectionState())
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val _activePcId = MutableStateFlow(authStore.activePcId)
+
+    /** いま接続する対象（アクティブ）の PC の pcId。PC の切り替え・解除で変わる */
+    val activePcId: StateFlow<String?> = _activePcId.asStateFlow()
+
+    /** 中継が 402（資格なし）を返したあと、この時刻まで中継へ再接続しない */
+    @Volatile
+    private var relayBlockedUntilMs: Long = 0L
 
     private val _history = MutableStateFlow<List<TransferHistoryItem>>(emptyList())
     val history: StateFlow<List<TransferHistoryItem>> = _history.asStateFlow()
@@ -153,6 +169,10 @@ class PcClient(
 
     @Volatile
     private var relayDisconnectedListener: (() -> Unit)? = null
+
+    /** P2P が開いた・閉じたときに呼ぶ（PC 画面ビューアが画質の表示を直すため） */
+    @Volatile
+    private var relayP2pListener: ((Boolean) -> Unit)? = null
 
     private var cachedClientFingerprint: String? = null
     private var cachedPinnedClient: OkHttpClient? = null
@@ -204,6 +224,12 @@ class PcClient(
                         if (resp.code == 401) {
                             throw UnauthorizedPairException("ペアリングトークンが無効または期限切れです")
                         }
+                        if (resp.code == 409) {
+                            // 台数の上限など。PC が返す日本語の message をそのまま見せる
+                            val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                            throw PairRejectedException(msg ?: "この PC ではこれ以上ペアリングできません (409)")
+                        }
                         if (!resp.isSuccessful) {
                             throw IOException("ペアリング失敗 (${resp.code})")
                         }
@@ -226,6 +252,9 @@ class PcClient(
                         pcPort = payload.port,
                         relayUrl = pairRes.relayUrl ?: payload.relayUrl,
                     )
+                    resetDiscoveryCaches()
+                    _activePcId.value = authStore.activePcId
+                    onActivePcChanged()
                     recordHistory(
                         direction = Direction.OUTGOING,
                         kindLabel = "ペアリング",
@@ -237,7 +266,7 @@ class PcClient(
                     return@withContext Result.success(pairRes)
                 } else {
                     val err = outcome.exceptionOrNull()
-                    if (err is UnauthorizedPairException) {
+                    if (err is UnauthorizedPairException || err is PairRejectedException) {
                         return@withContext Result.failure(err)
                     }
                     lastError = err
@@ -264,13 +293,14 @@ class PcClient(
                 val candidates = collectCandidateHosts()
                 val canUseRelay = authStore.relayEnabled &&
                     authStore.relayUrl.isNotBlank() &&
-                    !authStore.authToken.isNullOrBlank()
+                    !authStore.authToken.isNullOrBlank() &&
+                    !isRelayBlocked()
                 if (candidates.isEmpty() && !canUseRelay) {
                     _connectionState.value = ConnectionState(
                         status = ConnectionStatus.DISCONNECTED,
                         transport = Protocol.TransportType.DISCONNECTED,
                         pcName = authStore.pcName,
-                        lastError = "接続先ホストが未登録です",
+                        lastError = if (isRelayBlocked()) Entitlement.REQUIRED_MESSAGE else "接続先ホストが未登録です",
                     )
                     withTimeoutOrNull(5_000L) { reconnectSignal.receive() }
                     continue
@@ -305,7 +335,7 @@ class PcClient(
                 }
 
                 if (!connectedDuringPass && isActive && authStore.isPaired() &&
-                    authStore.relayEnabled && authStore.relayUrl.isNotBlank()
+                    authStore.relayEnabled && authStore.relayUrl.isNotBlank() && !isRelayBlocked()
                 ) {
                     val relaySucceeded = connectRelayAndWait()
                     if (relaySucceeded) {
@@ -319,7 +349,11 @@ class PcClient(
                         status = ConnectionStatus.DISCONNECTED,
                         transport = Protocol.TransportType.DISCONNECTED,
                         pcName = authStore.pcName,
-                        lastError = "PC を探索中（LAN / テザリング / クラウド中継）",
+                        lastError = if (isRelayBlocked()) {
+                            Entitlement.REQUIRED_MESSAGE
+                        } else {
+                            "PC を探索中（LAN / テザリング / クラウド中継）"
+                        },
                     )
                     withTimeoutOrNull(backoffMs) { reconnectSignal.receive() }
                     backoffMs = nextReconnectBackoffMs(backoffMs)
@@ -359,6 +393,72 @@ class PcClient(
         )
     }
 
+    /** ペアリング済みの PC の一覧（登録順） */
+    fun pairedPcs(): List<AuthStore.PairedPc> = authStore.getPairedPcs()
+
+    /** 中継が 402 を返して再接続を止めている間は true */
+    private fun isRelayBlocked(): Boolean = nowProvider() < relayBlockedUntilMs
+
+    /** 無料コードの保存・購入状態の変化など、利用資格が変わったとき。中継の再接続の抑止を解いてつなぎ直す */
+    fun onEntitlementChanged() {
+        val wasBlocked = relayBlockedUntilMs != 0L
+        relayBlockedUntilMs = 0L
+        if (wasBlocked || _connectionState.value.status != ConnectionStatus.CONNECTED) {
+            reconnectNow()
+        }
+    }
+
+    /** PC を切り替えたときに、前の PC のために覚えていた探索結果と接続を捨てる */
+    private fun resetDiscoveryCaches() {
+        synchronized(mdnsHosts) { mdnsHosts.clear() }
+        synchronized(knockHosts) { knockHosts.clear() }
+        lastDirectDiscoveryAtMs = 0L
+        pendingPromotedDirectHost = null
+        relayBlockedUntilMs = 0L
+        cachedClientFingerprint = null
+        cachedPinnedClient = null
+        _connectionState.value = ConnectionState(
+            status = ConnectionStatus.DISCONNECTED,
+            transport = Protocol.TransportType.DISCONNECTED,
+            pcName = authStore.pcName,
+        )
+    }
+
+    /**
+     * 接続する PC を切り替える（同時につなぐのは選んだ 1 台だけ）。
+     * いまの接続は切り、選んだ PC へつなぎ直す。登録のない pcId なら false。
+     */
+    fun switchActivePc(pcId: String): Boolean {
+        if (authStore.activePcId == pcId) return true
+        if (!authStore.setActivePc(pcId)) return false
+        resetDiscoveryCaches()
+        _activePcId.value = authStore.activePcId
+        onActivePcChanged()
+        reconnectNow()
+        return true
+    }
+
+    /** 1 台だけペアリングを解除する。アクティブ PC だったときは残りの PC（先頭）へ切り替わる */
+    fun removePairedPc(pcId: String) {
+        val wasActive = authStore.activePcId == pcId
+        authStore.removePc(pcId)
+        if (wasActive) {
+            resetDiscoveryCaches()
+            _activePcId.value = authStore.activePcId
+            onActivePcChanged()
+            reconnectNow()
+        }
+    }
+
+    /** すべての PC のペアリングを解除する */
+    fun removeAllPairedPcs() {
+        authStore.clearPairing()
+        resetDiscoveryCaches()
+        _activePcId.value = authStore.activePcId
+        onActivePcChanged()
+        reconnectNow()
+    }
+
     fun reconnectNow() {
         activeWebSocket?.cancel()
         activeRelayClient?.close()
@@ -373,7 +473,7 @@ class PcClient(
 
     fun onRelaySettingsChanged() {
         val usingRelay = activeRelayClient != null ||
-            _connectionState.value.transport == Protocol.TransportType.RELAY
+            _connectionState.value.transport.viaRelayTunnel
         if (usingRelay || _connectionState.value.status != ConnectionStatus.CONNECTED) {
             activeRelayClient?.close()
             activeRelayClient = null
@@ -381,12 +481,17 @@ class PcClient(
         }
     }
 
+    /** 中継のトンネル経由（P2P で直接つながっている間も含む）で PC と話せているか */
     fun isRelayConnected(): Boolean {
         val state = _connectionState.value
         return state.status == ConnectionStatus.CONNECTED &&
-            state.transport == Protocol.TransportType.RELAY &&
+            state.transport.viaRelayTunnel &&
             activeRelayClient?.isPeerOnline() == true
     }
+
+    /** 中継の相手と WebRTC P2P で直接つながっているか（PC 画面の高画質を選べる） */
+    fun isP2pActive(): Boolean =
+        isRelayConnected() && activeRelayClient?.isP2pOpen() == true
 
     fun sendRelayScreenControl(action: String, quality: String = Protocol.SCREEN_QUALITY_LOW): Boolean =
         activeRelayClient?.sendScreenControl(action, quality) == true
@@ -394,15 +499,17 @@ class PcClient(
     fun setRelayScreenListeners(
         onFrame: ((ByteArray) -> Unit)?,
         onDisconnected: (() -> Unit)?,
+        onP2pChanged: ((Boolean) -> Unit)? = null,
     ) {
         relayScreenFrameListener = onFrame
         relayDisconnectedListener = onDisconnected
+        relayP2pListener = onP2pChanged
     }
 
     fun onNetworkChanged() {
         notifyNetworkStatus()
         val state = _connectionState.value
-        if (activeRelayClient != null || state.transport == Protocol.TransportType.RELAY) {
+        if (activeRelayClient != null || state.transport.viaRelayTunnel) {
             tryPromoteDirectFromRelay()
         } else if (state.status != ConnectionStatus.CONNECTED) {
             reconnectNow()
@@ -411,10 +518,12 @@ class PcClient(
 
     fun onMdnsHostFound(host: String, port: Int, pcId: String?) {
         val expectedPcId = authStore.pcId
+        val trimmed = host.trim()
         if (!expectedPcId.isNullOrEmpty() && !pcId.isNullOrEmpty() && pcId != expectedPcId) {
+            // 非アクティブ PC: ホスト情報の更新だけ行い、接続先は奪わない
+            updateInactivePcHosts(pcId, listOf(trimmed), port)
             return
         }
-        val trimmed = host.trim()
         if (trimmed.isEmpty()) return
         synchronized(mdnsHosts) {
             mdnsHosts.remove(trimmed)
@@ -426,14 +535,32 @@ class PcClient(
         }
         authStore.addOrPromoteHost(trimmed)
         val state = _connectionState.value
-        if (activeRelayClient != null || state.transport == Protocol.TransportType.RELAY) {
+        if (activeRelayClient != null || state.transport.viaRelayTunnel) {
             tryPromoteDirectFromRelay(listOf(trimmed))
         } else if (state.status != ConnectionStatus.CONNECTED) {
             reconnectNow()
         }
     }
 
-    fun onKnockReceived(hosts: List<String>, port: Int, remoteIp: String?) {
+    /** 非アクティブ PC のホスト・ポートの記録だけを更新する（接続は変えない） */
+    private fun updateInactivePcHosts(pcId: String, hosts: List<String>, port: Int) {
+        if (authStore.getPairedPcs().none { it.pcId == pcId }) return
+        hosts.map { it.trim() }.filter { it.isNotEmpty() }.reversed().forEach { authStore.addOrPromoteHostFor(pcId, it) }
+        if (port in 1..65535 && portOverride == null) {
+            authStore.setPcPortFor(pcId, port)
+        }
+    }
+
+    /**
+     * PC からの knock。fromPcId は knock を送ってきた PC（トークンから特定）。
+     * アクティブ以外の PC からの knock はホスト情報の更新だけにして、接続先を奪わない。
+     */
+    fun onKnockReceived(hosts: List<String>, port: Int, remoteIp: String?, fromPcId: String? = null) {
+        val activeId = authStore.activePcId
+        if (fromPcId != null && activeId != null && fromPcId != activeId) {
+            updateInactivePcHosts(fromPcId, listOfNotNull(remoteIp) + hosts, port)
+            return
+        }
         val discovered = buildList {
             synchronized(knockHosts) {
                 if (!remoteIp.isNullOrBlank()) {
@@ -459,7 +586,7 @@ class PcClient(
         if (port in 1..65535 && portOverride == null) {
             authStore.pcPort = port
         }
-        if (activeRelayClient != null || _connectionState.value.transport == Protocol.TransportType.RELAY) {
+        if (activeRelayClient != null || _connectionState.value.transport.viaRelayTunnel) {
             tryPromoteDirectFromRelay(discovered)
         } else {
             reconnectNow()
@@ -474,6 +601,7 @@ class PcClient(
             connectedHost = _connectionState.value.connectedHost,
             snapshot = snapshot,
             isRelay = isRelay,
+            isP2p = isRelay && activeRelayClient?.isP2pOpen() == true,
         )
         _connectionState.value = _connectionState.value.copy(transport = transport)
         val msg = Protocol.buildNetworkStatusJson(
@@ -1293,7 +1421,7 @@ class PcClient(
                     relayDisconnectedListener?.invoke()
                     onWebSocketDisconnected()
                     if (activeRelayClient === client &&
-                        _connectionState.value.transport == Protocol.TransportType.RELAY
+                        _connectionState.value.transport.viaRelayTunnel
                     ) {
                         _connectionState.value = ConnectionState(
                             status = ConnectionStatus.CONNECTING,
@@ -1307,6 +1435,9 @@ class PcClient(
             sharedRelayHttpClient = sharedRelayHttpClient,
             sharedLocalClientProvider = ::getLocalLoopbackClient,
             powerProfileProvider = powerProfileProvider,
+            entitlementHeaderProvider = entitlementHeaderProvider,
+            p2pHostFactory = p2pHostFactory,
+            onP2pOpenChanged = { open -> handleP2pOpenChanged(client, open) },
         )
         activeRelayClient = client
         _connectionState.value = ConnectionState(
@@ -1318,6 +1449,16 @@ class PcClient(
         return try {
             client.connectAndWait()
         } finally {
+            if (client.entitlementRequired) {
+                // 402: 資格が変わる（購入・コード入力）まで、短い間隔で再試行しない
+                relayBlockedUntilMs = nowProvider() + Entitlement.REQUIRED_RETRY_INTERVAL_MS
+                _connectionState.value = ConnectionState(
+                    status = ConnectionStatus.DISCONNECTED,
+                    transport = Protocol.TransportType.DISCONNECTED,
+                    pcName = authStore.pcName,
+                    lastError = Entitlement.REQUIRED_MESSAGE,
+                )
+            }
             flushRelayMouseMoveLocked()
             if (activeRelayClient === client) {
                 activeRelayClient = null
@@ -1326,6 +1467,19 @@ class PcClient(
             relayDisconnectedListener?.invoke()
             onWebSocketDisconnected()
         }
+    }
+
+    /**
+     * P2P が開いた・閉じたとき。接続の経路表示を p2p / relay に切り替え、PC へも network_status で知らせる
+     * （PC は自分で見ている P2P の状態を優先するが、端末の報告も同じ値にそろえる）。
+     */
+    private fun handleP2pOpenChanged(client: RelayClient, open: Boolean) {
+        if (activeRelayClient !== client) return
+        val state = _connectionState.value
+        if (state.status == ConnectionStatus.CONNECTED && state.transport.viaRelayTunnel) {
+            notifyNetworkStatus()
+        }
+        relayP2pListener?.invoke(open)
     }
 
     private fun hasRecentDirectDiscovery(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -1533,4 +1687,7 @@ class PcClient(
     }
 
     class UnauthorizedPairException(message: String) : IOException(message)
+
+    /** PC がペアリングを断った（409 device_limit_reached など）。message は PC の説明 */
+    class PairRejectedException(message: String) : IOException(message)
 }

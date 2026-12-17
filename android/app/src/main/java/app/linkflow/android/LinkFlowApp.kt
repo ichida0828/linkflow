@@ -8,7 +8,9 @@ import androidx.core.content.ContextCompat
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.BatteryMonitor
 import app.linkflow.android.data.ClipboardHelper
+import app.linkflow.android.billing.createSubscriptionBilling
 import app.linkflow.android.data.ClipboardLoopGuard
+import app.linkflow.android.data.Entitlement
 import app.linkflow.android.data.FileReceiver
 import app.linkflow.android.data.FindPhoneRinger
 import app.linkflow.android.data.LocalHttpServer
@@ -17,10 +19,12 @@ import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.LaserPointerTracker
 import app.linkflow.android.data.PcScreenViewerClient
+import app.linkflow.android.data.WebRtcP2pHost
 import app.linkflow.android.data.PresentationController
 import app.linkflow.android.data.PresentationSettings
 import app.linkflow.android.data.PowerProfile
 import app.linkflow.android.data.Protocol
+import app.linkflow.android.data.SubscriptionBilling
 import app.linkflow.android.data.TlsHelper
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.service.LinkFlowService
@@ -49,6 +53,10 @@ class LinkFlowApp : Application() {
     lateinit var pcClient: PcClient
         private set
     lateinit var pcScreenViewerClient: PcScreenViewerClient
+        private set
+
+    /** 外出先の通信の定期購入。play 版は Play Billing、git 版は何もしない実装 */
+    lateinit var billing: SubscriptionBilling
         private set
     lateinit var presentationController: PresentationController
         private set
@@ -102,7 +110,17 @@ class LinkFlowApp : Application() {
             batteryStatusProvider = { batteryMonitor.status.value },
             localServerPortProvider = { localHttpPort },
             powerProfileProvider = { currentPowerProfile() },
+            entitlementHeaderProvider = {
+                Entitlement.headerValue(authStore, packageName, BuildConfig.BILLING_ENABLED)
+            },
+            // PC を切り替えたら、前の PC の画面ミラーを止める
+            onActivePcChanged = { pcScreenViewerClient.disconnect() },
+            // 外出先の WebRTC P2P（中継でつながったあとに直接つなぐ）。Git 版・Play 版どちらでも使う
+            p2pHostFactory = { events -> WebRtcP2pHost(this, events) },
         )
+        billing = createSubscriptionBilling(this, authStore) { pcClient.onEntitlementChanged() }
+        // play 版: 起動時に購入状態を取り直す（購入の復元・期限切れの反映）。git 版は何もしない
+        billing.refresh()
         pcScreenViewerClient = PcScreenViewerClient(
             authStore = authStore,
             pcClient = pcClient,

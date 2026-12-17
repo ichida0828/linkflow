@@ -19,17 +19,25 @@ npm install
 npm run typecheck
 npm test
 npm run dev    # 開発用に起動（Vite + Electron）
+npm run build        # Git 版（β 版の機能あり）
+npm run build:store  # Microsoft Store 版（β 版の機能なし。出力は dist-store/ と dist-electron-store/）
 ```
+
+Store 版の MSIX は `npm run pack:store` で作ります（`electron-builder.store.yml`）。先に `npm i -D electron-builder` が要ります。Partner Center で決まる `identityName`・`publisher`・`publisherDisplayName` は、今は `<...>` の仮の値です。詳しくは `pc/build-store/README.md` を見てください。
 
 **Android 版**（JDK 21 が必要です）
 
 ```powershell
 cd android
-.\gradlew.bat testDebugUnitTest
-.\gradlew.bat assembleDebug
+.\gradlew.bat testGitDebugUnitTest testPlayDebugUnitTest
+.\gradlew.bat assembleGitRelease   # Git 版の APK（app.linkflow.android）
+.\gradlew.bat bundlePlayRelease    # Google Play 版の AAB（app.linkflow）
 ```
 
-リリース版の APK に署名するには、`android/keystore.properties`（`storeFile`・`storePassword`・`keyAlias`・`keyPassword`）を用意します。この中身や署名鍵はリポジトリに入れないでください（`.gitignore` で除外しています）。
+版は 2 つあります（productFlavors `git` / `play`）。違いは `docs/protocol.md` の 11 節にまとめています。
+
+- Git 版の署名は `android/keystore.properties`、Play 版の署名は `android/keystore-play.properties`（どちらも `storeFile`・`storePassword`・`keyAlias`・`keyPassword`）。Play 版の鍵がなければ未署名の AAB ができます。これらの中身や署名鍵はリポジトリに入れないでください（`.gitignore` で除外しています）。
+- Play 版の定期購入の商品 ID は `linkflow_cloud`（Play Console で作る。最初の 1 か月無料）。
 
 **中継サーバー**
 
@@ -39,3 +47,5 @@ npm install
 npm run typecheck
 npm test
 ```
+
+中継サーバーの利用資格のチェック（`ENTITLEMENT_MODE`）は、公開版を出すまで `off` にしておきます。無料コードの発行・取り消しは `node scripts/codes.mjs`（wrangler のログインが必要）。詳しくは `relay/README.md` を見てください。

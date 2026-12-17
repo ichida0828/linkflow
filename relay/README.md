@@ -140,3 +140,65 @@ await relay.close();
 6. **LinkFlow アプリへの設定**
    - PC アプリの「設定」→「中継サーバー URL」に、発行された `https://...workers.dev` URL を入力してください。
    - PC とスマートフォンをペアリング（QR コード読み取り）すると、外出先でも同じ `relayUrl` 経由で自動接続されます。
+
+
+---
+
+## 外出先の通信の利用資格（定期購入・無料コード）
+
+仕様は `docs/protocol.md` の「12. 外出先の通信の利用資格」にあります。環境変数 `ENTITLEMENT_MODE` で動きを切り替えます。
+
+| 値 | 動き |
+|---|---|
+| `off`（既定） | 何も確かめない（D1 も Google も触らない）。今までどおり |
+| `log` | 確かめるが止めない。結果の件数だけを `wrangler tail` に出す（トークン・コード・deviceId は出さない） |
+| `enforce` | 資格がなければ HTTP 402 `{"ok":false,"error":"entitlement required"}` で止める |
+
+### 1. D1 データベースの作成とマイグレーション（無料コード用）
+
+```powershell
+cd linkflow\relay
+npx wrangler d1 create linkflow-codes
+```
+
+表示された `database_id` を `wrangler.jsonc` の `d1_databases` の `"database_id": "TO_BE_FILLED"` に貼り付けます。続けて表を作ります。
+
+```powershell
+npx wrangler d1 execute linkflow-codes --remote --file migrations/0001_codes.sql
+```
+
+ローカル確認用の D1 には `--remote` の代わりに `--local` を付けます。
+
+### 2. 秘密の設定（定期購入用）
+
+Google Play Console の API アクセスで作ったサービスアカウント（「財務データの表示」「注文と定期購入の管理」の権限）の JSON 鍵を、ファイルの中身ごと秘密として登録します。
+
+```powershell
+npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON
+```
+
+プロンプトに JSON 全文を貼り付けます（リポジトリには置かないこと）。パッケージ名は `wrangler.jsonc` の `vars.PLAY_PACKAGE_NAME`（既定 `app.linkflow`）で、スマホが送る `packageName` と一致しないと無効です。
+
+### 3. モードの切り替え
+
+`wrangler.jsonc` の `vars.ENTITLEMENT_MODE` を `off` → `log` → `enforce` の順に変えて `npx wrangler deploy` します。まず `log` で `npx wrangler tail` の `entitlement[log] ... result=ok|denied` を確認してから `enforce` にするのがおすすめです。
+
+- 部屋には有効な資格を覚えます。PC は部屋に有効な資格があるときだけ入れます（`enforce`）。
+- 定期購入は 24 時間ごとに Google へ問い合わせ直します。期限が切れても、つながっている接続は切りません（次につなぐときから止めます）。
+
+### 4. 無料コードの発行・取り消し・一覧（`scripts/codes.mjs`）
+
+手元の Node から実行します（`wrangler` のログインが済んでいること）。既定は本番（`--remote`）の D1、`--local` を付けるとローカルの D1 です。コードそのものは保存せず、SHA-256 だけを保存します。
+
+```powershell
+# 発行（期限・メモは省略可。期限はその日の終わり(UTC)まで）。コードはこのとき一度だけ表示されます
+node scripts/codes.mjs issue --expires 2027-03-31 --note "友人A"
+
+# 取り消し
+node scripts/codes.mjs revoke ABCD-EFGH-JKLM-NPQR
+
+# 一覧（ハッシュの先頭・期限・端末との結び付きの有無だけ）
+node scripts/codes.mjs list
+```
+
+コードは初めて使われたときにそのスマホの `deviceId` に結び付き、ほかのスマホでは使えません。

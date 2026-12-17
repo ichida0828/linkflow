@@ -3,22 +3,17 @@ import type { LinkFlowStateSnapshot } from '../electron/types';
 import { AdbStatusChip } from './AdbStatusChip';
 import { ClipboardNotifyPanel } from './ClipboardNotifyPanel';
 import { ConnectionChip } from './ConnectionChip';
+import { FEATURES } from './edition';
+import { getNavItems, type PageKey } from './navigation';
 import { Onboarding } from './Onboarding';
 import { PhoneMirrorPanel } from './PhoneMirrorPanel';
 import { PhotoTray } from './PhotoTray';
 import { SettingsPanel, SETTINGS_TITLES, type SettingsKey } from './SettingsPanel';
 import { TransferPanel } from './TransferPanel';
-import { Icon, type IconName } from './ui/Icon';
+import { Icon } from './ui/Icon';
 import { ToastProvider, useToast } from './ui/Toast';
 
-type PageKey = 'transfer' | 'photos' | 'clipboard' | 'phone' | 'settings';
-
-const NAV_ITEMS: ReadonlyArray<{ key: Exclude<PageKey, 'settings'>; label: string; icon: IconName }> = [
-  { key: 'transfer', label: '送信', icon: 'send' },
-  { key: 'photos', label: '写真', icon: 'photos' },
-  { key: 'clipboard', label: 'クリップボードと通知', icon: 'clip' },
-  { key: 'phone', label: 'スマホ操作', icon: 'phone' }
-];
+const NAV_ITEMS = getNavItems(FEATURES);
 
 const PAGE_TITLES: Record<PageKey, string> = {
   transfer: '送信',
@@ -104,6 +99,17 @@ const AppShell: React.FC = () => {
     } finally {
       setKnocking(false);
       setOpenPopover('none');
+    }
+  };
+
+  const handleSelectDevice = async (deviceId: string) => {
+    try {
+      const next = await window.linkflow.selectDevice(deviceId);
+      setState(next);
+      const name = next.devices.find((d) => d.deviceId === next.activeDeviceId)?.deviceName;
+      say(name ? `操作の対象を ${name} に切り替えました` : '操作の対象を切り替えました');
+    } catch (e) {
+      say(e instanceof Error ? e.message : '端末の切り替えに失敗しました');
     }
   };
 
@@ -209,24 +215,27 @@ const AppShell: React.FC = () => {
               プライバシーモード
             </button>
           )}
-          <AdbStatusChip
-            status={state.scrcpyStatus}
-            open={openPopover === 'adb'}
-            refreshing={adbRefreshing}
-            onToggle={toggleAdb}
-            onRefresh={() => void handleRefreshAdb()}
-            onOpenAdbSettings={() => {
-              setOpenPopover('none');
-              setPage('settings');
-              setSettingsSub('adb');
-            }}
-          />
+          {FEATURES.betaFeatures && (
+            <AdbStatusChip
+              status={state.scrcpyStatus}
+              open={openPopover === 'adb'}
+              refreshing={adbRefreshing}
+              onToggle={toggleAdb}
+              onRefresh={() => void handleRefreshAdb()}
+              onOpenAdbSettings={() => {
+                setOpenPopover('none');
+                setPage('settings');
+                setSettingsSub('adb');
+              }}
+            />
+          )}
           <ConnectionChip
             state={state}
             open={openPopover === 'conn'}
             knocking={knocking}
             onToggle={toggleConn}
             onReconnect={() => void handleReconnect()}
+            onSelectDevice={(deviceId) => void handleSelectDevice(deviceId)}
             onOpenConnSettings={() => {
               setOpenPopover('none');
               setPage('settings');
@@ -239,7 +248,7 @@ const AppShell: React.FC = () => {
           {page === 'transfer' && <TransferPanel state={state} />}
           {page === 'photos' && <PhotoTray state={state} reloadSignal={photoReloadTick} />}
           {page === 'clipboard' && <ClipboardNotifyPanel state={state} />}
-          {page === 'phone' && <PhoneMirrorPanel state={state} />}
+          {FEATURES.phoneControlTab && page === 'phone' && <PhoneMirrorPanel state={state} />}
           {page === 'settings' && (
             <SettingsPanel
               state={state}

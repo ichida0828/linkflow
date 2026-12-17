@@ -29,6 +29,10 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
 
+# WebRTC（JNI から Java のクラス・メソッドを名前で呼ぶため、R8 で消したり名前を変えたりしない）
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
 # ZXing QR スキャナ
 -keep class com.google.zxing.** { *; }
 -keep class com.journeyapps.barcodescanner.** { *; }

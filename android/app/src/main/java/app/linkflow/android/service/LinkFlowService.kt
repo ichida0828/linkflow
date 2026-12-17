@@ -64,7 +64,7 @@ class LinkFlowService : Service() {
             networkSnapshot: NetworkMonitor.NetworkSnapshot,
         ): Boolean {
             val directConnected = connectionState.status == PcClient.ConnectionStatus.CONNECTED &&
-                connectionState.transport != Protocol.TransportType.RELAY
+                !connectionState.transport.viaRelayTunnel
             return !directConnected && networkSnapshot.isWifiConnected
         }
 
@@ -294,15 +294,15 @@ class LinkFlowService : Service() {
         val server = LocalHttpServer(
             port = Protocol.ANDROID_PORT,
             sslServerSocketFactory = TlsHelper.createServerSslSocketFactory(app.tlsIdentity),
-            authTokenProvider = { app.authStore.authToken },
+            pcTokensProvider = { app.authStore.getPcTokens() },
             deviceIdProvider = { app.authStore.getOrCreateDeviceId() },
             deviceNameProvider = { app.authStore.getDeviceName() },
             isMeteredProvider = {
                 app.authStore.effectiveMeteredForPc(app.networkMonitor.refresh().isMetered)
             },
             photoProvider = app.mediaRepository,
-            onKnock = { hosts, port, remoteIp ->
-                app.pcClient.onKnockReceived(hosts, port, remoteIp)
+            onKnock = { pcId, hosts, port, remoteIp ->
+                app.pcClient.onKnockReceived(hosts, port, remoteIp, fromPcId = pcId)
             },
             onUpload = { transferId, fileName, mimeType, kind, _, stream ->
                 val response = app.fileReceiver.receiveTransfer(
@@ -503,7 +503,7 @@ class LinkFlowService : Service() {
                 "接続中: ${state.transport.displayLabel}（$target）"
             }
             PcClient.ConnectionStatus.CONNECTING -> {
-                if (state.transport == Protocol.TransportType.RELAY) {
+                if (state.transport.viaRelayTunnel) {
                     "クラウド中継で接続待機中..."
                 } else {
                     "PC へ接続中..."
@@ -514,6 +514,9 @@ class LinkFlowService : Service() {
             }
         }
         val detail = when {
+            state.status == PcClient.ConnectionStatus.CONNECTED &&
+                state.transport == Protocol.TransportType.P2P ->
+                "P2P（直接接続）で接続中"
             state.status == PcClient.ConnectionStatus.CONNECTED &&
                 state.transport == Protocol.TransportType.RELAY ->
                 "クラウド中継（E2E暗号化）で接続中"

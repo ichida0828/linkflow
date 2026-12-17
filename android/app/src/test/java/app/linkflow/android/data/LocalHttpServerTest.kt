@@ -24,6 +24,7 @@ class LocalHttpServerTest {
 
     private val expectedToken = "test-bearer-token-0123456789abcdef"
     private var knockedHosts: List<String> = emptyList()
+    private var knockedPcId: String? = null
     private var openedUrl: String? = null
     private var uploadedFileName: String? = null
     private var uploadedBytes: ByteArray = ByteArray(0)
@@ -65,12 +66,15 @@ class LocalHttpServerTest {
         server = LocalHttpServer(
             port = 0,
             sslServerSocketFactory = TlsHelper.createServerSslSocketFactory(serverIdentity),
-            authTokenProvider = { expectedToken },
+            pcTokensProvider = { mapOf("pc-1" to expectedToken) },
             deviceIdProvider = { "android-dev-1" },
             deviceNameProvider = { "Test Phone" },
             isMeteredProvider = { true },
             photoProvider = fakePhotoProvider,
-            onKnock = { hosts, _, _ -> knockedHosts = hosts },
+            onKnock = { pcId, hosts, _, _ ->
+                knockedPcId = pcId
+                knockedHosts = hosts
+            },
             onUpload = { transferId, fileName, _, _, _, stream ->
                 uploadedFileName = fileName
                 uploadedBytes = stream.readBytes()
@@ -231,6 +235,7 @@ class LocalHttpServerTest {
             val json = JSONObject(resp.body!!.string())
             assertTrue(json.getBoolean("ok"))
             assertTrue("192.168.1.10" in knockedHosts)
+            assertEquals("pc-1", knockedPcId)
         }
 
         // photos/recent

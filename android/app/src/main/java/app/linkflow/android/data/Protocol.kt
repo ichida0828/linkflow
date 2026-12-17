@@ -1,5 +1,6 @@
 package app.linkflow.android.data
 
+import app.linkflow.android.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -19,7 +20,9 @@ object Protocol {
     const val ROLE_ANDROID = "android"
     const val PROTOCOL_VERSION = 1
     const val PC_PORT = 51820
-    const val ANDROID_PORT = 51821
+
+    /** スマホ側の受け口のポート。版ごとに違う（git 版 51821 / play 版 51822）ので BuildConfig から取る */
+    val ANDROID_PORT: Int = BuildConfig.ANDROID_PORT
     const val MDNS_SERVICE_TYPE = "_linkflow._tcp."
     const val PING_INTERVAL_MS = 15_000L
     const val RELAY_VIRTUAL_HOST = "__relay__"
@@ -55,7 +58,14 @@ object Protocol {
         LAN("lan", "LAN（同一 Wi-Fi）"),
         TETHERING("tethering", "テザリング直結"),
         RELAY("relay", "クラウド中継"),
+
+        /** 中継で相手を見つけたあと、WebRTC の DataChannel で直接つながっている状態（docs/protocol.md 13 節） */
+        P2P("p2p", "P2P（直接接続）"),
         DISCONNECTED("disconnected", "未接続"),
+        ;
+
+        /** 中継のトンネル（RelayClient）経由で話している経路か（P2P も内部多重化フレームは中継と同じ） */
+        val viaRelayTunnel: Boolean get() = this == RELAY || this == P2P
     }
 
     enum class TransferKind(val wireValue: String, val displayLabel: String) {

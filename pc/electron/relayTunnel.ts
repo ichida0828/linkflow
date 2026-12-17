@@ -63,6 +63,20 @@ export interface RelayTunnelClientOptions {
   onPeerOnlineChange?: (peerOnline: boolean) => void;
   onWsJson?: (rawText: string) => void;
   onPcScreenControl?: (ctrl: RelayScreenControlMessage) => void;
+  /** WebRTC のシグナリング（内部フレーム 0x20 の JSON）を受け取った。中継経由のときだけ届く */
+  onWebrtcSignal?: (payload: Buffer) => void;
+}
+
+/**
+ * WebRTC P2P の送信経路。DataChannel が開いている間だけ設定し、
+ * 内部多重化フレームの送信を中継 WebSocket ではなくこちらへ切り替える。
+ */
+export interface RelayP2pPath {
+  isOpen(): boolean;
+  /** 内部多重化フレーム（`[1B frameType][payload...]`）を送る。送れなければ false */
+  send(frame: Buffer): boolean;
+  /** 送信待ちのバイト数 */
+  bufferedAmount(): number;
 }
 
 interface PendingOutboundHttp {
@@ -91,6 +105,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_INBOUND_BODY_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_OUTBOUND_RESPONSE_BYTES = 256 * 1024 * 1024;
 const MAX_WS_BUFFERED_BYTES = 512 * 1024;
+const MAX_P2P_BUFFERED_BYTES = 512 * 1024;
 
 function rawDataToBuffer(rawData: RawData): Buffer {
   if (Buffer.isBuffer(rawData)) return rawData;
@@ -334,8 +349,9 @@ export class RelayTunnelClient {
   private readonly maxOutboundResponseBytes: number;
   private readonly callbacks: Pick<
     RelayTunnelClientOptions,
-    'onStateChange' | 'onPeerOnlineChange' | 'onWsJson' | 'onPcScreenControl'
+    'onStateChange' | 'onPeerOnlineChange' | 'onWsJson' | 'onPcScreenControl' | 'onWebrtcSignal'
   >;
+  private p2pPath: RelayP2pPath | null = null;
 
   private ws: WebSocket | null = null;
   /** 現在の WebSocket 接続に紐づく E2E セッション（接続ごとに新しい nonce で作り直す） */
@@ -382,7 +398,8 @@ export class RelayTunnelClient {
       onStateChange: options.onStateChange,
       onPeerOnlineChange: options.onPeerOnlineChange,
       onWsJson: options.onWsJson,
-      onPcScreenControl: options.onPcScreenControl
+      onPcScreenControl: options.onPcScreenControl,
+      onWebrtcSignal: options.onWebrtcSignal
     };
   }
 
@@ -404,6 +421,51 @@ export class RelayTunnelClient {
 
   isPeerOnline(): boolean {
     return this.peerOnline;
+  }
+
+  /** P2P の経路を設定する（null で中継へ戻す） */
+  setP2pPath(path: RelayP2pPath | null): void {
+    this.p2pPath = path;
+  }
+
+  /** いま内部多重化フレームを P2P で送っているか */
+  isP2pActive(): boolean {
+    return this.p2pPath?.isOpen() === true;
+  }
+
+  /**
+   * P2P（DataChannel）で受け取った内部多重化フレームを処理する。
+   * シグナリング（0x20）は中継経由のみ受け付け、P2P 側からは無視する。
+   */
+  ingestP2pFrame(frame: Buffer): void {
+    if (this.stopped || !this.isConnected()) return;
+    this.handleInnerFrame(frame, true);
+  }
+
+  /** WebRTC のシグナリングを中継経由で送る（P2P 確立前・後始末のため常に中継を使う） */
+  sendWebrtcSignal(payload: Buffer): boolean {
+    if (!this.isConnected() || !this.ws || !this.session) return false;
+    try {
+      const frame = packRelayFrame(RELAY_FRAME_TYPES.WEBRTC_SIGNAL, payload);
+      this.ws.send(this.session.encrypt(frame), { binary: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 内部多重化フレームを送る。P2P が開いていれば P2P、そうでなければ中継（E2E v2 暗号化）。
+   * P2P の送信に失敗したときは中継へ切り替えて送り直す（P2P 側は閉じられている）。
+   */
+  private transmitFrame(frame: Buffer): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.session) {
+      throw new Error('リレー WebSocket が開いていません。');
+    }
+    const p2p = this.p2pPath;
+    if (p2p && p2p.isOpen() && p2p.send(frame)) return;
+    // セッション未確立の場合は encrypt が例外を投げる（静的鍵では暗号化しない）
+    this.ws.send(this.session.encrypt(frame), { binary: true });
   }
 
   /** WS が開いていて、相手がオンラインで、かつ E2E ハンドシェイクが完了している */
@@ -429,6 +491,7 @@ export class RelayTunnelClient {
     this.reportedOnline = false;
     this.session?.dropSession();
     this.session = null;
+    this.p2pPath = null;
 
     const currentWs = this.ws;
     this.ws = null;
@@ -461,8 +524,7 @@ export class RelayTunnelClient {
     try {
       const jsonText = typeof payload === 'string' ? payload : JSON.stringify(payload);
       const frame = packRelayFrame(RELAY_FRAME_TYPES.WS_JSON, Buffer.from(jsonText, 'utf8'));
-      const encrypted = this.session.encrypt(frame);
-      this.ws.send(encrypted, { binary: true });
+      this.transmitFrame(frame);
       return true;
     } catch {
       return false;
@@ -474,11 +536,15 @@ export class RelayTunnelClient {
    */
   sendPcScreenFrame(packedScreenFrame: Buffer): boolean {
     if (!this.isConnected() || !this.ws || !this.session) return false;
-    if (this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) return false;
+    const p2p = this.p2pPath;
+    const viaP2p = p2p?.isOpen() === true;
+    // 送信待ちが溜まっているときは、画面フレームを捨てて遅れを防ぐ
+    if (viaP2p ? p2p!.bufferedAmount() > MAX_P2P_BUFFERED_BYTES : this.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+      return false;
+    }
     try {
       const frame = packRelayFrame(RELAY_FRAME_TYPES.PC_SCREEN_FRAME, packedScreenFrame);
-      const encrypted = this.session.encrypt(frame);
-      this.ws.send(encrypted, { binary: true });
+      this.transmitFrame(frame);
       return true;
     } catch {
       return false;
@@ -597,13 +663,9 @@ export class RelayTunnelClient {
     }
   }
 
+  /** 内部多重化フレームを送る（P2P が開いていれば P2P、なければ中継で暗号化して送る） */
   private sendEncryptedFrame(frame: Buffer): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.session) {
-      throw new Error('リレー WebSocket が開いていません。');
-    }
-    // セッション未確立の場合は encrypt が例外を投げる（静的鍵では暗号化しない）
-    const packet = this.session.encrypt(frame);
-    this.ws.send(packet, { binary: true });
+    this.transmitFrame(frame);
   }
 
   private openWebSocket(): void {
@@ -785,6 +847,11 @@ export class RelayTunnelClient {
       return;
     }
 
+    this.handleInnerFrame(plaintext, false);
+  }
+
+  /** 復号後（または P2P で受け取った）内部多重化フレームを種別ごとに処理する */
+  private handleInnerFrame(plaintext: Buffer, viaP2p: boolean): void {
     let frame: { frameType: number; payload: Buffer };
     try {
       frame = unpackRelayFrame(plaintext);
@@ -793,6 +860,11 @@ export class RelayTunnelClient {
     }
 
     switch (frame.frameType) {
+      case RELAY_FRAME_TYPES.WEBRTC_SIGNAL: {
+        // シグナリングは E2E で守られた中継経由のものだけ信用する
+        if (!viaP2p) this.callbacks.onWebrtcSignal?.(frame.payload);
+        break;
+      }
       case RELAY_FRAME_TYPES.WS_JSON: {
         this.callbacks.onWsJson?.(frame.payload.toString('utf8'));
         break;

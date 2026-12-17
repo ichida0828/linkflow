@@ -1,7 +1,7 @@
 import type { TransportType } from '../../electron/protocol';
 
 /** 経路の種類（接続チップ・ポップオーバー用） */
-export type RouteKey = 'lan' | 'tethering' | 'relay' | 'none' | 'other';
+export type RouteKey = 'lan' | 'tethering' | 'p2p' | 'relay' | 'none' | 'other';
 
 export interface RouteInfo {
   key: RouteKey;
@@ -19,7 +19,7 @@ export function describeRoute(connected: boolean, transport: TransportType | nul
       short: '未接続',
       color: 'var(--r-none)',
       soft: 'var(--r-none-soft)',
-      path: 'LAN → テザリング → クラウド中継 の順に探しています'
+      path: 'LAN → テザリング → P2P / クラウド中継 の順に探しています'
     };
   }
   switch (transport) {
@@ -38,6 +38,14 @@ export function describeRoute(connected: boolean, transport: TransportType | nul
         color: 'var(--r-tether)',
         soft: 'var(--r-tether-soft)',
         path: 'スマートフォンのテザリングに PC が直結'
+      };
+    case 'p2p':
+      return {
+        key: 'p2p',
+        short: 'P2P',
+        color: 'var(--r-p2p)',
+        soft: 'var(--r-p2p-soft)',
+        path: 'P2P（外出先の直接接続。クラウド中継は待機中）'
       };
     case 'relay':
       return {

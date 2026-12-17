@@ -27,6 +27,43 @@ export function parseAdbDevicesOutput(stdout: string): string[] {
   return devices;
 }
 
+/**
+ * adb devices の一覧からエミュレーター（emulator-5554 など）を除く。
+ * 実機が無くても開発用のエミュレーターが先頭に出て、誤ってそれを選んでしまうのを防ぐ。
+ */
+export function filterPhysicalAdbDevices(serials: readonly string[]): string[] {
+  return serials.filter((serial) => !/^emulator-/i.test(serial.trim()));
+}
+
+/** ADB の端末選びに使う、LinkFlow の端末側の手がかり */
+export interface AdbSerialHints {
+  /** 端末に紐づけた ADB シリアル */
+  adbSerial?: string | null;
+  /** 直近の LAN IP（ワイヤレス ADB は「IP:ポート」がシリアルになる） */
+  lastLanIp?: string | null;
+}
+
+/**
+ * 実機の ADB シリアルを選ぶ。優先順: 端末の adbSerial → lastLanIp:* → 残りの実機の先頭。
+ * emulator-* は常に除外する。
+ */
+export function pickPreferredAdbSerial(
+  serials: readonly string[],
+  hints: AdbSerialHints = {}
+): string | null {
+  const physical = filterPhysicalAdbDevices(serials);
+  if (physical.length === 0) return null;
+  if (hints.adbSerial && physical.includes(hints.adbSerial)) {
+    return hints.adbSerial;
+  }
+  if (hints.lastLanIp) {
+    const prefix = `${hints.lastLanIp}:`;
+    const byIp = physical.find((serial) => serial.startsWith(prefix));
+    if (byIp) return byIp;
+  }
+  return physical[0] ?? null;
+}
+
 function runExecFile(
   command: string,
   args: string[],
@@ -44,15 +81,15 @@ function runExecFile(
 }
 
 /**
- * ADB 接続中の Android 端末があるか確認し、1台以上あれば最初のシリアルを返す。
+ * ADB 接続中の Android 実機があるか確認し、1台以上あれば（エミュレーターを除いて）選んだシリアルを返す。
  */
 export async function findConnectedAdbDevice(
-  execRunner: typeof runExecFile = runExecFile
+  execRunner: typeof runExecFile = runExecFile,
+  hints: AdbSerialHints = {}
 ): Promise<string | null> {
   try {
     const { stdout } = await execRunner('adb', ['devices'], 5000);
-    const devices = parseAdbDevicesOutput(stdout);
-    return devices[0] ?? null;
+    return pickPreferredAdbSerial(parseAdbDevicesOutput(stdout), hints);
   } catch {
     return null;
   }
@@ -65,6 +102,8 @@ export interface SendApkOptions {
   targetPort: number;
   client: AndroidHttpsClient | null;
   execRunner?: typeof runExecFile;
+  /** アクティブ端末の ADB の手がかり（複数の実機があるときの選択用） */
+  adbHints?: AdbSerialHints;
 }
 
 /**
@@ -80,7 +119,7 @@ export async function sendApk(options: SendApkOptions): Promise<ApkTransferResul
   const execRunner = options.execRunner ?? runExecFile;
 
   if (options.adbSilentInstall) {
-    const serial = await findConnectedAdbDevice(execRunner);
+    const serial = await findConnectedAdbDevice(execRunner, options.adbHints);
     if (serial) {
       const { stdout } = await execRunner('adb', ['-s', serial, 'install', '-r', options.apkPath], 120000);
       return {

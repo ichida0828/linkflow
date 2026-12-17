@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { LinkFlowStateSnapshot, PairingDisplayInfo } from '../electron/types';
-import { formatClock } from './ui/format';
+import { describeRoute, formatClock } from './ui/format';
 import { Card } from './ui/parts';
 import { useToast } from './ui/Toast';
 
@@ -45,52 +45,88 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
     }
   };
 
-  const handleUnpair = async () => {
-    const next = await window.linkflow.unpairDevice();
-    onStateChange(next);
-    setPairing(null);
+  const handleUnpair = async (deviceId: string) => {
+    try {
+      const next = await window.linkflow.unpairDevice(deviceId);
+      onStateChange(next);
+      setPairing(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'ペアリングの解除に失敗しました');
+    }
   };
 
+  const handleSelect = async (deviceId: string) => {
+    try {
+      onStateChange(await window.linkflow.selectDevice(deviceId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '端末の切り替えに失敗しました');
+    }
+  };
+
+  const devices = state.devices;
   const paired = state.pairedDevice;
+  const multi = devices.length >= 2;
+  const atLimit = devices.length >= state.maxPairedDevices;
 
   return (
     <div className="stack-14">
-      {paired ? (
-        <Card>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              className="status-dot"
-              style={{ background: 'var(--ok)', boxShadow: '0 0 0 5px var(--ok-soft)' }}
-            />
-            <span style={{ fontWeight: 700, fontSize: 16 }}>{paired.deviceName} とペアリング済み</span>
-          </div>
-          <div className="kv">
-            <span>端末 ID</span>
-            <span className="mono">{paired.deviceId}</span>
-            <span>LAN</span>
-            <span>
-              {paired.lastLanIp ?? '未検出'}:{paired.androidPort}
-            </span>
-            <span>クラウド中継</span>
-            <span>
-              {state.settings.relayEnabled
-                ? state.settings.relayUrl.trim() || 'URL 未設定'
-                : '無効'}
-            </span>
-            <span>証明書</span>
-            <span className="mono" title={paired.androidCertFingerprint}>
-              SHA-256 {paired.androidCertFingerprint}
-            </span>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn" disabled={loading} onClick={() => void handleGenerate()}>
-              別の端末用に QR を発行
-            </button>
-            <button type="button" className="btn danger" onClick={() => void handleUnpair()}>
-              ペアリングを解除
-            </button>
-          </div>
-        </Card>
+      {devices.length > 0 ? (
+        devices.map((device) => {
+          const route = describeRoute(device.wsConnected || device.androidReachable, device.transport);
+          const isActivePublic = paired && paired.deviceId === device.deviceId;
+          return (
+            <Card key={device.deviceId}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span
+                  className="status-dot"
+                  style={{ background: route.color, boxShadow: `0 0 0 5px ${route.soft}` }}
+                />
+                <span style={{ fontWeight: 700, fontSize: 16 }}>
+                  {device.deviceName} とペアリング済み
+                </span>
+                {multi && device.isActive && <span className="pill pri xs">操作中</span>}
+              </div>
+              <div className="kv">
+                <span>端末 ID</span>
+                <span className="mono">{device.deviceId}</span>
+                <span>状態</span>
+                <span>{route.short}</span>
+                <span>LAN</span>
+                <span>
+                  {device.lastLanIp ?? '未検出'}:{device.androidPort}
+                </span>
+                {isActivePublic && (
+                  <>
+                    <span>クラウド中継</span>
+                    <span>
+                      {state.settings.relayEnabled
+                        ? state.settings.relayUrl.trim() || 'URL 未設定'
+                        : '無効'}
+                    </span>
+                    <span>証明書</span>
+                    <span className="mono" title={paired.androidCertFingerprint}>
+                      SHA-256 {paired.androidCertFingerprint}
+                    </span>
+                  </>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {multi && !device.isActive && (
+                  <button type="button" className="btn" onClick={() => void handleSelect(device.deviceId)}>
+                    この端末を操作の対象にする
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn danger"
+                  onClick={() => void handleUnpair(device.deviceId)}
+                >
+                  ペアリングを解除
+                </button>
+              </div>
+            </Card>
+          );
+        })
       ) : (
         <Card>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -99,6 +135,25 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
           </div>
           <div className="text-13 muted">
             Android 側の LinkFlow アプリで下の QR コードを読み取るか、ペアリング用の文字列（URI）を貼り付けてください。
+          </div>
+        </Card>
+      )}
+
+      {devices.length > 0 && (
+        <Card>
+          <div className="text-13 muted">
+            スマホ・タブレットは最大 {state.maxPairedDevices} 台までペアリングできます（いま {devices.length} 台）。
+            全部同時につながり、受信・通知・電池はすべての端末から、送信や写真などの操作は「操作中」の端末に対して行います。
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={loading || atLimit}
+              onClick={() => void handleGenerate()}
+            >
+              {atLimit ? `最大 ${state.maxPairedDevices} 台まで登録済み` : '別の端末を追加（QR を発行）'}
+            </button>
           </div>
         </Card>
       )}

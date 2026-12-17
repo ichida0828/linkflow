@@ -8,9 +8,13 @@ plugins {
 
 /**
  * アプリ専用の署名鍵の設定。どこでビルドしても同じ鍵で署名し、スマホで上書き更新できるようにする。
+ * 【git 版】
  * - 手元: linkflow/android/keystore.properties（git 管理外）
  * - CI: 環境変数 SIGNING_STORE_FILE / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD
  * どちらも無いときはデバッグ用の鍵で署名する。
+ * 【play 版】
+ * - linkflow/android/keystore-play.properties（git 管理外）があればその鍵で署名する。
+ * - 無ければ署名しない（未署名の AAB / APK になる。Play App Signing のアップロード鍵は別に用意する）。
  */
 val signingProps: Map<String, String>? = run {
     val file = rootProject.file("keystore.properties")
@@ -29,21 +33,64 @@ val signingProps: Map<String, String>? = run {
     }
 }
 
+/** play 版の署名設定。keystore-play.properties があるときだけ作る（鍵の作成はしない） */
+val playSigningProps: Map<String, String>? = run {
+    val file = rootProject.file("keystore-play.properties")
+    if (file.exists()) {
+        Properties().apply { file.inputStream().use { load(it) } }
+            .let { p -> p.stringPropertyNames().associateWith { p.getProperty(it) } }
+    } else {
+        null
+    }
+}
+
 android {
     namespace = "app.linkflow.android"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.linkflow.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 212
-        versionName = "2.0.12"
+        versionCode = 213
+        versionName = "2.1.0"
         // 画面は日本語のみなので、不要な他言語リソースを省く
         resourceConfigurations += listOf("ja", "en")
+        // WebRTC のネイティブライブラリ（ABI ごとに 7〜16 MB）が APK を膨らませるので、32 ビット x86 は外す
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    // 版の分け方（docs/protocol.md 11 節）。git: GitHub 配布の版 / play: Google Play の公開版
+    flavorDimensions += "dist"
+    productFlavors {
+        create("git") {
+            dimension = "dist"
+            applicationId = "app.linkflow.android"
+            resValue("string", "app_name", "LinkFlow（Git）")
+            buildConfigField("int", "ANDROID_PORT", "51821")
+            buildConfigField("boolean", "BETA_FEATURES", "true")
+            buildConfigField("boolean", "BILLING_ENABLED", "false")
+        }
+        create("play") {
+            dimension = "dist"
+            applicationId = "app.linkflow"
+            resValue("string", "app_name", "LinkFlow")
+            buildConfigField("int", "ANDROID_PORT", "51822")
+            buildConfigField("boolean", "BETA_FEATURES", "false")
+            buildConfigField("boolean", "BILLING_ENABLED", "true")
+        }
     }
 
     signingConfigs {
+        if (playSigningProps != null) {
+            create("play") {
+                storeFile = file(playSigningProps.getValue("storeFile"))
+                storePassword = playSigningProps.getValue("storePassword")
+                keyAlias = playSigningProps.getValue("keyAlias")
+                keyPassword = playSigningProps.getValue("keyPassword")
+            }
+        }
         if (signingProps != null) {
             create("app") {
                 storeFile = file(signingProps.getValue("storeFile"))
@@ -54,12 +101,14 @@ android {
         }
     }
     val appSigning = signingConfigs.findByName("app") ?: signingConfigs.getByName("debug")
+    val playSigning = signingConfigs.findByName("play")
 
     buildTypes {
         // デバッグ版とリリース版を同じ鍵で署名し、どちらからでも上書きできるようにする
         debug {
             signingConfig = appSigning
         }
+        // release の署名は版ごと（git: keystore.properties、play: keystore-play.properties か未署名）に下で決める
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -67,9 +116,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = appSigning
         }
     }
+    productFlavors.getByName("git").signingConfig = appSigning
+    productFlavors.getByName("play").signingConfig = playSigning
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -80,6 +130,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {
@@ -117,6 +168,12 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
+    // 外出先の WebRTC P2P（DataChannel のみ使う。16 KB ページサイズ対応は arm64-v8a / x86_64 の .so で確認済み）
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
+
+    // 課金は play 版だけ（git 版の APK には入れない）
+    "playImplementation"("com.android.billingclient:billing:9.2.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

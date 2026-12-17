@@ -8,6 +8,7 @@ import type {
   TransportType
 } from './protocol';
 
+import type { LinkFlowEdition } from './edition';
 import type { RelayConnectionState } from './relayTunnel';
 
 /** モバイル回線（5G / クラウド中継）時の同期モード */
@@ -62,6 +63,8 @@ export interface PairedDeviceInfo {
   lastLanIp: string | null;
   authToken: string;
   pairedAt: number;
+  /** この端末を ADB で指すときのシリアル（任意。USB 接続の端末や、複数の実機があるときの選択に使う） */
+  adbSerial?: string | null;
 }
 
 /** UI（Renderer）へ安全に公開するペアリング済み端末情報（秘密情報を除外） */
@@ -72,6 +75,27 @@ export interface PublicPairedDevice {
   androidCertFingerprint: string;
   lastLanIp: string | null;
   pairedAt: number;
+  adbSerial?: string | null;
+}
+
+/** 端末ごとの実行時の状態（複数端末の一覧表示用。秘密情報は含めない） */
+export interface PairedDeviceRuntimeSummary {
+  deviceId: string;
+  deviceName: string;
+  androidPort: number;
+  lastLanIp: string | null;
+  pairedAt: number;
+  /** 操作系（送信・写真・スマホを鳴らす等）の対象になっている端末か */
+  isActive: boolean;
+  wsConnected: boolean;
+  transport: TransportType | null;
+  isMetered: boolean;
+  androidReachable: boolean;
+  relayState: RelayConnectionState;
+  relayError: string | null;
+  lastSeenAt: number | null;
+  deviceStatus: DeviceStatusSnapshot | null;
+  findPhoneActive: boolean;
 }
 
 /** 接続状態スナップショット */
@@ -100,6 +124,8 @@ export interface TransferRecord {
   url?: string;
   status: 'success' | 'error';
   detail?: string;
+  /** 送受信の相手の端末名（複数端末で、どの端末とのやり取りか分かるように） */
+  deviceName?: string;
   timestamp: number;
 }
 
@@ -128,6 +154,9 @@ export interface DeviceStatusSnapshot {
 
 /** Phase 2: ミラーリング通知アイテム */
 export interface MirroredNotificationItem {
+  /** 通知を送った端末（複数端末では (deviceId, key) で区別する） */
+  deviceId?: string;
+  deviceName?: string;
   key: string;
   packageName: string;
   appName: string;
@@ -211,7 +240,14 @@ export interface LinkFlowStateSnapshot {
   pcId: string;
   pcName: string;
   certFingerprint: string;
+  /** どちらの版か（Store 版では β版機能を出さない） */
+  edition: LinkFlowEdition;
+  /** アクティブ端末（後方互換のため、従来どおり単一端末の値として投影する） */
   pairedDevice: PublicPairedDevice | null;
+  /** ペアリング済みの全端末（最大 maxPairedDevices 台）と、それぞれの接続状態 */
+  devices: PairedDeviceRuntimeSummary[];
+  activeDeviceId: string | null;
+  maxPairedDevices: number;
   connection: ConnectionState;
   settings: AppSettings;
   history: TransferRecord[];
@@ -245,7 +281,10 @@ export interface LinkFlowBridgeApi {
   onLaserState(cb: (state: LaserState) => void): () => void;
   onPhotoAdded(cb: (item: PhotoItem) => void): () => void;
   generatePairing(): Promise<PairingDisplayInfo>;
-  unpairDevice(): Promise<LinkFlowStateSnapshot>;
+  /** deviceId を省略するとアクティブ端末を解除する */
+  unpairDevice(deviceId?: string): Promise<LinkFlowStateSnapshot>;
+  /** 操作系の対象（アクティブ端末）を切り替える */
+  selectDevice(deviceId: string): Promise<LinkFlowStateSnapshot>;
   updateSettings(partial: Partial<AppSettings>): Promise<AppSettings>;
   pickFolder(kind: 'photos' | 'downloads'): Promise<string | null>;
   sendFiles(filePaths: string[]): Promise<TransferRecord[]>;
@@ -260,8 +299,8 @@ export interface LinkFlowBridgeApi {
   getDropFilePaths(files: File[]): string[];
   // Phase 2 IPC
   sendClipboardText(text: string): Promise<ClipboardHistoryItem>;
-  replyNotification(key: string, text: string): Promise<boolean>;
-  dismissNotification(key: string): Promise<void>;
+  replyNotification(key: string, text: string, deviceId?: string): Promise<boolean>;
+  dismissNotification(key: string, deviceId?: string): Promise<void>;
   toggleFindPhone(action?: 'start' | 'stop'): Promise<boolean>;
   togglePrivacyMode(): Promise<AppSettings>;
   // Phase 3 IPC & イベント

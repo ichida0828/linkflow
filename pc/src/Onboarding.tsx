@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { FEATURES } from './edition';
 import { Icon, type IconName } from './ui/Icon';
 
 interface OnboardingProps {
@@ -13,12 +14,14 @@ interface Card {
   desc?: string;
 }
 
-/** 4 枚目の画面紹介。画面名とアイコンは App.tsx の NAV_ITEMS と同じ。 */
+/** 4 枚目の画面紹介。画面名とアイコンは App.tsx の NAV_ITEMS と同じ（Store 版では「スマホ操作」を出さない）。 */
 const SCREENS: ReadonlyArray<{ icon: IconName; label: string; desc: string }> = [
   { icon: 'send', label: '送信', desc: 'ファイルや URL をスマホへ' },
   { icon: 'photos', label: '写真', desc: 'スマホの最近の写真' },
   { icon: 'clip', label: 'クリップボードと通知', desc: '履歴と通知への返信' },
-  { icon: 'phone', label: 'スマホ操作', desc: 'カーソル移動や画面ミラー' }
+  ...(FEATURES.phoneControlTab
+    ? [{ icon: 'phone' as IconName, label: 'スマホ操作', desc: 'カーソル移動や画面ミラー' }]
+    : [])
 ];
 
 const CARDS: ReadonlyArray<Card> = [

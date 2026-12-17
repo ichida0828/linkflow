@@ -49,9 +49,12 @@ import {
 } from './protocol';
 import type { PcScreenStreamer } from './pcScreenStreamer';
 import { RemotePowerControlDisabledError } from './remoteControl';
-import { verifyBearerHeader, type SecurityManager } from './security';
+import { extractBearerToken, PairedDeviceLimitError, type SecurityManager } from './security';
 import type { ReceiveFileResult, TransferManager } from './transfer';
 import type { PairedDeviceInfo } from './types';
+
+/** 中継など、直結 WebSocket 以外の経路へ文字列を送る関数（送れたら true） */
+export type RelayWsSender = (rawText: string) => boolean;
 
 export interface LinkFlowServerCallbacks {
   onPaired?: (device: PairedDeviceInfo, remoteIp: string | null) => void;
@@ -62,22 +65,38 @@ export interface LinkFlowServerCallbacks {
     size: number;
     scanRequestId?: string | null;
     result: ReceiveFileResult;
+    /** 送ってきた端末（複数端末の区別用） */
+    deviceId?: string;
   }) => void;
-  onOpenUrl?: (url: string) => void | Promise<void>;
-  onWsConnected?: (remoteIp: string | null) => void;
-  onWsDisconnected?: () => void;
-  onWsHello?: (msg: WsHelloMessage, remoteIp: string | null) => void;
-  onWsNetworkStatus?: (msg: WsNetworkStatusMessage, remoteIp: string | null) => void;
-  onWsPhotoAdded?: (item: PhotoItem) => void;
+  // 以下のコールバックの最後の引数 deviceId は、メッセージを送ってきた端末（複数端末の区別用）
+  onOpenUrl?: (url: string, deviceId?: string) => void | Promise<void>;
+  onWsConnected?: (remoteIp: string | null, deviceId?: string) => void;
+  /** その端末の直結 WebSocket が（最後の 1 本まで）切れたとき */
+  onWsDisconnected?: (deviceId?: string) => void;
+  onWsHello?: (msg: WsHelloMessage, remoteIp: string | null, deviceId?: string) => void;
+  onWsNetworkStatus?: (msg: WsNetworkStatusMessage, remoteIp: string | null, deviceId?: string) => void;
+  onWsPhotoAdded?: (item: PhotoItem, deviceId?: string) => void;
   // Phase 2 コールバック
-  onClipboardText?: (msg: { text: string; hash: string; origin: ClipboardOrigin; ts: number }) => void | Promise<void>;
-  onClipboardImage?: (msg: { pngBuffer: Buffer; hash: string; origin: ClipboardOrigin; ts: number }) => void | Promise<void>;
-  onNotificationPosted?: (msg: NotificationPostedMessage) => void;
-  onNotificationRemoved?: (msg: NotificationRemovedMessage) => void;
-  onDeviceStatus?: (msg: DeviceStatusMessage) => void;
-  onRemoteInput?: (cmd: RemoteInputCommand) => void | Promise<void>;
+  onClipboardText?: (msg: {
+    text: string;
+    hash: string;
+    origin: ClipboardOrigin;
+    ts: number;
+    deviceId?: string;
+  }) => void | Promise<void>;
+  onClipboardImage?: (msg: {
+    pngBuffer: Buffer;
+    hash: string;
+    origin: ClipboardOrigin;
+    ts: number;
+    deviceId?: string;
+  }) => void | Promise<void>;
+  onNotificationPosted?: (msg: NotificationPostedMessage, deviceId?: string) => void;
+  onNotificationRemoved?: (msg: NotificationRemovedMessage, deviceId?: string) => void;
+  onDeviceStatus?: (msg: DeviceStatusMessage, deviceId?: string) => void;
+  onRemoteInput?: (cmd: RemoteInputCommand, deviceId?: string) => void | Promise<void>;
   // Phase 3 コールバック
-  onPhoneScreenState?: (msg: PhoneScreenStateMessage) => void;
+  onPhoneScreenState?: (msg: PhoneScreenStateMessage, deviceId?: string) => void;
   onPhoneScreenFrame?: (frame: { width: number; height: number; jpegBuffer: Buffer }) => void;
   onPcScreenFrame?: (packedFrame: Buffer) => void;
 }
@@ -192,12 +211,20 @@ export class LinkFlowServer {
   private phoneScreenWss: WebSocketServer | null = null;
   private pcScreenWss: WebSocketServer | null = null;
   private activeSockets = new Set<WebSocket>();
+  /** 端末ごとの直結 WebSocket（1 端末が複数本つなぐことも許す） */
+  private deviceSockets = new Map<string, Set<WebSocket>>();
+  private socketDevice = new WeakMap<WebSocket, string>();
+  /** 認証済みのアップグレード要求 → 端末 ID */
+  private requestDevice = new WeakMap<IncomingMessage, string>();
   private socketLastActivity = new WeakMap<WebSocket, number>();
   private phoneScreenSockets = new Set<WebSocket>();
   private pcScreenSockets = new Set<WebSocket>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private boundPort: number | null = null;
-  private relaySender: ((rawText: string) => boolean) | null = null;
+  /** 端末ごとの中継経路 */
+  private relaySenders = new Map<string, RelayWsSender>();
+  /** 端末を指定せずに登録された中継経路（アクティブ端末の分として扱う。後方互換） */
+  private legacyRelaySender: RelayWsSender | null = null;
   private externalPcScreenSubscriber = false;
 
   constructor(options: LinkFlowServerOptions) {
@@ -218,8 +245,44 @@ export class LinkFlowServer {
     }
   }
 
-  setRelaySender(sender: ((rawText: string) => boolean) | null): void {
-    this.relaySender = sender;
+  /**
+   * 中継経路を登録する。
+   * - setRelaySender(sender): 端末を指定しない従来の形（アクティブ端末の分として扱う）
+   * - setRelaySender(deviceId, sender): 端末ごとの中継経路。null で解除
+   */
+  setRelaySender(sender: RelayWsSender | null): void;
+  setRelaySender(deviceId: string, sender: RelayWsSender | null): void;
+  setRelaySender(first: string | RelayWsSender | null, second?: RelayWsSender | null): void {
+    if (typeof first === 'string') {
+      if (second) {
+        this.relaySenders.set(first, second);
+      } else {
+        this.relaySenders.delete(first);
+      }
+      return;
+    }
+    this.legacyRelaySender = first;
+  }
+
+  private getRelaySender(deviceId: string): RelayWsSender | null {
+    const own = this.relaySenders.get(deviceId);
+    if (own) return own;
+    if (this.legacyRelaySender && deviceId === this.security.getActiveDeviceId()) {
+      return this.legacyRelaySender;
+    }
+    return null;
+  }
+
+  /** 送信先になりうる端末 ID（直結で接続中・中継経路あり） */
+  private knownDeviceIds(): string[] {
+    const ids = new Set<string>();
+    for (const id of this.deviceSockets.keys()) ids.add(id);
+    for (const id of this.relaySenders.keys()) ids.add(id);
+    if (this.legacyRelaySender) {
+      const active = this.security.getActiveDeviceId();
+      if (active) ids.add(active);
+    }
+    return [...ids];
   }
 
   setExternalPcScreenSubscriber(active: boolean): void {
@@ -230,12 +293,18 @@ export class LinkFlowServer {
   /**
    * クラウド中継など外部経路から受信した WS JSON テキストメッセージを処理する。
    */
-  dispatchExternalWsMessage(rawText: string): void {
+  dispatchExternalWsMessage(rawText: string, deviceId?: string): void {
+    const sourceId = deviceId ?? this.security.getActiveDeviceId() ?? undefined;
     try {
       const msg = JSON.parse(rawText) as WsMessage;
-      this.handleWsMessage(msg, RELAY_VIRTUAL_HOST, (replyText) => {
-        this.relaySender?.(replyText);
-      });
+      this.handleWsMessage(
+        msg,
+        RELAY_VIRTUAL_HOST,
+        (replyText) => {
+          if (sourceId) this.getRelaySender(sourceId)?.(replyText);
+        },
+        sourceId
+      );
     } catch {
       // 不正 JSON メッセージは無視
     }
@@ -245,11 +314,27 @@ export class LinkFlowServer {
     return this.boundPort ?? this.port;
   }
 
+  /** いずれかの端末が直結 WebSocket でつながっているか */
   get hasActiveWsClient(): boolean {
     for (const ws of this.activeSockets) {
       if (ws.readyState === WebSocket.OPEN) return true;
     }
     return false;
+  }
+
+  /** 指定した端末が直結 WebSocket でつながっているか */
+  hasActiveWsClientFor(deviceId: string): boolean {
+    const set = this.deviceSockets.get(deviceId);
+    if (!set) return false;
+    for (const ws of set) {
+      if (ws.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  }
+
+  /** 直結 WebSocket でつながっている端末の ID 一覧 */
+  getConnectedDeviceIds(): string[] {
+    return [...this.deviceSockets.keys()].filter((id) => this.hasActiveWsClientFor(id));
   }
 
   async start(): Promise<number> {
@@ -343,6 +428,7 @@ export class LinkFlowServer {
       }
     }
     this.activeSockets.clear();
+    this.deviceSockets.clear();
 
     for (const ws of this.phoneScreenSockets) {
       try {
@@ -395,66 +481,110 @@ export class LinkFlowServer {
     this.boundPort = null;
   }
 
-  private broadcastWs(payload: WsMessage): boolean {
-    const serialized = JSON.stringify(payload);
+  /**
+   * 1 台の端末へ送る。直結 WebSocket が開いていればそれ、無ければ中継経路で送る。
+   * （端末ごとの「直結 / 中継」の切り替えはここ 1 か所に集めている）
+   */
+  private sendSerializedToDevice(deviceId: string, serialized: string): boolean {
     const now = Date.now();
     let sent = false;
-    for (const ws of this.activeSockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(serialized);
-        this.socketLastActivity.set(ws, now);
-        sent = true;
+    const sockets = this.deviceSockets.get(deviceId);
+    if (sockets) {
+      for (const ws of sockets) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(serialized);
+          this.socketLastActivity.set(ws, now);
+          sent = true;
+        }
       }
     }
-    if (!sent && this.relaySender) {
-      return this.relaySender(serialized);
+    if (!sent) {
+      const relay = this.getRelaySender(deviceId);
+      if (relay) {
+        return relay(serialized);
+      }
     }
     return sent;
   }
 
   /**
+   * メッセージを送る。deviceId を指定するとその端末だけ、省略すると接続中の全端末へ送る。
+   * 全端末への送信は端末ごとに独立で、1 台でも送れれば true。
+   */
+  private broadcastWs(payload: WsMessage, deviceId?: string): boolean {
+    const serialized = JSON.stringify(payload);
+    if (deviceId) {
+      return this.sendSerializedToDevice(deviceId, serialized);
+    }
+    let sent = false;
+    for (const id of this.knownDeviceIds()) {
+      if (this.sendSerializedToDevice(id, serialized)) {
+        sent = true;
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * 指定した端末へ WebSocket メッセージを送る（直結優先・無ければ中継）。
+   */
+  sendWsToDevice(deviceId: string, payload: WsMessage): boolean {
+    return this.broadcastWs(payload, deviceId);
+  }
+
+  /**
    * 接続中の Android WebSocket クライアントへ open_url メッセージを送信する。
    */
-  sendWsOpenUrl(url: string): boolean {
+  sendWsOpenUrl(url: string, deviceId?: string): boolean {
     if (!isValidHttpUrl(url)) return false;
-    return this.broadcastWs({ type: 'open_url', url });
+    return this.broadcastWs({ type: 'open_url', url }, deviceId);
   }
 
   /**
    * 接続中の Android WebSocket クライアントへ clipboard_sync（テキスト）を送信する。
    */
-  sendWsClipboardText(text: string, hash = hashClipboardText(text)): boolean {
+  sendWsClipboardText(text: string, hash = hashClipboardText(text), deviceId?: string): boolean {
     if (Buffer.byteLength(text, 'utf8') > CLIPBOARD_TEXT_MAX_BYTES) return false;
-    return this.broadcastWs({
-      type: 'clipboard_sync',
-      kind: 'text',
-      text,
-      hash,
-      origin: 'pc',
-      ts: Date.now()
-    });
+    // deviceId を省略すると接続中の全端末へ送る（PC → 全端末。端末間の再転送はしない）
+    return this.broadcastWs(
+      {
+        type: 'clipboard_sync',
+        kind: 'text',
+        text,
+        hash,
+        origin: 'pc',
+        ts: Date.now()
+      },
+      deviceId
+    );
   }
 
   /**
    * 接続中の Android WebSocket クライアントへ notification_reply を送信する。
    */
-  sendWsNotificationReply(key: string, text: string): boolean {
+  sendWsNotificationReply(key: string, text: string, deviceId?: string): boolean {
     if (!key || !text) return false;
-    return this.broadcastWs({
-      type: 'notification_reply',
-      key,
-      text
-    });
+    return this.broadcastWs(
+      {
+        type: 'notification_reply',
+        key,
+        text
+      },
+      deviceId
+    );
   }
 
   /**
    * 接続中の Android WebSocket クライアントへ find_phone を送信する。
    */
-  sendWsFindPhone(action: FindPhoneAction): boolean {
-    return this.broadcastWs({
-      type: 'find_phone',
-      action
-    });
+  sendWsFindPhone(action: FindPhoneAction, deviceId?: string): boolean {
+    return this.broadcastWs(
+      {
+        type: 'find_phone',
+        action
+      },
+      deviceId
+    );
   }
 
   /**
@@ -462,63 +592,73 @@ export class LinkFlowServer {
    */
   sendWsPhoneScreenControl(
     action: PhoneScreenControlAction,
-    quality: ScreenQuality = 'normal'
+    quality: ScreenQuality = 'normal',
+    deviceId?: string
   ): boolean {
-    return this.broadcastWs({
-      type: 'phone_screen_control',
-      action,
-      quality
-    });
+    return this.broadcastWs(
+      {
+        type: 'phone_screen_control',
+        action,
+        quality
+      },
+      deviceId
+    );
   }
 
   /**
    * Phase 3: 接続中の Android WebSocket クライアントへ phone_control を送信する。
    */
-  sendWsPhoneControl(command: PhoneControlCommand): boolean {
+  sendWsPhoneControl(command: PhoneControlCommand, deviceId?: string): boolean {
     if (!isValidPhoneControl(command)) return false;
     const payload: PhoneControlWsMessage = {
       ...command,
       type: 'phone_control'
     };
-    return this.broadcastWs(payload);
+    return this.broadcastWs(payload, deviceId);
   }
 
   /**
    * Phase 4: 接続中の Android WebSocket クライアントへ seamless_cursor_state を送信する。
    */
-  sendWsSeamlessCursorState(active: boolean, side: SeamlessCursorSide): boolean {
+  sendWsSeamlessCursorState(active: boolean, side: SeamlessCursorSide, deviceId?: string): boolean {
     const normalizedSide: SeamlessCursorSide = side === 'left' ? 'left' : 'right';
-    return this.broadcastWs({
-      type: 'seamless_cursor_state',
-      active: Boolean(active),
-      side: normalizedSide
-    });
+    return this.broadcastWs(
+      {
+        type: 'seamless_cursor_state',
+        active: Boolean(active),
+        side: normalizedSide
+      },
+      deviceId
+    );
   }
 
   /**
    * Phase 4: 接続中の Android WebSocket クライアントへ seamless_cursor_event を送信する。
    */
-  sendWsSeamlessCursorEvent(command: SeamlessCursorEventCommand): boolean {
+  sendWsSeamlessCursorEvent(command: SeamlessCursorEventCommand, deviceId?: string): boolean {
     if (!isValidSeamlessCursorEvent(command)) return false;
     const payload: SeamlessCursorEventMessage = {
       ...command,
       type: 'seamless_cursor_event'
     };
-    return this.broadcastWs(payload);
+    return this.broadcastWs(payload, deviceId);
   }
 
   /**
    * Phase 4: 接続中の Android WebSocket クライアントへ camera_scan_request を送信する。
    */
-  sendWsCameraScanRequest(requestId: string, mode: CameraScanMode): boolean {
+  sendWsCameraScanRequest(requestId: string, mode: CameraScanMode, deviceId?: string): boolean {
     if (typeof requestId !== 'string' || !requestId.trim() || !isValidCameraScanMode(mode)) {
       return false;
     }
-    return this.broadcastWs({
-      type: 'camera_scan_request',
-      requestId: requestId.trim(),
-      mode
-    });
+    return this.broadcastWs(
+      {
+        type: 'camera_scan_request',
+        requestId: requestId.trim(),
+        mode
+      },
+      deviceId
+    );
   }
 
   private broadcastPcScreenFrame(packedFrame: Buffer): void {
@@ -553,9 +693,12 @@ export class LinkFlowServer {
     }
   }
 
-  private isAuthorized(req: IncomingMessage): boolean {
-    const paired = this.security.getPairedDevice();
-    return verifyBearerHeader(req.headers.authorization, paired?.authToken);
+  /**
+   * Authorization: Bearer <authToken> からペアリング済み端末を特定する（全端末と定数時間で照合）。
+   */
+  private authenticateRequest(req: IncomingMessage): PairedDeviceInfo | null {
+    const token = extractBearerToken(req.headers.authorization);
+    return this.security.findPairedDeviceByToken(token);
   }
 
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -575,7 +718,8 @@ export class LinkFlowServer {
       return;
     }
 
-    if (!this.isAuthorized(req)) {
+    const device = this.authenticateRequest(req);
+    if (!device) {
       const body = '{"error":"unauthorized"}';
       socket.write(
         `HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
@@ -584,6 +728,7 @@ export class LinkFlowServer {
       return;
     }
 
+    this.requestDevice.set(req, device.deviceId);
     targetWss.handleUpgrade(req, socket, head, (ws) => {
       targetWss.emit('connection', ws, req);
     });
@@ -642,22 +787,39 @@ export class LinkFlowServer {
 
   private handleWsConnection(ws: WebSocket, req: IncomingMessage): void {
     const remoteIp = extractRemoteIp(req.socket.remoteAddress);
+    const deviceId = this.requestDevice.get(req) ?? this.authenticateRequest(req)?.deviceId;
+    if (!deviceId) {
+      ws.close();
+      return;
+    }
     this.activeSockets.add(ws);
+    this.socketDevice.set(ws, deviceId);
+    let sockets = this.deviceSockets.get(deviceId);
+    if (!sockets) {
+      sockets = new Set<WebSocket>();
+      this.deviceSockets.set(deviceId, sockets);
+    }
+    sockets.add(ws);
     this.socketLastActivity.set(ws, Date.now());
     this.ensureKeepaliveTimer();
-    this.callbacks.onWsConnected?.(remoteIp);
+    this.callbacks.onWsConnected?.(remoteIp, deviceId);
 
     ws.on('message', (rawData) => {
       this.socketLastActivity.set(ws, Date.now());
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
         const msg = JSON.parse(text) as WsMessage;
-        this.handleWsMessage(msg, remoteIp, (replyText) => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(replyText);
-            this.socketLastActivity.set(ws, Date.now());
-          }
-        });
+        this.handleWsMessage(
+          msg,
+          remoteIp,
+          (replyText) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(replyText);
+              this.socketLastActivity.set(ws, Date.now());
+            }
+          },
+          deviceId
+        );
       } catch {
         // 不正 JSON メッセージは無視
       }
@@ -666,57 +828,75 @@ export class LinkFlowServer {
     ws.on('close', () => {
       this.activeSockets.delete(ws);
       this.stopKeepaliveTimerIfIdle();
-      if (!this.hasActiveWsClient) {
-        this.callbacks.onWsDisconnected?.();
-      }
+      this.releaseDeviceSocket(ws, deviceId, true);
     });
 
     ws.on('error', () => {
       this.activeSockets.delete(ws);
       this.stopKeepaliveTimerIfIdle();
+      this.releaseDeviceSocket(ws, deviceId, false);
     });
+  }
+
+  /** 端末の WebSocket を台帳から外し、その端末の最後の 1 本だったときだけ切断を知らせる */
+  private releaseDeviceSocket(ws: WebSocket, deviceId: string, notify: boolean): void {
+    const sockets = this.deviceSockets.get(deviceId);
+    if (!sockets) return;
+    sockets.delete(ws);
+    if (sockets.size > 0) return;
+    this.deviceSockets.delete(deviceId);
+    if (notify) {
+      this.callbacks.onWsDisconnected?.(deviceId);
+    }
   }
 
   private handleWsMessage(
     msg: WsMessage,
     remoteIp: string | null,
-    reply?: (rawText: string) => void
+    reply?: (rawText: string) => void,
+    deviceId?: string
   ): void {
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
     switch (msg.type) {
       case 'hello': {
-        this.security.updatePairedDeviceNetwork({
-          androidPort: typeof msg.androidPort === 'number' ? msg.androidPort : undefined,
-          lastLanIp:
-            (msg.transport === 'lan' || msg.transport === 'tethering') &&
-            remoteIp !== RELAY_VIRTUAL_HOST
-              ? remoteIp
-              : undefined
-        });
-        this.callbacks.onWsHello?.(msg, remoteIp);
+        this.security.updatePairedDeviceNetwork(
+          {
+            androidPort: typeof msg.androidPort === 'number' ? msg.androidPort : undefined,
+            lastLanIp:
+              (msg.transport === 'lan' || msg.transport === 'tethering') &&
+              remoteIp !== RELAY_VIRTUAL_HOST
+                ? remoteIp
+                : undefined
+          },
+          deviceId
+        );
+        this.callbacks.onWsHello?.(msg, remoteIp, deviceId);
         break;
       }
       case 'network_status': {
-        this.security.updatePairedDeviceNetwork({
-          lastLanIp:
-            (msg.transport === 'lan' || msg.transport === 'tethering') &&
-            remoteIp !== RELAY_VIRTUAL_HOST
-              ? remoteIp
-              : undefined
-        });
-        this.callbacks.onWsNetworkStatus?.(msg, remoteIp);
+        this.security.updatePairedDeviceNetwork(
+          {
+            lastLanIp:
+              (msg.transport === 'lan' || msg.transport === 'tethering') &&
+              remoteIp !== RELAY_VIRTUAL_HOST
+                ? remoteIp
+                : undefined
+          },
+          deviceId
+        );
+        this.callbacks.onWsNetworkStatus?.(msg, remoteIp, deviceId);
         break;
       }
       case 'photo_added': {
         if (msg.item && typeof msg.item.id === 'string') {
-          this.callbacks.onWsPhotoAdded?.(msg.item);
+          this.callbacks.onWsPhotoAdded?.(msg.item, deviceId);
         }
         break;
       }
       case 'open_url': {
         if (typeof msg.url === 'string' && isValidHttpUrl(msg.url)) {
-          void this.callbacks.onOpenUrl?.(msg.url);
+          void this.callbacks.onOpenUrl?.(msg.url, deviceId);
         }
         break;
       }
@@ -744,7 +924,7 @@ export class LinkFlowServer {
               : hashClipboardText(msg.text);
           const origin: ClipboardOrigin = msg.origin === 'pc' ? 'pc' : 'android';
           const ts = typeof msg.ts === 'number' ? msg.ts : Date.now();
-          void this.callbacks.onClipboardText?.({ text: msg.text, hash, origin, ts });
+          void this.callbacks.onClipboardText?.({ text: msg.text, hash, origin, ts, deviceId });
         }
         break;
       }
@@ -756,19 +936,19 @@ export class LinkFlowServer {
           typeof msg.title === 'string' &&
           typeof msg.text === 'string'
         ) {
-          this.callbacks.onNotificationPosted?.(msg);
+          this.callbacks.onNotificationPosted?.(msg, deviceId);
         }
         break;
       }
       case 'notification_removed': {
         if (typeof msg.key === 'string' && msg.key.length > 0) {
-          this.callbacks.onNotificationRemoved?.(msg);
+          this.callbacks.onNotificationRemoved?.(msg, deviceId);
         }
         break;
       }
       case 'device_status': {
         if (typeof msg.batteryLevel === 'number' && typeof msg.isCharging === 'boolean') {
-          this.callbacks.onDeviceStatus?.(msg);
+          this.callbacks.onDeviceStatus?.(msg, deviceId);
         }
         break;
       }
@@ -777,7 +957,7 @@ export class LinkFlowServer {
           if (msg.action === 'power' && !this.security.getSettings().allowRemotePowerControl) {
             break;
           }
-          void Promise.resolve(this.callbacks.onRemoteInput?.(msg)).catch((err: unknown) => {
+          void Promise.resolve(this.callbacks.onRemoteInput?.(msg, deviceId)).catch((err: unknown) => {
             console.error('[LinkFlow] remote_input error:', err);
             const rawMsg = err instanceof Error ? err.message : 'リモコン入力の実行に失敗しました';
             const message = rawMsg.slice(0, 200);
@@ -795,13 +975,16 @@ export class LinkFlowServer {
           typeof msg.height === 'number' &&
           Number.isFinite(msg.height)
         ) {
-          this.callbacks.onPhoneScreenState?.({
-            type: 'phone_screen_state',
-            active: msg.active,
-            width: msg.width,
-            height: msg.height,
-            reason: typeof msg.reason === 'string' ? msg.reason : null
-          });
+          this.callbacks.onPhoneScreenState?.(
+            {
+              type: 'phone_screen_state',
+              active: msg.active,
+              width: msg.width,
+              height: msg.height,
+              reason: typeof msg.reason === 'string' ? msg.reason : null
+            },
+            deviceId
+          );
         }
         break;
       }
@@ -833,29 +1016,31 @@ export class LinkFlowServer {
         return;
       }
 
-      // 3. これ以降はすべて Authorization: Bearer <authToken> 必須
-      if (!this.isAuthorized(req)) {
+      // 3. これ以降はすべて Authorization: Bearer <authToken> 必須（ペアリング済みのどの端末のトークンでもよい）
+      const device = this.authenticateRequest(req);
+      if (!device) {
         sendUnauthorized(res);
         return;
       }
+      const deviceId = device.deviceId;
 
       if (method === 'POST' && pathname === '/api/upload') {
-        await this.handleUpload(req, res);
+        await this.handleUpload(req, res, deviceId);
         return;
       }
 
       if (method === 'POST' && pathname === '/api/open-url') {
-        await this.handleOpenUrl(req, res);
+        await this.handleOpenUrl(req, res, deviceId);
         return;
       }
 
       if (method === 'POST' && pathname === '/api/clipboard') {
-        await this.handleClipboard(req, res);
+        await this.handleClipboard(req, res, deviceId);
         return;
       }
 
       if (method === 'POST' && pathname === '/api/remote-input') {
-        await this.handleRemoteInput(req, res);
+        await this.handleRemoteInput(req, res, deviceId);
         return;
       }
 
@@ -906,6 +1091,13 @@ export class LinkFlowServer {
       return;
     }
 
+    // 最大 5 台。6 台目は分かりやすいエラーで断る（既に登録済みの端末の再ペアリングは通す）
+    if (!this.security.canPairDevice(parsed.deviceId)) {
+      const limit = new PairedDeviceLimitError();
+      sendJson(res, 409, { error: limit.code, message: limit.message });
+      return;
+    }
+
     const identity = this.security.getOrCreateIdentity();
     const authToken = this.security.generateAuthToken();
     const remoteIp = extractRemoteIp(req.socket.remoteAddress);
@@ -920,7 +1112,15 @@ export class LinkFlowServer {
       pairedAt: Date.now()
     };
 
-    this.security.savePairedDevice(paired);
+    try {
+      this.security.savePairedDevice(paired);
+    } catch (err) {
+      if (err instanceof PairedDeviceLimitError) {
+        sendJson(res, 409, { error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
     this.callbacks.onPaired?.(paired, remoteIp);
 
     const response: PairResponse = {
@@ -931,7 +1131,11 @@ export class LinkFlowServer {
     sendJson(res, 200, response);
   }
 
-  private async handleUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleUpload(
+    req: IncomingMessage,
+    res: ServerResponse,
+    deviceId?: string
+  ): Promise<void> {
     const rawHeaderId = req.headers['x-transfer-id'];
     const transferId =
       typeof rawHeaderId === 'string' && rawHeaderId.trim() ? rawHeaderId.trim() : crypto.randomUUID();
@@ -967,7 +1171,8 @@ export class LinkFlowServer {
       kind,
       size: data.length,
       scanRequestId,
-      result
+      result,
+      deviceId
     });
 
     const response: UploadResponse = {
@@ -978,7 +1183,11 @@ export class LinkFlowServer {
     sendJson(res, 200, response);
   }
 
-  private async handleOpenUrl(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleOpenUrl(
+    req: IncomingMessage,
+    res: ServerResponse,
+    deviceId?: string
+  ): Promise<void> {
     const raw = await readBodyBuffer(req, 1024 * 64);
     let parsed: { url?: unknown };
     try {
@@ -994,7 +1203,7 @@ export class LinkFlowServer {
     }
 
     const validUrl = parsed.url.trim();
-    await this.callbacks.onOpenUrl?.(validUrl);
+    await this.callbacks.onOpenUrl?.(validUrl, deviceId);
 
     const response: OpenUrlResponse = {
       ok: true,
@@ -1003,7 +1212,11 @@ export class LinkFlowServer {
     sendJson(res, 200, response);
   }
 
-  private async handleClipboard(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleClipboard(
+    req: IncomingMessage,
+    res: ServerResponse,
+    deviceId?: string
+  ): Promise<void> {
     const rawContentType = req.headers['content-type'];
     const contentType = (Array.isArray(rawContentType) ? rawContentType[0] : rawContentType ?? '').toLowerCase();
 
@@ -1030,7 +1243,8 @@ export class LinkFlowServer {
         pngBuffer: data,
         hash,
         origin,
-        ts: Date.now()
+        ts: Date.now(),
+        deviceId
       });
 
       const response: ClipboardResponse = { ok: true, hash };
@@ -1072,7 +1286,8 @@ export class LinkFlowServer {
         text: parsed.text,
         hash,
         origin,
-        ts: Date.now()
+        ts: Date.now(),
+        deviceId
       });
 
       const response: ClipboardResponse = { ok: true, hash };
@@ -1083,7 +1298,11 @@ export class LinkFlowServer {
     sendJson(res, 400, { error: 'unsupported_content_type' });
   }
 
-  private async handleRemoteInput(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleRemoteInput(
+    req: IncomingMessage,
+    res: ServerResponse,
+    deviceId?: string
+  ): Promise<void> {
     const raw = await readBodyBuffer(req, 64 * 1024);
     let parsed: unknown;
     try {
@@ -1104,7 +1323,7 @@ export class LinkFlowServer {
     }
 
     try {
-      await this.callbacks.onRemoteInput?.(parsed);
+      await this.callbacks.onRemoteInput?.(parsed, deviceId);
     } catch (err) {
       if (err instanceof RemotePowerControlDisabledError) {
         sendJson(res, 403, { error: 'power_control_disabled' });

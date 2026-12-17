@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
@@ -33,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
@@ -105,6 +108,7 @@ internal fun rememberRouteUi(
             Protocol.TransportType.LAN -> Triple(extra.lan, "LAN", "同じ Wi-Fi（mDNS で発見）")
             Protocol.TransportType.TETHERING -> Triple(extra.tethering, "テザリング", "スマホのテザリングに PC が直結")
             Protocol.TransportType.RELAY -> Triple(extra.relay, "クラウド中継", "E2E 暗号化クラウド中継（外出先）")
+            Protocol.TransportType.P2P -> Triple(extra.relay, "P2P", "スマホと PC が直接つながっています（外出先・中継は待機）")
             Protocol.TransportType.DISCONNECTED -> Triple(extra.disconnected, "未接続", "")
         }
         return RouteUi(
@@ -294,6 +298,16 @@ internal fun QuickSheet(
                     .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // 2 台以上ペアリングしているときだけ、接続する PC の切り替えを出す
+                val activePcId by pcClient.activePcId.collectAsState()
+                val pairedPcs = remember(activePcId, isPaired, expanded) { pcClient.pairedPcs() }
+                if (pairedPcs.size >= 2) {
+                    PcSwitchSection(
+                        pcs = pairedPcs,
+                        activePcId = activePcId,
+                        onSelect = { pcClient.switchActivePc(it) },
+                    )
+                }
                 ConnectionSection(
                     route = route,
                     isPaired = isPaired,
@@ -354,6 +368,42 @@ private fun RouteDot(route: RouteUi, size: Dp, halo: Dp) {
                 .clip(CircleShape)
                 .background(route.color),
         )
+    }
+}
+
+/** 接続する PC の切り替え（同時につなぐのは選んだ 1 台だけ） */
+@Composable
+private fun PcSwitchSection(
+    pcs: List<AuthStore.PairedPc>,
+    activePcId: String?,
+    onSelect: (String) -> Unit,
+) {
+    val extra = LinkFlowTheme.extra
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(extra.surface2)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = "接続する PC", fontSize = 13.sp, color = extra.mute)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            pcs.forEach { pc ->
+                val selected = pc.pcId == activePcId
+                LfButton(
+                    onClick = { onSelect(pc.pcId) },
+                    height = 38.dp,
+                    container = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    content = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    border = if (selected) null else extra.line,
+                    description = if (selected) "${pc.pcName} に接続中" else "${pc.pcName} へ切り替える",
+                ) { LfButtonLabel(pc.pcName.ifBlank { "PC" }) }
+            }
+        }
     }
 }
 

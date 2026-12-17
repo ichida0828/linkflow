@@ -1,5 +1,16 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  ENTITLEMENT_HEADER,
+  canReuseStored,
+  entitlementRequiredResponse,
+  getEntitlementMode,
+  isStoredEntitlementValid,
+  parseEntitlementHeader,
+  verifyEntitlement,
+  type EntitlementEnv,
+  type StoredEntitlement,
+} from './entitlement';
+import {
   MAX_PAYLOAD_BYTES,
   formatRelayStatus,
   peerRoleOf,
@@ -8,7 +19,7 @@ import {
   type RelayRole,
 } from './protocol';
 
-export interface RelayEnv {
+export interface RelayEnv extends EntitlementEnv {
   RELAY_ROOM: DurableObjectNamespace;
 }
 
@@ -53,6 +64,12 @@ export class RelayRoom extends DurableObject<RelayEnv> {
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader?.toLowerCase() !== 'websocket') {
       return jsonError(426, 'Upgrade: websocket required');
+    }
+
+    // 利用資格の確認（off のときは何も触らない）
+    const denied = await this.checkEntitlement(request, validated.role);
+    if (denied) {
+      return denied;
     }
 
     const authHash = await sha256Hex(validated.authProof);
@@ -170,6 +187,50 @@ export class RelayRoom extends DurableObject<RelayEnv> {
 
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
     await this.handleDisconnect(ws);
+  }
+
+  /**
+   * 利用資格を確認する。通さない場合は 402 を返し、通す場合は null。
+   * - android: ヘッダーの資格を確かめ、有効なら部屋に覚える
+   * - pc: 部屋に有効な資格があるときだけ通す
+   * log モードは結果を件数だけ console に出して常に通す（値は出さない）
+   */
+  private async checkEntitlement(
+    request: Request,
+    role: RelayRole,
+  ): Promise<Response | null> {
+    const mode = getEntitlementMode(this.env);
+    if (mode === 'off') {
+      return null;
+    }
+    const now = Date.now();
+    let ok = false;
+    let kind = 'none';
+    if (role === 'android') {
+      const req = parseEntitlementHeader(request.headers.get(ENTITLEMENT_HEADER));
+      if (req) {
+        kind = req.kind;
+        const stored = await this.ctx.storage.get<StoredEntitlement>('entitlement');
+        if (await canReuseStored(stored, req, now)) {
+          ok = true;
+        } else {
+          const verified = await verifyEntitlement(this.env, req);
+          if (verified) {
+            await this.ctx.storage.put('entitlement', verified);
+            ok = true;
+          }
+        }
+      }
+    } else {
+      const stored = await this.ctx.storage.get<StoredEntitlement>('entitlement');
+      if (stored) kind = stored.kind;
+      ok = isStoredEntitlementValid(stored, now);
+    }
+    if (mode === 'log') {
+      console.log(`entitlement[log] role=${role} kind=${kind} result=${ok ? 'ok' : 'denied'}`);
+      return null;
+    }
+    return ok ? null : entitlementRequiredResponse();
   }
 
   private readAttachment(ws: WebSocket): SocketAttachment | null {

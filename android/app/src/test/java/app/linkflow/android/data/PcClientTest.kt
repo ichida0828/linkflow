@@ -99,7 +99,32 @@ class PcClientTest {
         val reqJson = JSONObject(recorded.body.readUtf8())
         assertEquals("pair-token-abc", reqJson.getString("pairToken"))
         assertEquals(androidIdentity.fingerprint, reqJson.getString("androidCertFingerprint"))
-        assertEquals(51821, reqJson.getInt("androidPort"))
+        assertEquals(Protocol.ANDROID_PORT, reqJson.getInt("androidPort"))
+    }
+
+    @Test
+    fun pair_409_は_PC_の_message_をそのまま失敗として返し保存しない() = runBlocking {
+        mockServer.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody("""{"ok":false,"error":"device_limit_reached","message":"ペアリングできる端末は 5 台までです"}"""),
+        )
+        val payload = Protocol.PairingPayload(
+            version = 1,
+            pcId = "pc-uuid",
+            pcName = "WORK-PC",
+            hosts = listOf("127.0.0.1", "127.0.0.2"),
+            port = mockServer.port,
+            pairToken = "pair-token-abc",
+            certFingerprint = pcIdentity.fingerprint,
+            relayUrl = null,
+        )
+        val result = pcClient.pair(payload)
+        assertTrue(result.isFailure)
+        assertEquals("ペアリングできる端末は 5 台までです", result.exceptionOrNull()?.message)
+        assertTrue(!authStore.isPaired())
+        // 別のホストへ再試行しない
+        assertEquals(1, mockServer.requestCount)
     }
 
     @Test

@@ -1,6 +1,8 @@
 package app.linkflow.android.ui
 
+import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Notifications
@@ -49,6 +52,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,9 +82,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.data.AuthStore
+import app.linkflow.android.data.NoSubscriptionBilling
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
+import app.linkflow.android.data.SubscriptionBilling
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.ui.theme.LinkFlowTheme
 import java.text.SimpleDateFormat
@@ -89,6 +96,7 @@ import java.util.Locale
 
 private enum class SettingsSub(val title: String) {
     ADDR("PC アドレス"),
+    CLOUD("外出先の通信"),
     METERED("モバイル回線時の同期"),
     HIST("送受信履歴"),
     SYNC("クリップボード・常駐"),
@@ -102,6 +110,7 @@ private enum class SettingsSub(val title: String) {
 fun SettingsScreen(
     authStore: AuthStore,
     pcClient: PcClient,
+    billing: SubscriptionBilling = NoSubscriptionBilling(),
     deviceFingerprint: String,
     isPaired: Boolean,
     history: List<PcClient.TransferHistoryItem>,
@@ -142,6 +151,18 @@ fun SettingsScreen(
     }
     var savedMessage by remember { mutableStateOf<String?>(null) }
     var showUnpairDialog by remember { mutableStateOf(false) }
+
+    // 複数 PC：登録済みの一覧とアクティブ PC。個別解除の確認対象
+    val activePcId by pcClient.activePcId.collectAsState()
+    var pairedPcs by remember { mutableStateOf(authStore.getPairedPcs()) }
+    LaunchedEffect(isPaired, activePcId) { pairedPcs = authStore.getPairedPcs() }
+    var unpairTarget by remember { mutableStateOf<AuthStore.PairedPc?>(null) }
+
+    // 外出先の通信の利用資格：購入状態と無料コード
+    val billingState by billing.state.collectAsState()
+    var freeCode by remember { mutableStateOf(authStore.freeCode.orEmpty()) }
+    var cloudMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { billing.refresh() }
 
     val scrollState = rememberScrollState()
     LaunchedEffect(subName) { scrollState.scrollTo(0) }
@@ -208,6 +229,12 @@ fun SettingsScreen(
                 "中継オン"
             }
 
+            val cloudSummary = when {
+                BuildConfig.BILLING_ENABLED && billingState.status == SubscriptionBilling.Status.ACTIVE -> "定期購入中"
+                authStore.freeCode != null -> "無料コード入力済み"
+                else -> "未設定（同じ Wi-Fi・テザリングは無料）"
+            }
+
             SettingsGroup(
                 title = "接続",
                 rows = listOf(
@@ -216,6 +243,11 @@ fun SettingsScreen(
                         SettingsSub.ADDR.title,
                         "手動 IP ${manualIp.ifBlank { "なし" }}・$relaySummary",
                     ) { subName = SettingsSub.ADDR.name },
+                    SettingsRow(
+                        Icons.Default.Cloud,
+                        SettingsSub.CLOUD.title,
+                        cloudSummary,
+                    ) { subName = SettingsSub.CLOUD.name },
                     SettingsRow(
                         Icons.Default.SignalCellularAlt,
                         SettingsSub.METERED.title,
@@ -247,12 +279,13 @@ fun SettingsScreen(
                         SettingsSub.REMOTE.title,
                         "ポインタ感度 ${String.format(Locale.US, "%.1f", pointerSensitivity)}x",
                     ) { subName = SettingsSub.REMOTE.name },
+                    // β 版の機能（ADB が要る）は git 版だけ。play 版では出さない
                     SettingsRow(
                         Icons.Default.PhoneAndroid,
                         SettingsSub.PHONE.title,
                         "ワイヤレスデバッグで接続（β版機能）",
                     ) { subName = SettingsSub.PHONE.name },
-                ),
+                ).filter { BuildConfig.BETA_FEATURES || it.label != SettingsSub.PHONE.title },
             )
             SettingsGroup(
                 title = "端末",
@@ -260,7 +293,11 @@ fun SettingsScreen(
                     SettingsRow(
                         Icons.Default.Link,
                         SettingsSub.PAIR.title,
-                        if (isPaired) "${authStore.pcName ?: "PC"} とペアリング済み" else "未ペアリング",
+                        when {
+                            !isPaired -> "未ペアリング"
+                            pairedPcs.size >= 2 -> "${pairedPcs.size} 台ペアリング済み（接続中: ${authStore.pcName ?: "PC"}）"
+                            else -> "${authStore.pcName ?: "PC"} とペアリング済み"
+                        },
                     ) { subName = SettingsSub.PAIR.name },
                     SettingsRow(
                         Icons.AutoMirrored.Filled.HelpOutline,
@@ -374,6 +411,94 @@ fun SettingsScreen(
                                     fontSize = 13.sp,
                                     color = extra.priText,
                                 )
+                            }
+                        }
+                    }
+                }
+
+                SettingsSub.CLOUD -> {
+                    LfCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Wi-Fi の外から PC につなぐ「外出先の通信」には、定期購入か無料コードが必要です。" +
+                                    "同じ Wi-Fi・テザリングでの接続はこれまでどおり無料です。",
+                                fontSize = 13.sp,
+                                color = extra.mute,
+                            )
+                            if (BuildConfig.BILLING_ENABLED) {
+                                Text(text = "定期購入: ${billingState.status.label}", fontWeight = FontWeight.Medium)
+                                billingState.priceText?.let {
+                                    Text(text = it, fontSize = 13.sp, color = extra.mute)
+                                }
+                                if (billingState.status == SubscriptionBilling.Status.ACTIVE) {
+                                    LfButton(
+                                        onClick = {
+                                            billing.manageSubscriptionUrl()?.let { url ->
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        height = 46.dp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { LfButtonLabel("購入の管理（Google Play）") }
+                                } else {
+                                    LfButton(
+                                        onClick = { (context as? Activity)?.let { billing.launchPurchase(it) } },
+                                        enabled = billingState.canPurchase &&
+                                            billingState.status != SubscriptionBilling.Status.PENDING,
+                                        height = 46.dp,
+                                        container = MaterialTheme.colorScheme.primary,
+                                        content = MaterialTheme.colorScheme.onPrimary,
+                                        border = null,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { LfButtonLabel("定期購入する") }
+                                }
+                                billingState.message?.let {
+                                    Text(text = it, fontSize = 13.sp, color = extra.mute)
+                                }
+                            }
+                        }
+                    }
+                    LfCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            LabeledField(
+                                label = "無料コード",
+                                value = freeCode,
+                                placeholder = "XXXX-XXXX-XXXX-XXXX",
+                                onValueChange = {
+                                    freeCode = it
+                                    cloudMessage = null
+                                },
+                            )
+                            Text(
+                                text = "コードは、最初に使ったこのスマホにだけ結び付きます。",
+                                fontSize = 13.sp,
+                                color = extra.mute,
+                            )
+                            LfButton(
+                                onClick = {
+                                    authStore.freeCode = freeCode
+                                    freeCode = authStore.freeCode.orEmpty()
+                                    cloudMessage = if (freeCode.isEmpty()) "無料コードを消しました" else "無料コードを保存しました"
+                                    // 資格が変わったので、中継へつなぎ直す
+                                    pcClient.onEntitlementChanged()
+                                },
+                                height = 46.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { LfButtonLabel("無料コードを保存") }
+                            cloudMessage?.let {
+                                Text(text = it, fontSize = 13.sp, color = extra.priText)
                             }
                         }
                     }
@@ -646,39 +771,121 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    if (pairedPcs.isNotEmpty()) {
+                        Text(
+                            text = "ペアリング済みの PC（同時につなぐのは選んだ 1 台だけ）",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = extra.mute,
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                        )
+                        LfCard {
+                            Column {
+                                pairedPcs.forEachIndexed { index, pc ->
+                                    if (index > 0) RowDivider()
+                                    val isActive = pc.pcId == activePcId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 56.dp)
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = pc.pcName.ifBlank { "PC" },
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (isActive) "接続先" else "待機中",
+                                                fontSize = 12.sp,
+                                                color = extra.mute,
+                                            )
+                                        }
+                                        if (!isActive) {
+                                            LfButton(
+                                                onClick = { pcClient.switchActivePc(pc.pcId) },
+                                                height = 36.dp,
+                                                horizontalPadding = 12.dp,
+                                            ) { LfButtonLabel("切り替え", size = 13) }
+                                        }
+                                        LfButton(
+                                            onClick = { unpairTarget = pc },
+                                            height = 36.dp,
+                                            container = Color.Transparent,
+                                            content = extra.danger,
+                                            horizontalPadding = 12.dp,
+                                        ) { LfButtonLabel("解除", size = 13) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     LfButton(
                         onClick = onOpenPairing,
                         height = 52.dp,
                         radius = 16.dp,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { LfButtonLabel(if (isPaired) "再ペアリング" else "ペアリングする", size = 15) }
-                    if (isPaired) {
+                    ) { LfButtonLabel(if (isPaired) "PC を追加・再ペアリング" else "ペアリングする", size = 15) }
+                    if (isPaired && pairedPcs.size >= 2) {
                         LfButton(
                             onClick = { showUnpairDialog = true },
                             height = 52.dp,
                             radius = 16.dp,
                             content = extra.danger,
                             modifier = Modifier.fillMaxWidth(),
-                        ) { LfButtonLabel("ペアリング解除", size = 15) }
+                        ) { LfButtonLabel("すべてのペアリングを解除", size = 15) }
                     }
                 }
             }
         }
     }
 
+    unpairTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { unpairTarget = null },
+            title = { Text("${target.pcName.ifBlank { "この PC" }} のペアリングを解除しますか？") },
+            text = { Text("この PC の情報と認証トークンを削除します。ほかの PC のペアリングはそのまま残ります。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        unpairTarget = null
+                        pcClient.removePairedPc(target.pcId)
+                        pairedPcs = authStore.getPairedPcs()
+                        if (pairedPcs.isEmpty()) {
+                            manualIp = ""
+                            relayUrl = authStore.relayUrl
+                            onPairingCleared()
+                        }
+                    },
+                ) {
+                    Text("解除する", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unpairTarget = null }) {
+                    Text("キャンセル")
+                }
+            },
+        )
+    }
+
     if (showUnpairDialog) {
         AlertDialog(
             onDismissRequest = { showUnpairDialog = false },
-            title = { Text("ペアリングを解除しますか？") },
-            text = { Text("保存されている PC 情報と認証トークンを削除します。再度連携するには QR ペアリングが必要です。") },
+            title = { Text("すべてのペアリングを解除しますか？") },
+            text = { Text("保存されているすべての PC 情報と認証トークンを削除します。再度連携するには QR ペアリングが必要です。") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showUnpairDialog = false
-                        authStore.clearPairing()
+                        pcClient.removeAllPairedPcs()
                         manualIp = ""
                         relayUrl = authStore.relayUrl
-                        pcClient.reconnectNow()
+                        pairedPcs = authStore.getPairedPcs()
                         onPairingCleared()
                     },
                 ) {

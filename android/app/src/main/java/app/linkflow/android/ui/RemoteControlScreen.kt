@@ -853,20 +853,43 @@ private fun PcScreenMirrorSection(
                 }
             }
 
-            // 画質切替（標準 / 省データ）
-            LfSegmented(
-                segments = listOf(LfSegment("標準画質"), LfSegment("省データ")),
-                selectedIndex = if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) 1 else 0,
-                onSelect = { index ->
-                    pcScreenViewerClient.setQuality(
-                        if (index == 1) Protocol.SCREEN_QUALITY_LOW else Protocol.SCREEN_QUALITY_NORMAL,
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-                segmentHeight = 36.dp,
-                outerRadius = 12.dp,
-                innerRadius = 9.dp,
-            )
+            // 画質切替。クラウド中継だけのときは省データに固定し、P2P で直接つながっている間だけ高画質を選べる
+            if (viewerStatus.viaRelay && !viewerStatus.p2p) {
+                Text(
+                    text = "クラウド中継中は省データ画質で表示します（P2P でつながると高画質を選べます）",
+                    fontSize = 12.sp,
+                    color = extra.mute,
+                )
+            } else if (viewerStatus.viaRelay) {
+                LfSegmented(
+                    segments = listOf(LfSegment("省データ"), LfSegment("高画質")),
+                    selectedIndex = if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) 0 else 1,
+                    onSelect = { index ->
+                        pcScreenViewerClient.setQuality(
+                            if (index == 0) Protocol.SCREEN_QUALITY_LOW else Protocol.SCREEN_QUALITY_NORMAL,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    segmentHeight = 36.dp,
+                    outerRadius = 12.dp,
+                    innerRadius = 9.dp,
+                )
+            } else {
+                // 画質切替（標準 / 省データ）
+                LfSegmented(
+                    segments = listOf(LfSegment("標準画質"), LfSegment("省データ")),
+                    selectedIndex = if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) 1 else 0,
+                    onSelect = { index ->
+                        pcScreenViewerClient.setQuality(
+                            if (index == 1) Protocol.SCREEN_QUALITY_LOW else Protocol.SCREEN_QUALITY_NORMAL,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    segmentHeight = 36.dp,
+                    outerRadius = 12.dp,
+                    innerRadius = 9.dp,
+                )
+            }
         }
     }
 

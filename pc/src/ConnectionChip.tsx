@@ -4,14 +4,18 @@ import type { LinkFlowStateSnapshot } from '../electron/types';
 import { BatteryIcon } from './ui/Icon';
 import { describeRoute } from './ui/format';
 
-function describeRelayStatus(relayState: RelayConnectionState, relayError: string | null): string | null {
+function describeRelayStatus(
+  relayState: RelayConnectionState,
+  relayError: string | null,
+  p2pActive = false
+): string | null {
   switch (relayState) {
     case 'connecting':
       return '中継サーバーへ接続中...';
     case 'waiting_peer':
       return 'スマートフォンの参加を待機中';
     case 'connected':
-      return 'クラウド中継で接続中';
+      return p2pActive ? 'P2P で接続中（クラウド中継は待機）' : 'クラウド中継で接続中';
     case 'error':
       return relayError ? `接続エラー: ${relayError}` : '接続エラー';
     default:
@@ -25,6 +29,8 @@ interface ConnectionChipProps {
   knocking: boolean;
   onToggle: () => void;
   onReconnect: () => void;
+  /** 操作の対象（アクティブ端末）を切り替える */
+  onSelectDevice?: (deviceId: string) => void;
   onOpenConnSettings: () => void;
 }
 
@@ -35,6 +41,7 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
   knocking,
   onToggle,
   onReconnect,
+  onSelectDevice,
   onOpenConnSettings
 }) => {
   const connected = state.connection.wsConnected || state.connection.androidReachable;
@@ -43,9 +50,12 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
   const battery = connected ? state.deviceStatus : null;
   const lowBattery = !!battery && battery.batteryLevel <= 20 && !battery.isCharging;
   const targetName = state.pairedDevice?.deviceName ?? '未ペアリング';
+  // 2 台以上ペアリングしているときだけ、チップに端末名を出し、ポップオーバーで切り替えられる
+  const multiDevice = state.devices.length >= 2;
   const rawHost = connected ? state.connection.activeHost : null;
-  const hostLabel = rawHost === '__relay__' ? 'クラウド中継' : rawHost;
-  const relayDetail = describeRelayStatus(state.connection.relayState, state.connection.relayError);
+  const p2pActive = connected && state.connection.transport === 'p2p';
+  const hostLabel = rawHost === '__relay__' ? (p2pActive ? 'P2P' : 'クラウド中継') : rawHost;
+  const relayDetail = describeRelayStatus(state.connection.relayState, state.connection.relayError, p2pActive);
 
   useEffect(() => {
     if (!open) return;
@@ -69,6 +79,7 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
           className="chip-dot"
           style={{ background: route.color, boxShadow: `0 0 0 4px ${route.soft}` }}
         />
+        {multiDevice && <span className="chip-name">{targetName}</span>}
         <span>{route.short}</span>
         {metered && <span className="pill warn xs">従量</span>}
         {battery && (
@@ -101,6 +112,38 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
                 {connected ? `${route.short} で接続中` : '未接続（再接続を待っています）'}
               </span>
             </div>
+            {multiDevice && (
+              <div className="device-switch" role="radiogroup" aria-label="操作の対象にする端末">
+                <div className="muted small">操作の対象（送信・写真・スマホを鳴らす）</div>
+                {state.devices.map((device) => {
+                  const deviceRoute = describeRoute(
+                    device.wsConnected || device.androidReachable,
+                    device.transport
+                  );
+                  return (
+                    <button
+                      key={device.deviceId}
+                      type="button"
+                      role="radio"
+                      aria-checked={device.isActive}
+                      className={`device-switch-row${device.isActive ? ' active' : ''}`}
+                      onClick={() => onSelectDevice?.(device.deviceId)}
+                    >
+                      <span
+                        className="chip-dot"
+                        style={{ background: deviceRoute.color, boxShadow: `0 0 0 3px ${deviceRoute.soft}` }}
+                      />
+                      <span className="device-switch-name ellipsis">{device.deviceName}</span>
+                      <span className="muted small">{deviceRoute.short}</span>
+                      {device.deviceStatus && (
+                        <span className="muted small">{device.deviceStatus.batteryLevel}%</span>
+                      )}
+                      {device.isActive && <span className="pill pri xs">操作中</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div className="kv">
               <span>接続先</span>
               <span>{hostLabel ? `${targetName}（${hostLabel}）` : targetName}</span>

@@ -412,6 +412,7 @@ private fun LinkFlowMainScreen(
                     else -> SettingsScreen(
                         authStore = app.authStore,
                         pcClient = app.pcClient,
+                        billing = app.billing,
                         deviceFingerprint = app.tlsIdentity.fingerprint,
                         isPaired = isPaired,
                         history = history,

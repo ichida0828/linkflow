@@ -15,6 +15,27 @@ import type {
   SeamlessCursorBackend
 } from './types';
 
+/** 1 台の PC にペアリングできるスマホ・タブレットの最大数 */
+export const MAX_PAIRED_DEVICES = 5;
+
+/** 6 台目をペアリングしようとしたときのエラー（画面にそのまま出せる日本語メッセージ） */
+export class PairedDeviceLimitError extends Error {
+  readonly code = 'device_limit_reached';
+  constructor(max: number = MAX_PAIRED_DEVICES) {
+    super(
+      `ペアリングできる端末は最大 ${max} 台です。使っていない端末のペアリングを解除してから、もう一度お試しください。`
+    );
+    this.name = 'PairedDeviceLimitError';
+  }
+}
+
+/** paired.dat（v2）の中身。旧形式は端末 1 台分のオブジェクトそのもの */
+interface PairedFileV2 {
+  version: 2;
+  activeDeviceId: string | null;
+  devices: PairedDeviceInfo[];
+}
+
 export const DEFAULT_SEAMLESS_CURSOR_HOTKEY = 'CommandOrControl+Alt+Right';
 export const DEFAULT_RELAY_URL = 'https://linkflow-relay.linkflow.workers.dev';
 // 以前の既定の中継 URL（ハッシュで保持）。保存済みの設定に残っていたら新しい既定へ置き換える
@@ -226,7 +247,41 @@ export function toPublicPairedDevice(info: PairedDeviceInfo | null): PublicPaire
     androidPort: info.androidPort,
     androidCertFingerprint: info.androidCertFingerprint,
     lastLanIp: info.lastLanIp,
-    pairedAt: info.pairedAt
+    pairedAt: info.pairedAt,
+    adbSerial: info.adbSerial ?? null
+  };
+}
+
+/**
+ * Authorization ヘッダから Bearer トークン（64桁 hex・小文字）を取り出す。形式が違えば null。
+ */
+export function extractBearerToken(authHeader: string | string[] | undefined): string | null {
+  if (!authHeader) return null;
+  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+  if (typeof raw !== 'string') return null;
+  const match = /^Bearer\s+([0-9a-fA-F]{64})$/.exec(raw.trim());
+  return match ? match[1].toLowerCase() : null;
+}
+
+/** 保存データ 1 件分を検証して PairedDeviceInfo にそろえる（壊れた項目は null） */
+function normalizePairedDevice(
+  loaded: (Partial<PairedDeviceInfo> & { tailscaleIp?: unknown }) | null | undefined
+): PairedDeviceInfo | null {
+  if (!loaded || typeof loaded !== 'object') return null;
+  if (typeof loaded.deviceId !== 'string' || !loaded.deviceId) return null;
+  if (typeof loaded.authToken !== 'string' || !loaded.authToken) return null;
+  return {
+    deviceId: loaded.deviceId,
+    deviceName: typeof loaded.deviceName === 'string' ? loaded.deviceName : loaded.deviceId,
+    androidPort: typeof loaded.androidPort === 'number' ? loaded.androidPort : 51821,
+    androidCertFingerprint:
+      typeof loaded.androidCertFingerprint === 'string' ? loaded.androidCertFingerprint : '',
+    lastLanIp: typeof loaded.lastLanIp === 'string' ? loaded.lastLanIp : null,
+    authToken: loaded.authToken,
+    pairedAt: typeof loaded.pairedAt === 'number' ? loaded.pairedAt : 0,
+    ...(typeof loaded.adbSerial === 'string' && loaded.adbSerial
+      ? { adbSerial: loaded.adbSerial }
+      : {})
   };
 }
 
@@ -247,7 +302,9 @@ export class SecurityManager {
   private readonly defaultSettings: AppSettings;
 
   private identity: PcIdentity | null = null;
-  private pairedDevice: PairedDeviceInfo | null = null;
+  /** ペアリング済み端末の一覧（null は未読み込み） */
+  private pairedDevices: PairedDeviceInfo[] | null = null;
+  private activeDeviceId: string | null = null;
   private settings: AppSettings | null = null;
   private activePairToken: ActivePairToken | null = null;
 
@@ -382,56 +439,183 @@ export class SecurityManager {
   }
 
   /**
-   * ペアリング済み端末情報を取得する（キャッシュまたは永続ストレージ）。
+   * paired.dat を読み込む（キャッシュ済みならそれを返す）。
+   * 旧形式（端末 1 台分だけのオブジェクト）は v2 へ自動移行して書き直す。
    * 旧バージョン保存データに tailscaleIp が残っていても安全に読み込む。
    */
-  getPairedDevice(): PairedDeviceInfo | null {
-    if (this.pairedDevice) return this.pairedDevice;
+  private loadPairedState(): PairedDeviceInfo[] {
+    if (this.pairedDevices) return this.pairedDevices;
+    let loaded: unknown;
     try {
-      const loaded = this.readProtectedJson<PairedDeviceInfo & { tailscaleIp?: unknown }>(
-        this.pairedFilePath
-      );
-      if (!loaded) return null;
-      const normalized: PairedDeviceInfo = {
-        deviceId: loaded.deviceId,
-        deviceName: loaded.deviceName,
-        androidPort: loaded.androidPort,
-        androidCertFingerprint: loaded.androidCertFingerprint,
-        lastLanIp: loaded.lastLanIp ?? null,
-        authToken: loaded.authToken,
-        pairedAt: loaded.pairedAt
-      };
-      this.pairedDevice = normalized;
-      return normalized;
+      loaded = this.readProtectedJson<unknown>(this.pairedFilePath);
     } catch {
-      return null;
+      // 読み込み失敗時は空として扱う（キャッシュしない＝次回また読み直す）
+      return [];
     }
+    if (!loaded || typeof loaded !== 'object') {
+      this.pairedDevices = [];
+      this.activeDeviceId = null;
+      return this.pairedDevices;
+    }
+
+    const record = loaded as Partial<PairedFileV2> & Partial<PairedDeviceInfo>;
+    if (record.version === 2 && Array.isArray(record.devices)) {
+      const devices: PairedDeviceInfo[] = [];
+      for (const raw of record.devices) {
+        const normalized = normalizePairedDevice(raw);
+        if (normalized && !devices.some((d) => d.deviceId === normalized.deviceId)) {
+          devices.push(normalized);
+        }
+      }
+      this.pairedDevices = devices.slice(0, MAX_PAIRED_DEVICES);
+      this.activeDeviceId =
+        typeof record.activeDeviceId === 'string' &&
+        this.pairedDevices.some((d) => d.deviceId === record.activeDeviceId)
+          ? record.activeDeviceId
+          : (this.pairedDevices[0]?.deviceId ?? null);
+      return this.pairedDevices;
+    }
+
+    // 旧形式: 端末 1 台分 → v2 へ移行（既存のペアリングは失わない）
+    const legacy = normalizePairedDevice(record);
+    this.pairedDevices = legacy ? [legacy] : [];
+    this.activeDeviceId = legacy ? legacy.deviceId : null;
+    if (legacy) {
+      try {
+        this.persistPairedState();
+      } catch {
+        // 書き込めなくてもメモリ上では移行済みとして動く（次の保存時に v2 になる）
+      }
+    }
+    return this.pairedDevices;
+  }
+
+  private persistPairedState(): void {
+    const devices = this.pairedDevices ?? [];
+    if (devices.length === 0) {
+      if (fs.existsSync(this.pairedFilePath)) {
+        fs.unlinkSync(this.pairedFilePath);
+      }
+      return;
+    }
+    const data: PairedFileV2 = {
+      version: 2,
+      activeDeviceId: this.activeDeviceId,
+      devices
+    };
+    this.writeProtectedJson(this.pairedFilePath, data);
   }
 
   /**
-   * ペアリング済み端末情報を保存する。
+   * ペアリング済みの全端末を返す（保存順）。
+   */
+  getPairedDevices(): PairedDeviceInfo[] {
+    return [...this.loadPairedState()];
+  }
+
+  /**
+   * アクティブ端末（操作系の対象）の ID。未ペアリングなら null。
+   */
+  getActiveDeviceId(): string | null {
+    const devices = this.loadPairedState();
+    if (devices.length === 0) return null;
+    if (this.activeDeviceId && devices.some((d) => d.deviceId === this.activeDeviceId)) {
+      return this.activeDeviceId;
+    }
+    return devices[0].deviceId;
+  }
+
+  /**
+   * ペアリング済み端末情報を取得する。複数端末のときは「アクティブ端末」を返す（後方互換）。
+   */
+  getPairedDevice(): PairedDeviceInfo | null {
+    const devices = this.loadPairedState();
+    const activeId = this.getActiveDeviceId();
+    return devices.find((d) => d.deviceId === activeId) ?? null;
+  }
+
+  getPairedDeviceById(deviceId: string): PairedDeviceInfo | null {
+    return this.loadPairedState().find((d) => d.deviceId === deviceId) ?? null;
+  }
+
+  /**
+   * authToken から端末を特定する。全端末を定数時間で照合する（途中で打ち切らない）。
+   */
+  findPairedDeviceByToken(token: string | null | undefined): PairedDeviceInfo | null {
+    if (!token || typeof token !== 'string') return null;
+    const candidate = token.toLowerCase();
+    let found: PairedDeviceInfo | null = null;
+    for (const device of this.loadPairedState()) {
+      if (constantTimeEqual(candidate, device.authToken.toLowerCase()) && !found) {
+        found = device;
+      }
+    }
+    return found;
+  }
+
+  /**
+   * このスマホ・タブレットをペアリングできるか（既に登録済みの端末の再ペアリング、または空きがある）。
+   */
+  canPairDevice(deviceId: string): boolean {
+    const devices = this.loadPairedState();
+    return devices.some((d) => d.deviceId === deviceId) || devices.length < MAX_PAIRED_DEVICES;
+  }
+
+  /**
+   * ペアリング済み端末情報を保存する。同じ deviceId は上書きし、新しい端末は追加する（最大 5 台）。
+   * アクティブ端末が無いときは、保存した端末をアクティブにする。
    */
   savePairedDevice(info: PairedDeviceInfo): void {
-    this.pairedDevice = {
+    const devices = this.loadPairedState();
+    const normalized: PairedDeviceInfo = {
       deviceId: info.deviceId,
       deviceName: info.deviceName,
       androidPort: info.androidPort,
       androidCertFingerprint: info.androidCertFingerprint,
       lastLanIp: info.lastLanIp ?? null,
       authToken: info.authToken,
-      pairedAt: info.pairedAt
+      pairedAt: info.pairedAt,
+      ...(info.adbSerial ? { adbSerial: info.adbSerial } : {})
     };
-    this.writeProtectedJson(this.pairedFilePath, this.pairedDevice);
+    const index = devices.findIndex((d) => d.deviceId === normalized.deviceId);
+    if (index >= 0) {
+      devices[index] = normalized;
+    } else {
+      if (devices.length >= MAX_PAIRED_DEVICES) {
+        throw new PairedDeviceLimitError();
+      }
+      devices.push(normalized);
+    }
+    if (!this.activeDeviceId || !devices.some((d) => d.deviceId === this.activeDeviceId)) {
+      this.activeDeviceId = normalized.deviceId;
+    }
+    this.pairedDevices = devices;
+    this.persistPairedState();
   }
 
   /**
-   * ペアリング情報を更新する（LAN IP / ポート番号など）。
+   * アクティブ端末を切り替える。未登録の ID なら false。
    */
-  updatePairedDeviceNetwork(patch: {
-    lastLanIp?: string | null;
-    androidPort?: number;
-  }): PairedDeviceInfo | null {
-    const current = this.getPairedDevice();
+  setActiveDevice(deviceId: string): boolean {
+    const devices = this.loadPairedState();
+    if (!devices.some((d) => d.deviceId === deviceId)) return false;
+    if (this.activeDeviceId === deviceId) return true;
+    this.activeDeviceId = deviceId;
+    this.persistPairedState();
+    return true;
+  }
+
+  /**
+   * ペアリング情報を更新する（LAN IP / ポート番号など）。deviceId を省略するとアクティブ端末。
+   */
+  updatePairedDeviceNetwork(
+    patch: {
+      lastLanIp?: string | null;
+      androidPort?: number;
+    },
+    deviceId?: string
+  ): PairedDeviceInfo | null {
+    const current = deviceId ? this.getPairedDeviceById(deviceId) : this.getPairedDevice();
     if (!current) return null;
     const updated: PairedDeviceInfo = {
       ...current,
@@ -443,10 +627,26 @@ export class SecurityManager {
   }
 
   /**
-   * ペアリングを解除して永続ファイルを削除する。
+   * 指定した端末のペアリングだけを解除する。アクティブ端末だった場合は残りの先頭へ移す。
+   */
+  removePairedDevice(deviceId: string): boolean {
+    const devices = this.loadPairedState();
+    const remaining = devices.filter((d) => d.deviceId !== deviceId);
+    if (remaining.length === devices.length) return false;
+    this.pairedDevices = remaining;
+    if (this.activeDeviceId === deviceId || !remaining.some((d) => d.deviceId === this.activeDeviceId)) {
+      this.activeDeviceId = remaining[0]?.deviceId ?? null;
+    }
+    this.persistPairedState();
+    return true;
+  }
+
+  /**
+   * すべてのペアリングを解除して永続ファイルを削除する。
    */
   clearPairedDevice(): void {
-    this.pairedDevice = null;
+    this.pairedDevices = [];
+    this.activeDeviceId = null;
     if (fs.existsSync(this.pairedFilePath)) {
       fs.unlinkSync(this.pairedFilePath);
     }

@@ -60,6 +60,13 @@ class RelayClient(
     private val sharedLocalClientProvider: ((String) -> OkHttpClient)? = null,
     private val powerProfileProvider: () -> PowerProfile = { PowerProfile() },
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
+    /** 外出先の通信の利用資格ヘッダー（X-LinkFlow-Entitlement）の値。資格がなければ null（ヘッダーを付けない） */
+    private val entitlementHeaderProvider: () -> String? = { null },
+    /** WebRTC P2P の実体を作る。null なら P2P は使わない（テスト・未対応環境） */
+    p2pHostFactory: ((P2pHostEvents) -> P2pHost)? = null,
+    /** P2P が開いた・閉じた（開いている間は、内部多重化フレームを中継ではなく P2P で送る） */
+    private val onP2pOpenChanged: (Boolean) -> Unit = {},
+    p2pScheduler: P2pScheduler = P2pScheduler.system(),
 ) {
 
     enum class RelayState {
@@ -94,6 +101,10 @@ class RelayClient(
         var headers: Map<String, String> = emptyMap()
         val bodyOut = ByteArrayOutputStream()
         val lock = Any()
+
+        /** このリクエストの断片を P2P で送っているか（途中で経路が変わると順序が崩れるので、始めた経路に固定する） */
+        @Volatile
+        var viaP2p: Boolean = false
     }
 
     private class InboundHttpSession(
@@ -105,6 +116,8 @@ class RelayClient(
         val bodyChannel: Channel<ByteArray>? = null,
         val bufferedBody: ByteArrayOutputStream? = null,
         var job: Job? = null,
+        /** 応答の断片を P2P で送っているか */
+        @Volatile var viaP2p: Boolean = false,
     )
 
     companion object {
@@ -114,6 +127,9 @@ class RelayClient(
         private const val MAX_WS_QUEUE_BYTES = 4L * 1024L * 1024L
         private const val MAX_BUFFERED_BODY_BYTES = 32 * 1024 * 1024
         private const val MAX_CONCURRENT_INBOUND_HTTP = 16
+
+        /** P2P の送信待ちがこれを超えたら、HTTP の断片を送る側は待つ（中継の MAX_WS_QUEUE_BYTES に相当） */
+        private const val MAX_P2P_BUFFERED_BYTES = 512L * 1024L
 
         private val HOP_BY_HOP_HEADERS = setOf(
             "host",
@@ -149,6 +165,42 @@ class RelayClient(
     private val sendLock = Any()
     private val pingWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
+    /** P2P で受け取ったフレームを順番どおりに処理するための待ち行列（WebRTC のスレッドを塞がないため） */
+    private val p2pInbound = Channel<ByteArray>(Channel.UNLIMITED)
+
+    /** WebRTC P2P。開いている間は内部多重化フレームを中継ではなくこちらで送る（失敗したら中継で送り直す） */
+    private val p2pLink: P2pLink? = p2pHostFactory?.let { factory ->
+        P2pLink(
+            createHost = factory,
+            sendSignal = { payload ->
+                // シグナリングは常に中継経由（P2P が開いていても P2P には載せない）
+                sendRelayFrame(RelayCrypto.packFrame(RelayCrypto.FRAME_WEBRTC_SIGNAL, payload))
+            },
+            onFrame = { frame -> p2pInbound.trySend(frame) },
+            onOpenChanged = { open ->
+                if (!open) {
+                    // 途中で切れた P2P に載せていた HTTP は届かないので、中継で組み直せるよう失敗させる
+                    failP2pTunnels("P2P の接続が切れました")
+                }
+                onP2pOpenChanged(open)
+            },
+            scheduler = p2pScheduler,
+        )
+    }
+
+    init {
+        if (p2pLink != null) {
+            scope.launch {
+                for (frame in p2pInbound) {
+                    val inner = runCatching { RelayCrypto.unpackFrame(frame) }.getOrNull() ?: continue
+                    // 0x20 は中継経由でしか受け付けない（P2P 側から来たものは無視）
+                    if (inner.type == RelayCrypto.FRAME_WEBRTC_SIGNAL) continue
+                    runCatching { dispatchInboundFrame(inner) }
+                }
+            }
+        }
+    }
+
     @Volatile
     private var lastActivityMs: Long = nowProvider()
 
@@ -166,6 +218,11 @@ class RelayClient(
     @Volatile
     private var currentStatus = RelayStatus()
 
+    /** 中継が 402（利用資格なし）を返したか。true の間は短い間隔で再試行しない */
+    @Volatile
+    var entitlementRequired: Boolean = false
+        private set
+
     private var cachedLocalFingerprint: String? = null
     private var cachedLocalClient: OkHttpClient? = null
 
@@ -173,6 +230,9 @@ class RelayClient(
     fun isPeerOnline(): Boolean = currentStatus.peerOnline && activeWebSocket != null
 
     fun currentStatus(): RelayStatus = currentStatus
+
+    /** いま内部多重化フレームを P2P で送っているか */
+    fun isP2pOpen(): Boolean = p2pLink?.isOpen() == true
 
     /** 画面点灯や省電力モード切替時に ping 待機時間を即座に再評価する。 */
     fun notifyPowerProfileChanged() {
@@ -203,6 +263,7 @@ class RelayClient(
         this.session = newSession
         this.relayPeerOnline = false
 
+        entitlementRequired = false
         updateStatus(RelayStatus(RelayState.CONNECTING, false, null))
 
         val openedDeferred = CompletableDeferred<Boolean>()
@@ -214,6 +275,9 @@ class RelayClient(
         val request = Request.Builder()
             .url(wsUrl)
             .header("Authorization", "Bearer ${keys.authProof}")
+            .apply {
+                entitlementHeaderProvider()?.let { header(Entitlement.HEADER_NAME, it) }
+            }
             .build()
 
         val ws = client.newWebSocket(
@@ -308,7 +372,14 @@ class RelayClient(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    handleSocketGone(webSocket, pingJob, errorMessage = t.message)
+                    // 402 は資格がないという意味（docs/protocol.md 12 節）。ネットワーク障害とは分けて扱う
+                    val denied = response?.code == Entitlement.HTTP_STATUS_REQUIRED
+                    if (denied) entitlementRequired = true
+                    handleSocketGone(
+                        webSocket,
+                        pingJob,
+                        errorMessage = if (denied) Entitlement.REQUIRED_MESSAGE else t.message,
+                    )
                     openedDeferred.complete(false)
                     closedDeferred.complete(Unit)
                 }
@@ -334,6 +405,9 @@ class RelayClient(
     fun close() {
         if (!stopped.compareAndSet(false, true)) return
         val wasPeerOnline = currentStatus.peerOnline
+        // WebSocket を閉じる前に、P2P の close を中継経由で相手へ知らせる
+        p2pLink?.dispose()
+        p2pInbound.close()
         activeWebSocket?.close(1000, "client_closed")
         activeWebSocket = null
         relayPeerOnline = false
@@ -381,6 +455,7 @@ class RelayClient(
         }
         val id = UUID.randomUUID().toString()
         val pending = PendingOutboundHttp(id)
+        pending.viaP2p = p2pLink?.isOpen() == true
         outboundHttpMap[id] = pending
 
         try {
@@ -400,7 +475,7 @@ class RelayClient(
                 RelayCrypto.FRAME_HTTP_REQ_START,
                 startJson.toByteArray(StandardCharsets.UTF_8),
             )
-            if (!sendEncryptedFrame(startFrame)) {
+            if (!sendPinned(startFrame, pending.viaP2p)) {
                 throw IOException("中継 WebSocket への送信に失敗しました")
             }
 
@@ -413,14 +488,14 @@ class RelayClient(
                         val read = stream.read(buf)
                         if (read < 0) break
                         if (read == 0) continue
-                        waitForSendQueue()
+                        waitForSendQueue(pending.viaP2p)
                         val chunk = if (read == buf.size) buf else buf.copyOf(read)
                         val chunkFrame = RelayCrypto.packHttpChunkFrame(
                             RelayCrypto.FRAME_HTTP_REQ_CHUNK,
                             id,
                             chunk,
                         )
-                        if (!sendEncryptedFrame(chunkFrame)) {
+                        if (!sendPinned(chunkFrame, pending.viaP2p)) {
                             throw IOException("中継 HTTP チャンクの送信に失敗しました")
                         }
                     }
@@ -432,7 +507,7 @@ class RelayClient(
                 RelayCrypto.FRAME_HTTP_REQ_END,
                 endJson.toByteArray(StandardCharsets.UTF_8),
             )
-            if (!sendEncryptedFrame(endFrame)) {
+            if (!sendPinned(endFrame, pending.viaP2p)) {
                 throw IOException("中継 HTTP リクエスト完了通知の送信に失敗しました")
             }
 
@@ -459,15 +534,22 @@ class RelayClient(
             ),
         )
         if (!usable && prev) {
+            p2pLink?.onRelayDown()
             failPendingTunnels("相手 PC が中継から切断されました")
         }
         if (prev != usable) {
             onPeerOnlineChanged(usable)
+            // 中継で話せるようになったら、P2P を試す（p2p_hello を送る）
+            if (usable) p2pLink?.onRelayReady()
         }
     }
 
     private fun handleSocketGone(webSocket: WebSocket, pingJob: Job?, errorMessage: String?) {
         pingJob?.cancel()
+        if (activeWebSocket === webSocket) {
+            // 中継が切れるとシグナリングも送れないので、P2P も閉じる
+            p2pLink?.onRelayDown()
+        }
         if (activeWebSocket === webSocket) {
             activeWebSocket = null
             relayPeerOnline = false
@@ -501,15 +583,57 @@ class RelayClient(
         inboundHttpMap.clear()
     }
 
-    private suspend fun waitForSendQueue() {
+    /** P2P で送っている HTTP だけを失敗させる（P2P が切れたとき。中継に載せている HTTP はそのまま続ける） */
+    private fun failP2pTunnels(reason: String) {
+        val err = IOException(reason)
+        outboundHttpMap.entries.removeIf { (_, pending) ->
+            if (pending.viaP2p) {
+                pending.deferred.completeExceptionally(err)
+                true
+            } else {
+                false
+            }
+        }
+        inboundHttpMap.entries.removeIf { (_, session) ->
+            if (session.viaP2p) {
+                session.bodyChannel?.close(err)
+                session.job?.cancel()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private suspend fun waitForSendQueue(viaP2p: Boolean = false) {
         while (true) {
-            val ws = activeWebSocket ?: throw IOException("中継 WebSocket が切断されました")
-            if (ws.queueSize() <= MAX_WS_QUEUE_BYTES) return
+            if (viaP2p) {
+                val link = p2pLink ?: throw IOException("P2P が切断されました")
+                if (!link.isOpen()) throw IOException("P2P が切断されました")
+                if (link.bufferedAmount() <= MAX_P2P_BUFFERED_BYTES) return
+            } else {
+                val ws = activeWebSocket ?: throw IOException("中継 WebSocket が切断されました")
+                if (ws.queueSize() <= MAX_WS_QUEUE_BYTES) return
+            }
             delay(20L)
         }
     }
 
-    private fun sendEncryptedFrame(plaintextFrame: ByteArray): Boolean = synchronized(sendLock) {
+    /**
+     * 内部多重化フレームを送る。P2P が開いていればそちらへ、送れなければ（または開いていなければ）中継へ送る。
+     * HTTP のように断片の順序が大事なものは [sendPinned] で経路を固定する。
+     */
+    private fun sendEncryptedFrame(plaintextFrame: ByteArray): Boolean {
+        if (p2pLink?.send(plaintextFrame) == true) return true
+        return sendRelayFrame(plaintextFrame)
+    }
+
+    /** 経路を固定して送る（P2P 固定で P2P が閉じていたら false。中継固定は中継だけで送る） */
+    private fun sendPinned(plaintextFrame: ByteArray, viaP2p: Boolean): Boolean =
+        if (viaP2p) p2pLink?.send(plaintextFrame) == true else sendRelayFrame(plaintextFrame)
+
+    /** 中継（E2E v2 暗号化した WebSocket）へ送る。シグナリング（0x20）は必ずこちら */
+    private fun sendRelayFrame(plaintextFrame: ByteArray): Boolean = synchronized(sendLock) {
         val ws = activeWebSocket ?: return@synchronized false
         val c = session ?: return@synchronized false
         // セッション未確立の場合 encrypt が例外を投げるので false（静的鍵では暗号化しない）
@@ -542,6 +666,8 @@ class RelayClient(
             RelayCrypto.FRAME_HTTP_RES_CHUNK -> handleOutboundHttpResChunk(frame.payload)
             RelayCrypto.FRAME_HTTP_RES_END -> handleOutboundHttpResEnd(frame.payload)
             RelayCrypto.FRAME_HTTP_ERR -> handleOutboundHttpErr(frame.payload)
+            // 中継経由で届いたときだけここへ来る（P2P 側から来た 0x20 は p2pInbound の処理で捨てる）
+            RelayCrypto.FRAME_WEBRTC_SIGNAL -> p2pLink?.handleSignal(frame.payload)
         }
     }
 
@@ -698,6 +824,13 @@ class RelayClient(
     }
 
     private suspend fun executeLocalHttpForward(session: InboundHttpSession) {
+        // 応答の断片は、始めた時点の経路に固定する（P2P で始めて途中で切れたら失敗させ、中継の HTTP_ERR で知らせる）
+        val viaP2p = p2pLink?.isOpen() == true
+        session.viaP2p = viaP2p
+        fun sendResponseFrame(frame: ByteArray) {
+            val sent = sendPinned(frame, viaP2p)
+            if (!sent && viaP2p) throw IOException("P2P が切断されました")
+        }
         try {
             val port = localPortProvider()
             if (port <= 0) {
@@ -750,7 +883,7 @@ class RelayClient(
                         put("contentLength", respContentLength)
                     }
                 }.toString()
-                sendEncryptedFrame(
+                sendResponseFrame(
                     RelayCrypto.packFrame(
                         RelayCrypto.FRAME_HTTP_RES_START,
                         startJson.toByteArray(StandardCharsets.UTF_8),
@@ -765,9 +898,9 @@ class RelayClient(
                             val read = stream.read(buf)
                             if (read < 0) break
                             if (read == 0) continue
-                            waitForSendQueue()
+                            waitForSendQueue(viaP2p)
                             val chunk = if (read == buf.size) buf else buf.copyOf(read)
-                            sendEncryptedFrame(
+                            sendResponseFrame(
                                 RelayCrypto.packHttpChunkFrame(
                                     RelayCrypto.FRAME_HTTP_RES_CHUNK,
                                     session.id,
@@ -779,7 +912,7 @@ class RelayClient(
                 }
 
                 val endJson = JSONObject().put("id", session.id).toString()
-                sendEncryptedFrame(
+                sendResponseFrame(
                     RelayCrypto.packFrame(
                         RelayCrypto.FRAME_HTTP_RES_END,
                         endJson.toByteArray(StandardCharsets.UTF_8),

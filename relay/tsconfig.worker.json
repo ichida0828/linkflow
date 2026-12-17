@@ -13,5 +13,5 @@
     "noEmit": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/protocol.ts", "src/index.ts", "src/relayRoom.ts"]
+  "include": ["src/protocol.ts", "src/index.ts", "src/relayRoom.ts", "src/entitlement.ts"]
 }

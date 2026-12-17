@@ -1,0 +1,5 @@
+# Store 版のビルド出力（Git 版の dist / dist-electron とは別フォルダ）
+dist-store/
+dist-electron-store/
+# Store 用パッケージ（MSIX）の出力
+release-store/

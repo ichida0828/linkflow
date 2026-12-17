@@ -19,21 +19,21 @@ import {
 } from 'electron';
 import QRCode from 'qrcode';
 import { sendApk } from './apkInstaller';
-import { AndroidHttpsClient, RELAY_VIRTUAL_HOST } from './client';
+import { RELAY_VIRTUAL_HOST } from './client';
 import {
   ClipboardSyncManager,
   resolveClipboardPollIntervalMs,
   shouldRunClipboardPolling
 } from './clipboardSync';
 import { PhoneClipboardWatcher } from './phoneClipboardWatcher';
+import { DeviceSession, type DeviceSessionHooks } from './deviceSession';
 import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
+import { resolveRendererDirName } from './edition';
+import { getEdition, getFeatures } from './editionRuntime';
 import { EdgeDropWindowManager } from './edgeDropWindow';
 import { LaserPointerWindowManager } from './laserPointerWindow';
-import {
-  formatTrayTooltip,
-  LowBatteryMonitor,
-  NotificationMirrorManager
-} from './phase2Features';
+import { P2pWindowHost } from './p2pWindowHost';
+import { formatTrayTooltip, NotificationMirrorManager } from './phase2Features';
 import {
   encodePairingUri,
   isValidCameraScanMode,
@@ -45,16 +45,19 @@ import {
   type FindPhoneAction,
   type PairingQrPayload,
   type PhotoItem,
-  type TransferKind,
-  type TransportType
+  type TransferKind
 } from './protocol';
 import { PcScreenStreamer } from './pcScreenStreamer';
 import { LruCache, mapWithConcurrency } from './photoThumbCache';
-import { RelayTunnelClient, type RelayConnectionState } from './relayTunnel';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
 import { resolveSeamlessHotkeyAction, SeamlessUhidCursorService } from './seamlessCursor';
-import { SecurityManager, toPublicPairedDevice } from './security';
+import {
+  MAX_PAIRED_DEVICES,
+  PairedDeviceLimitError,
+  SecurityManager,
+  toPublicPairedDevice
+} from './security';
 import { LinkFlowServer } from './server';
 import { formatTimestampPrefix, TransferManager } from './transfer';
 import {
@@ -69,7 +72,6 @@ import type {
   ConnectionState,
   LinkFlowStateSnapshot,
   PairingDisplayInfo,
-  PhoneScreenStateSnapshot,
   PhotoTrayItem,
   ScanResultInfo,
   ScrcpyStatus,
@@ -151,35 +153,22 @@ class LinkFlowAppController {
   private laserPointer!: LaserPointerWindowManager;
   private clipboardSync!: ClipboardSyncManager;
   private remoteControl!: RemoteControlManager;
-  private lowBattery!: LowBatteryMonitor;
   private notificationMirror!: NotificationMirrorManager;
   private pcScreenStreamer!: PcScreenStreamer;
   private scrcpyManager!: ScrcpyManager;
-  private phoneClipboardWatcher!: PhoneClipboardWatcher;
+  /** β版機能（ADB でのクリップボード即時同期）。Store 版では作らない */
+  private phoneClipboardWatcher: PhoneClipboardWatcher | null = null;
   private seamlessCursor!: SeamlessUhidCursorService;
-  private client: AndroidHttpsClient | null = null;
-  private relayTunnel: RelayTunnelClient | null = null;
-  private relayTunnelConfigKey: string | null = null;
-  private relayState: RelayConnectionState = 'idle';
-  private relayError: string | null = null;
-  private relayScreenSubscribed = false;
-  private lastRelayScreenFrameAt = 0;
+  /** 版（Git / Store）。Store 版では β版機能を起動しない */
+  private readonly edition = getEdition();
+  private readonly features = getFeatures();
+  /** ペアリング済みの端末ごとの接続（キーは deviceId）。全端末が同時につながる */
+  private readonly sessions = new Map<string, DeviceSession>();
 
-  private wsConnected = false;
   private systemSuspended = false;
   private screenLocked = false;
   private onBattery = false;
-  private transport: TransportType | null = null;
-  private isMetered = false;
-  private lastSeenAt: number | null = null;
   private history: TransferRecord[] = [];
-  private findPhoneActive = false;
-  private phoneScreenState: PhoneScreenStateSnapshot = {
-    active: false,
-    width: 0,
-    height: 0,
-    reason: null
-  };
   private pendingScanRequestId: string | null = null;
   private pendingScanMode: CameraScanMode | undefined = undefined;
   private latestScanResult: ScanResultInfo | null = null;
@@ -187,14 +176,36 @@ class LinkFlowAppController {
   private seamlessStandbyPromise: Promise<ScrcpyStatus> | null = null;
   private photoCacheDir = '';
   private stateDirtyWhileHidden = false;
-  private lastDeviceStatusKey: string | null = null;
-  private lastWsNetworkKey: string | null = null;
 
   private readonly devServerUrl = process.env.VITE_DEV_SERVER_URL;
   private readonly appRootDir = path.resolve(__dirname, '..');
   private readonly appIconIcoPath = path.resolve(__dirname, '..', 'assets', 'icon.ico');
-  private readonly distHtmlPath = path.resolve(__dirname, '..', 'dist', 'index.html');
+  private readonly distHtmlPath = path.resolve(
+    __dirname,
+    '..',
+    resolveRendererDirName(path.basename(__dirname)),
+    'index.html'
+  );
   private readonly preloadPath = path.resolve(__dirname, 'preload.js');
+
+  /** 端末セッションが本体へ依頼・通知する窓口 */
+  private readonly sessionHooks: DeviceSessionHooks = {
+    getSettings: () => this.security.getSettings(),
+    getLocalPcPort: () => this.server.listeningPort,
+    getPcCertFingerprint: () => this.security.getOrCreateIdentity().certFingerprint,
+    isSystemSuspended: () => this.systemSuspended,
+    hasDirectWs: (deviceId) => this.server?.hasActiveWsClientFor(deviceId) ?? false,
+    dispatchWs: (deviceId, rawText) => this.server.dispatchExternalWsMessage(rawText, deviceId),
+    onChanged: () => {
+      this.syncClipboardPolling();
+      this.broadcastState();
+    },
+    onScreenSubscriptionChanged: () => this.refreshScreenSubscription(),
+    forceLowQuality: () => this.pcScreenStreamer?.setQuality('low'),
+    setScreenQuality: (quality) => this.pcScreenStreamer?.setQuality(quality),
+    // 外出先の WebRTC P2P（Git 版・Store 版の両方で有効）。P2P を使う間だけ非表示の窓を作る
+    createP2pHost: (events) => new P2pWindowHost(events)
+  };
 
   async init(): Promise<void> {
     try {
@@ -215,46 +226,14 @@ class LinkFlowAppController {
     });
 
     this.transfer = new TransferManager(() => this.security.getSettings());
-    this.syncClientFromPaired();
-
-    this.lowBattery = new LowBatteryMonitor({
-      getSettings: () => this.security.getSettings(),
-      notify: (title, body) => notifySimple(title, body)
-    });
 
     this.clipboardSync = new ClipboardSyncManager(
       {
         getSettings: () => this.security.getSettings(),
-        isMetered: () => this.isMetered,
-        sendTextToAndroid: async (text, hash) => {
-          if (this.server.sendWsClipboardText(text, hash)) {
-            return true;
-          }
-          const paired = this.security.getPairedDevice();
-          const targetHost = this.resolveTargetHostOrRelay();
-          if (paired && this.client && targetHost) {
-            try {
-              await this.client.pushClipboardText(targetHost, paired.androidPort, text, hash);
-              return true;
-            } catch {
-              return false;
-            }
-          }
-          return false;
-        },
-        sendImageToAndroid: async (pngBuffer, hash) => {
-          const paired = this.security.getPairedDevice();
-          const targetHost = this.resolveTargetHostOrRelay();
-          if (paired && this.client && targetHost) {
-            try {
-              await this.client.pushClipboardImage(targetHost, paired.androidPort, pngBuffer, hash);
-              return true;
-            } catch {
-              return false;
-            }
-          }
-          return false;
-        },
+        isMetered: () => this.getActiveSession()?.isMetered ?? false,
+        // PC のクリップボードは接続中の全端末へ送る（端末同士で再転送はしない）
+        sendTextToAndroid: (text, hash) => this.sendClipboardTextToAllDevices(text, hash),
+        sendImageToAndroid: (pngBuffer, hash) => this.sendClipboardImageToAllDevices(pngBuffer, hash),
         onHistoryUpdated: () => {
           this.broadcastState();
         }
@@ -296,34 +275,36 @@ class LinkFlowAppController {
       }
     });
 
-    // ADB でつながっている間だけ、スマホでコピーした文字をすぐ PC に入れる
+    // ADB でつながっている間だけ、スマホでコピーした文字をすぐ PC に入れる（β版機能。Store 版では作らない）
     // scrcpy が未導入の間はキャッシュ判定だけで即 return し、adb.exe 起動を抑える
-    this.phoneClipboardWatcher = new PhoneClipboardWatcher({
-      isEnabled: () => this.security.getSettings().clipboardSyncEnabled,
-      resolveTarget: async () => {
-        const executablePath = await this.scrcpyManager.resolveExecutablePath();
-        if (!executablePath) return null;
-        const status = await this.scrcpyManager.getStatus();
-        const serial = this.scrcpyManager.getPreferredAdbSerial(status);
-        if (!serial) return null;
-        const scrcpyServerPath = this.scrcpyManager.resolveScrcpyServerPath(executablePath);
-        if (!scrcpyServerPath) return null;
-        return {
-          serial,
-          adbCommand: this.scrcpyManager.resolveAdbCommand(executablePath),
-          scrcpyServerPath
-        };
-      },
-      onText: (text) => {
-        const res = this.clipboardSync.applyPhoneClipboardText(text);
-        if (res.applied) {
+    if (this.features.betaFeatures) {
+      this.phoneClipboardWatcher = new PhoneClipboardWatcher({
+        isEnabled: () => this.security.getSettings().clipboardSyncEnabled,
+        resolveTarget: async () => {
+          const executablePath = await this.scrcpyManager.resolveExecutablePath();
+          if (!executablePath) return null;
+          const status = await this.scrcpyManager.getStatus();
+          const serial = this.scrcpyManager.getPreferredAdbSerial(status, this.getActiveAdbHints());
+          if (!serial) return null;
+          const scrcpyServerPath = this.scrcpyManager.resolveScrcpyServerPath(executablePath);
+          if (!scrcpyServerPath) return null;
+          return {
+            serial,
+            adbCommand: this.scrcpyManager.resolveAdbCommand(executablePath),
+            scrcpyServerPath
+          };
+        },
+        onText: (text) => {
+          const res = this.clipboardSync.applyPhoneClipboardText(text);
+          if (res.applied) {
+            this.broadcastState();
+          }
+        },
+        onActiveChanged: () => {
           this.broadcastState();
         }
-      },
-      onActiveChanged: () => {
-        this.broadcastState();
-      }
-    });
+      });
+    }
 
     this.seamlessCursor = new SeamlessUhidCursorService({
       getSettings: () => this.security.getSettings(),
@@ -338,15 +319,15 @@ class LinkFlowAppController {
 
     this.discovery = new DiscoveryManager(
       this.security,
-      () => this.client,
+      (deviceId) => this.sessionFor(deviceId)?.client ?? null,
       {
         onStatusChanged: () => {
           this.broadcastState();
         }
       },
-      // スマホと WS 接続中はノック間隔を 60 秒、バッテリー駆動時はさらに抑える
+      // スマホと WS 接続中はノック間隔を 60 秒、バッテリー駆動時はさらに抑える（端末ごとに判定）
       {
-        isWsConnected: () => this.wsConnected,
+        isWsConnected: (deviceId) => this.sessionFor(deviceId)?.wsConnected ?? false,
         isOnBattery: () => this.onBattery
       }
     );
@@ -357,14 +338,17 @@ class LinkFlowAppController {
       transfer: this.transfer,
       pcScreenStreamer: this.pcScreenStreamer,
       callbacks: {
-        onPaired: () => {
-          this.syncClientFromPaired();
+        onPaired: (device) => {
+          this.syncSessionsFromPaired();
           this.syncRelayConnection();
-          void this.discovery.knockOnce(this.server.listeningPort);
+          void this.discovery.knockDevice(device.deviceId, this.server.listeningPort);
+          this.updateTrayTooltip();
+          this.rebuildTrayMenu?.();
           this.broadcastState();
-          notifySimple('LinkFlow', 'Android 端末とペアリングしました');
+          notifySimple('LinkFlow', `${device.deviceName} とペアリングしました`);
         },
-        onFileReceived: ({ transferId, fileName, kind, size, scanRequestId, result }) => {
+        onFileReceived: ({ transferId, fileName, kind, size, scanRequestId, result, deviceId }) => {
+          this.touchSession(deviceId);
           if (result.copiedToClipboard) {
             this.clipboardSync.syncCurrentImageBaseline();
           }
@@ -377,6 +361,7 @@ class LinkFlowAppController {
             savedPath: result.savedPath,
             status: 'success',
             detail: result.copiedToClipboard ? '保存・クリップボードへコピー済み' : '保存済み',
+            deviceName: this.deviceNameOf(deviceId),
             timestamp: Date.now()
           });
           if (scanRequestId) {
@@ -396,7 +381,7 @@ class LinkFlowAppController {
             this.broadcastState();
           }
         },
-        onOpenUrl: (url) => {
+        onOpenUrl: (url, deviceId) => {
           void shell.openExternal(url);
           this.pushHistory({
             id: crypto.randomUUID(),
@@ -406,95 +391,85 @@ class LinkFlowAppController {
             url,
             status: 'success',
             detail: 'ブラウザで開きました',
+            deviceName: this.deviceNameOf(deviceId),
             timestamp: Date.now()
           });
         },
-        onWsConnected: () => {
-          this.wsConnected = true;
-          this.lastSeenAt = Date.now();
-          // 直結 WS が張られたら即座にリレーを切断して無料枠を節約する
-          this.setRelayScreenSubscribed(false);
-          this.syncRelayConnection();
+        onWsConnected: (_remoteIp, deviceId) => {
+          const session = this.sessionFor(deviceId);
+          if (!session) return;
+          session.markWsConnected();
+          // 直結 WS が張られたら即座に中継を切断して無料枠を節約する
+          session.syncRelay();
           this.syncClipboardPolling();
           this.broadcastState();
         },
-        onWsDisconnected: () => {
-          this.wsConnected = false;
-          this.transport = null;
-          this.lastWsNetworkKey = null;
-          this.phoneScreenState = {
-            ...this.phoneScreenState,
-            active: false
-          };
-          this.syncRelayConnection();
+        onWsDisconnected: (deviceId) => {
+          const session = this.sessionFor(deviceId);
+          if (!session) return;
+          session.markWsDisconnected();
+          session.syncRelay();
           this.syncClipboardPolling();
           this.broadcastState();
-          // 切断後の復旧を早めるため、即ノックして間隔を 15 秒に戻す
-          this.discovery.kick();
+          // 切断後の復旧を早めるため、その端末だけ即ノックして間隔を 15 秒に戻す
+          this.discovery.kick(session.deviceId);
         },
-        onWsHello: (msg) => {
-          if (this.server.hasActiveWsClient) {
-            this.wsConnected = true;
-          }
-          this.transport = msg.transport;
-          this.isMetered = msg.isMetered;
-          this.lastWsNetworkKey = `${msg.transport}|${msg.isMetered ? 1 : 0}`;
-          this.lastSeenAt = Date.now();
+        onWsHello: (msg, _remoteIp, deviceId) => {
+          const session = this.sessionFor(deviceId);
+          if (!session) return;
+          session.applyHello(msg, this.server.hasActiveWsClientFor(session.deviceId));
           this.broadcastState();
         },
-        onWsNetworkStatus: (msg) => {
-          const nextKey = `${msg.transport}|${msg.isMetered ? 1 : 0}`;
-          const changed = this.lastWsNetworkKey !== nextKey;
-          this.lastWsNetworkKey = nextKey;
-          this.transport = msg.transport;
-          this.isMetered = msg.isMetered;
-          this.lastSeenAt = Date.now();
-          if (changed) {
+        onWsNetworkStatus: (msg, _remoteIp, deviceId) => {
+          const session = this.sessionFor(deviceId);
+          if (!session) return;
+          if (session.applyNetworkStatus(msg)) {
             this.broadcastState();
           }
         },
-        onWsPhotoAdded: (item) => {
-          this.lastSeenAt = Date.now();
-          this.broadcastPhotoAdded(item);
+        onWsPhotoAdded: (item, deviceId) => {
+          this.touchSession(deviceId);
+          // 写真トレイは操作系なので、アクティブ端末の新着だけ反映する
+          if (deviceId === this.security.getActiveDeviceId()) {
+            this.broadcastPhotoAdded(item);
+          }
         },
-        onClipboardText: ({ text, hash, origin }) => {
-          this.lastSeenAt = Date.now();
+        onClipboardText: ({ text, hash, origin, deviceId }) => {
+          this.touchSession(deviceId);
+          // スマホ → PC への反映だけ。他の端末へは転送しない（ループ防止）
           const res = this.clipboardSync.applyRemoteText(text, hash, origin);
           if (res.applied) {
             this.broadcastState();
           }
         },
-        onClipboardImage: ({ pngBuffer, hash, origin }) => {
-          this.lastSeenAt = Date.now();
+        onClipboardImage: ({ pngBuffer, hash, origin, deviceId }) => {
+          this.touchSession(deviceId);
           const res = this.clipboardSync.applyRemoteImage(pngBuffer, hash, origin);
           if (res.applied) {
             this.broadcastState();
           }
         },
-        onNotificationPosted: (msg) => {
-          this.lastSeenAt = Date.now();
-          this.notificationMirror.handlePosted(msg);
+        onNotificationPosted: (msg, deviceId) => {
+          this.touchSession(deviceId);
+          this.notificationMirror.handlePosted(msg, deviceId, this.deviceNameOf(deviceId));
           this.broadcastState();
         },
-        onNotificationRemoved: (msg) => {
-          this.lastSeenAt = Date.now();
-          if (this.notificationMirror.handleRemoved(msg)) {
+        onNotificationRemoved: (msg, deviceId) => {
+          this.touchSession(deviceId);
+          if (this.notificationMirror.handleRemoved(msg, deviceId)) {
             this.broadcastState();
           }
         },
-        onDeviceStatus: (msg) => {
-          this.lastSeenAt = Date.now();
-          const deviceKey = `${Math.round(msg.batteryLevel)}|${msg.isCharging ? 1 : 0}`;
-          const changed = this.lastDeviceStatusKey !== deviceKey;
-          this.lastDeviceStatusKey = deviceKey;
-          this.lowBattery.update(msg);
-          if (changed) {
+        onDeviceStatus: (msg, deviceId) => {
+          const session = this.sessionFor(deviceId);
+          if (!session) return;
+          if (session.applyDeviceStatus(msg)) {
             this.updateTrayTooltip();
             this.broadcastState();
           }
         },
-        onRemoteInput: async (cmd) => {
-          this.lastSeenAt = Date.now();
+        onRemoteInput: async (cmd, deviceId) => {
+          this.touchSession(deviceId);
           // 発表モードのレーザーは重ね窓で描く（本物のカーソルは動かさず、PowerShell ワーカーにも流さない）
           if (cmd.action === 'laser_start' || cmd.action === 'laser_move' || cmd.action === 'laser_stop') {
             this.laserPointer?.handle(cmd);
@@ -502,9 +477,11 @@ class LinkFlowAppController {
           }
           await this.remoteControl.execute(cmd);
         },
-        onPhoneScreenState: (msg) => {
-          this.lastSeenAt = Date.now();
-          this.phoneScreenState = {
+        onPhoneScreenState: (msg, deviceId) => {
+          const session = this.sessionFor(deviceId);
+          if (!session) return;
+          session.lastSeenAt = Date.now();
+          session.phoneScreenState = {
             active: msg.active,
             width: msg.width,
             height: msg.height,
@@ -513,25 +490,16 @@ class LinkFlowAppController {
           this.broadcastState();
         },
         onPcScreenFrame: (packedFrame) => {
-          if (
-            !this.relayScreenSubscribed ||
-            this.server.hasActiveWsClient ||
-            !this.relayTunnel?.isConnected()
-          ) {
-            return;
-          }
-          // リレー時は最大 4fps（250ms スロットル）に制限して無料枠を節約する
+          // 中継の端末へだけ流す（各端末で最大 4fps に制限して無料枠を節約する）
           const now = Date.now();
-          if (now - this.lastRelayScreenFrameAt < 250) {
-            return;
+          for (const session of this.sessions.values()) {
+            session.forwardPcScreenFrame(packedFrame, now);
           }
-          this.lastRelayScreenFrameAt = now;
-          this.relayTunnel.sendPcScreenFrame(packedFrame);
         }
       }
     });
 
-    this.server.setRelaySender((rawText) => this.relayTunnel?.sendWsJson(rawText) ?? false);
+    this.syncSessionsFromPaired();
     await this.server.start();
     this.syncRelayConnection();
 
@@ -562,7 +530,7 @@ class LinkFlowAppController {
 
     this.syncClipboardPolling();
     void this.discovery.start(this.server.listeningPort);
-    this.phoneClipboardWatcher.start();
+    this.phoneClipboardWatcher?.start();
 
     powerMonitor.on('suspend', this.onSystemSuspend);
     powerMonitor.on('resume', this.onSystemResume);
@@ -571,18 +539,22 @@ class LinkFlowAppController {
     powerMonitor.on('on-battery', this.onPowerBattery);
     powerMonitor.on('on-ac', this.onPowerAc);
 
-    void this.scrcpyManager.refreshStatus().then((scrcpyStatus) => {
-      if (settings.seamlessCursorEnabled && scrcpyStatus.adbDevices.length > 0 && !scrcpyStatus.running) {
-        void this.tryAutoStartSeamlessStandby();
-      }
-      this.broadcastState();
-    });
+    // β版機能（ADB・scrcpy・シームレスカーソル）は Store 版では確認も起動もしない
+    if (this.features.betaFeatures) {
+      void this.scrcpyManager.refreshStatus().then((scrcpyStatus) => {
+        if (settings.seamlessCursorEnabled && scrcpyStatus.adbDevices.length > 0 && !scrcpyStatus.running) {
+          void this.tryAutoStartSeamlessStandby();
+        }
+        this.broadcastState();
+      });
+    }
   }
 
   private readonly onSystemSuspend = (): void => {
     this.systemSuspended = true;
-    this.setRelayScreenSubscribed(false);
-    this.relayTunnel?.stop('idle');
+    for (const session of this.sessions.values()) {
+      session.stopRelay('idle');
+    }
     this.syncClipboardPolling();
     this.discovery?.pause();
     void this.phoneClipboardWatcher?.stop();
@@ -633,10 +605,10 @@ class LinkFlowAppController {
     powerMonitor.off('on-battery', this.onPowerBattery);
     powerMonitor.off('on-ac', this.onPowerAc);
     globalShortcut.unregisterAll();
-    this.setRelayScreenSubscribed(false);
-    this.relayTunnel?.stop('idle');
-    this.relayTunnel = null;
-    this.relayTunnelConfigKey = null;
+    for (const session of this.sessions.values()) {
+      session.destroy();
+    }
+    this.sessions.clear();
     this.seamlessCursor?.destroy();
     this.clipboardSync?.stop();
     void this.phoneClipboardWatcher?.stop();
@@ -644,7 +616,6 @@ class LinkFlowAppController {
     this.scrcpyManager?.shutdown();
     void this.remoteControl?.shutdown();
     this.discovery?.stop();
-    this.client?.destroy();
     void this.server?.stop();
     this.edgeDrop?.destroy();
     this.laserPointer?.destroy();
@@ -665,60 +636,146 @@ class LinkFlowAppController {
     this.flushPendingStateToMainWindow();
   }
 
-  private syncClientFromPaired(): void {
+  // ---- 複数端末（端末ごとのセッション）----
+
+  /** アクティブ端末（操作系の対象）のセッション */
+  private getActiveSession(): DeviceSession | null {
+    const id = this.security.getActiveDeviceId();
+    return id ? (this.sessions.get(id) ?? null) : null;
+  }
+
+  /** deviceId のセッション。省略（不明）のときはアクティブ端末 */
+  private sessionFor(deviceId?: string | null): DeviceSession | null {
+    if (deviceId) return this.sessions.get(deviceId) ?? null;
+    return this.getActiveSession();
+  }
+
+  /** 端末から何か届いたときに、最終受信時刻を更新する */
+  private touchSession(deviceId?: string | null): void {
+    const session = this.sessionFor(deviceId);
+    if (session) session.lastSeenAt = Date.now();
+  }
+
+  private deviceNameOf(deviceId?: string | null): string | undefined {
+    return this.sessionFor(deviceId)?.deviceName;
+  }
+
+  /** アクティブ端末の ADB の手がかり（複数の実機があるときの選択に使う） */
+  private getActiveAdbHints(): { adbSerial?: string | null; lastLanIp?: string | null } {
     const paired = this.security.getPairedDevice();
-    if (!paired) {
-      this.client?.setRelayRequester(null);
-      this.client = null;
-      return;
-    }
-    if (this.client) {
-      this.client.updateCredentials(paired.androidCertFingerprint, paired.authToken);
-    } else {
-      this.client = new AndroidHttpsClient({
-        expectedCertFingerprint: paired.androidCertFingerprint,
-        authToken: paired.authToken
-      });
-    }
-    this.client.setRelayRequester((params) => {
-      if (!this.relayTunnel || !this.relayTunnel.isConnected()) {
-        return Promise.reject(new Error('クラウド中継経由でスマートフォンに接続されていません。'));
-      }
-      return this.relayTunnel.sendHttpRequest(params);
-    });
+    return { adbSerial: paired?.adbSerial ?? null, lastLanIp: paired?.lastLanIp ?? null };
   }
 
   /**
-   * 直結ターゲット（LAN / テザリング）が利用不可かつリレー相手在室中であれば
-   * 仮想ホスト RELAY_VIRTUAL_HOST を返す。
+   * ペアリング済みの端末一覧に、端末ごとのセッションを合わせる（追加・更新・削除）。
+   * 端末が増減したときや、ペアリング情報が変わったときに呼ぶ。
    */
-  private resolveTargetHostOrRelay(): string | null {
-    const net = this.discovery.getNetworkSnapshot();
-    if (net.activeHost) {
-      return net.activeHost;
+  private syncSessionsFromPaired(): void {
+    const paired = this.security.getPairedDevices();
+    const ids = new Set(paired.map((d) => d.deviceId));
+
+    for (const [deviceId, session] of [...this.sessions]) {
+      if (ids.has(deviceId)) continue;
+      this.server?.setRelaySender(deviceId, null);
+      session.destroy();
+      this.sessions.delete(deviceId);
+      this.discovery?.forgetDevice(deviceId);
+      this.notificationMirror?.clearDevice(deviceId);
     }
-    if (!this.server.hasActiveWsClient && this.relayTunnel?.isConnected()) {
-      return RELAY_VIRTUAL_HOST;
+
+    for (const info of paired) {
+      const existing = this.sessions.get(info.deviceId);
+      if (existing) {
+        existing.updateFromPaired(info);
+        continue;
+      }
+      const session = new DeviceSession(info, this.sessionHooks, {
+        getSettings: () => this.security.getSettings(),
+        notify: (title, body) => notifySimple(title, body)
+      });
+      this.sessions.set(info.deviceId, session);
+      // 直結 WebSocket が無い間は、この端末の中継経路でメッセージを送る
+      this.server?.setRelaySender(info.deviceId, (rawText) => session.sendRelayWs(rawText));
     }
-    return this.discovery.resolveBestTargetHost();
+
+    this.refreshScreenSubscription();
+    this.scrcpyManager?.setAdbHints(this.getActiveAdbHints());
   }
 
-  private setRelayScreenSubscribed(active: boolean): void {
-    if (this.relayScreenSubscribed === active) return;
-    this.relayScreenSubscribed = active;
-    this.lastRelayScreenFrameAt = 0;
-    if (active) {
-      // リレー時は常に low 画質固定
-      this.pcScreenStreamer.setQuality('low');
-    }
-    this.server?.setExternalPcScreenSubscriber(active);
+  /** どの端末かが中継経由で PC 画面を見ているときだけ、画面キャプチャの購読者に数える */
+  private refreshScreenSubscription(): void {
+    const any = [...this.sessions.values()].some((session) => session.relayScreenSubscribed);
+    this.server?.setExternalPcScreenSubscriber(any);
   }
 
   private isAnyTransportConnected(): boolean {
-    return (
-      this.wsConnected ||
-      Boolean(!this.server?.hasActiveWsClient && this.relayTunnel?.isConnected())
+    for (const session of this.sessions.values()) {
+      if (session.isConnected()) return true;
+    }
+    return false;
+  }
+
+  /** 全端末の中継接続を、それぞれの状態に合わせて管理する */
+  private syncRelayConnection(): void {
+    for (const session of this.sessions.values()) {
+      session.syncRelay();
+    }
+  }
+
+  /** アクティブ端末が切り替わった・解除されたときの後始末 */
+  private async onActiveDeviceChanged(reason: string): Promise<void> {
+    this.scrcpyManager?.setAdbHints(this.getActiveAdbHints());
+    if (this.features.betaFeatures) {
+      // ADB の対象端末が変わるので、シームレスカーソルの待機は止める
+      await this.seamlessCursor.stopStandby(reason);
+      void this.phoneClipboardWatcher?.check();
+    }
+    this.updateTrayTooltip();
+    this.rebuildTrayMenu?.();
+    this.syncClipboardPolling();
+    this.broadcastState();
+  }
+
+  /** PC のクリップボード（文字）を接続中の全端末へ送る。1 台でも届けば true */
+  private async sendClipboardTextToAllDevices(text: string, hash: string): Promise<boolean> {
+    let anySent = false;
+    await Promise.all(
+      [...this.sessions.values()].map(async (session) => {
+        if (this.server.sendWsClipboardText(text, hash, session.deviceId)) {
+          anySent = true;
+          return;
+        }
+        const targetHost = session.resolveTargetHost(this.discovery);
+        if (session.client && targetHost) {
+          try {
+            await session.client.pushClipboardText(targetHost, session.androidPort, text, hash);
+            anySent = true;
+          } catch {
+            // この端末へは届かなかった（他の端末への送信は続ける）
+          }
+        }
+      })
     );
+    return anySent;
+  }
+
+  /** PC のクリップボード（画像）を接続中の全端末へ送る。1 台でも届けば true */
+  private async sendClipboardImageToAllDevices(pngBuffer: Buffer, hash: string): Promise<boolean> {
+    let anySent = false;
+    await Promise.all(
+      [...this.sessions.values()].map(async (session) => {
+        const targetHost = session.resolveTargetHost(this.discovery);
+        if (session.client && targetHost) {
+          try {
+            await session.client.pushClipboardImage(targetHost, session.androidPort, pngBuffer, hash);
+            anySent = true;
+          } catch {
+            // この端末へは届かなかった（他の端末への送信は続ける）
+          }
+        }
+      })
+    );
+    return anySent;
   }
 
   private syncClipboardPolling(): void {
@@ -737,123 +794,31 @@ class LinkFlowAppController {
     }
   }
 
-  /**
-   * 無料枠節約ルールに従ってリレー接続を管理する:
-   * - 直結 WS 接続中、未ペアリング、スリープ中、relayEnabled=false、relayUrl 未設定時は即切断
-   * - 未接続＆ペア済み＆非スリープ＆relayEnabled＆relayUrl 非空時のみ接続
-   */
-  private syncRelayConnection(): void {
-    const paired = this.security.getPairedDevice();
-    const settings = this.security.getSettings();
-    const relayUrl = settings.relayUrl.trim();
-    const directWsActive = this.server?.hasActiveWsClient ?? false;
-
-    if (!settings.relayEnabled) {
-      this.setRelayScreenSubscribed(false);
-      this.relayTunnel?.stop('disabled');
-      this.relayTunnel = null;
-      this.relayTunnelConfigKey = null;
-      this.relayState = 'disabled';
-      this.relayError = null;
-      return;
-    }
-
-    if (!paired || !relayUrl || !isValidHttpUrl(relayUrl) || directWsActive || this.systemSuspended) {
-      this.setRelayScreenSubscribed(false);
-      this.relayTunnel?.stop('idle');
-      this.relayTunnel = null;
-      this.relayTunnelConfigKey = null;
-      this.relayState = 'idle';
-      this.relayError =
-        relayUrl && !isValidHttpUrl(relayUrl) ? '中継サーバー URL の形式が不正です。' : null;
-      return;
-    }
-
-    const configKey = `${relayUrl}|${paired.authToken}`;
-    if (this.relayTunnel && this.relayTunnelConfigKey === configKey) {
-      this.relayTunnel.start();
-      return;
-    }
-
-    this.setRelayScreenSubscribed(false);
-    this.relayTunnel?.stop('idle');
-    this.relayTunnelConfigKey = configKey;
-
-    const tunnel = new RelayTunnelClient({
-      relayUrl,
-      authToken: paired.authToken,
-      localPcPort: () => this.server.listeningPort,
-      pcCertFingerprint: () => this.security.getOrCreateIdentity().certFingerprint,
-      onStateChange: (nextState, err) => {
-        if (this.relayTunnel !== tunnel) return;
-        this.relayState = nextState;
-        this.relayError = err;
-        this.syncClipboardPolling();
-        this.broadcastState();
-      },
-      onPeerOnlineChange: (peerOnline) => {
-        if (this.relayTunnel !== tunnel) return;
-        if (peerOnline) {
-          this.lastSeenAt = Date.now();
-          if (!this.server.hasActiveWsClient) {
-            this.transport = 'relay';
-            this.isMetered = true;
-          }
-        } else {
-          this.setRelayScreenSubscribed(false);
-          if (!this.server.hasActiveWsClient && this.transport === 'relay') {
-            this.transport = null;
-            this.lastWsNetworkKey = null;
-            this.phoneScreenState = {
-              ...this.phoneScreenState,
-              active: false
-            };
-          }
-        }
-        this.syncClipboardPolling();
-        this.broadcastState();
-      },
-      onWsJson: (rawText) => {
-        if (this.relayTunnel !== tunnel) return;
-        this.server.dispatchExternalWsMessage(rawText);
-      },
-      onPcScreenControl: (ctrl) => {
-        if (this.relayTunnel !== tunnel) return;
-        if (ctrl.action === 'start') {
-          this.pcScreenStreamer.setQuality('low');
-          this.setRelayScreenSubscribed(true);
-        } else if (ctrl.action === 'stop') {
-          this.setRelayScreenSubscribed(false);
-        } else if (ctrl.action === 'quality') {
-          // リレー時は常に low 画質を維持する
-          this.pcScreenStreamer.setQuality('low');
-        }
-      }
-    });
-
-    this.relayTunnel = tunnel;
-    tunnel.start();
-  }
-
   private getSnapshot(): LinkFlowStateSnapshot {
     const identity = this.security.getOrCreateIdentity();
+    const pairedList = this.security.getPairedDevices();
+    const activeId = this.security.getActiveDeviceId();
     const paired = this.security.getPairedDevice();
-    const net = this.discovery.getNetworkSnapshot();
-    const relayConnected = Boolean(!this.server?.hasActiveWsClient && this.relayTunnel?.isConnected());
+    const active = activeId ? (this.sessions.get(activeId) ?? null) : null;
+    const settings = this.security.getSettings();
+    const net = this.discovery.getNetworkSnapshot(activeId ?? undefined);
 
-    const connection: ConnectionState = {
-      wsConnected: this.wsConnected || relayConnected,
-      transport: this.transport ?? (relayConnected ? 'relay' : net.resolvedTransport),
-      isMetered: this.isMetered,
-      androidReachable: net.androidReachable || relayConnected,
-      activeHost: net.activeHost ?? (relayConnected ? RELAY_VIRTUAL_HOST : null),
-      lastKnockAt: net.lastKnockAt,
-      lastSeenAt: this.lastSeenAt,
-      pcHosts: net.pcHosts,
-      tetheringGatewayIp: net.tetheringGatewayIp,
-      relayState: this.relayState,
-      relayError: this.relayError
-    };
+    // 既存の画面・IPC との後方互換のため、connection などはアクティブ端末の値を投影する
+    const connection: ConnectionState = active
+      ? active.getConnectionState(net)
+      : {
+          wsConnected: false,
+          transport: net.resolvedTransport,
+          isMetered: false,
+          androidReachable: net.androidReachable,
+          activeHost: net.activeHost,
+          lastKnockAt: net.lastKnockAt,
+          lastSeenAt: null,
+          pcHosts: net.pcHosts,
+          tetheringGatewayIp: net.tetheringGatewayIp,
+          relayState: settings.relayEnabled ? 'idle' : 'disabled',
+          relayError: null
+        };
 
     const cursorStatus = this.seamlessCursor.getStatus();
     const scrcpyCached = this.scrcpyManager.getCachedStatus();
@@ -862,20 +827,36 @@ class LinkFlowAppController {
       cursorRunning: cursorStatus.standby || cursorStatus.active
     };
 
+    const devices = pairedList.flatMap((info) => {
+      const session = this.sessions.get(info.deviceId);
+      if (!session) return [];
+      return [
+        session.toSummary(
+          info,
+          info.deviceId === activeId,
+          this.discovery.getNetworkSnapshot(info.deviceId)
+        )
+      ];
+    });
+
     return {
       pcId: identity.pcId,
       pcName: identity.pcName,
       certFingerprint: identity.certFingerprint,
+      edition: this.edition,
       pairedDevice: toPublicPairedDevice(paired),
+      devices,
+      activeDeviceId: activeId,
+      maxPairedDevices: MAX_PAIRED_DEVICES,
       connection,
-      settings: this.security.getSettings(),
+      settings,
       history: [...this.history],
-      deviceStatus: this.lowBattery.getStatus(),
+      deviceStatus: active?.lowBattery.getStatus() ?? null,
       notifications: this.notificationMirror.getNotifications(),
       clipboardHistory: this.clipboardSync.getHistory(),
       phoneClipboardLive: this.phoneClipboardWatcher?.isActive() ?? false,
-      findPhoneActive: this.findPhoneActive,
-      phoneScreenState: { ...this.phoneScreenState },
+      findPhoneActive: active?.findPhoneActive ?? false,
+      phoneScreenState: { ...(active?.phoneScreenState ?? { active: false, width: 0, height: 0, reason: null }) },
       scrcpyStatus: effectiveScrcpyStatus,
       seamlessCursor: cursorStatus,
       pendingScanRequestId: this.pendingScanRequestId,
@@ -886,7 +867,8 @@ class LinkFlowAppController {
   private updateTrayTooltip(): void {
     if (!this.tray) return;
     const paired = this.security.getPairedDevice();
-    this.tray.setToolTip(formatTrayTooltip(paired?.deviceName, this.lowBattery.getStatus()));
+    const active = this.getActiveSession();
+    this.tray.setToolTip(formatTrayTooltip(paired?.deviceName, active?.lowBattery.getStatus() ?? null));
   }
 
   private performTogglePrivacyMode(): AppSettings {
@@ -897,46 +879,62 @@ class LinkFlowAppController {
     return updated;
   }
 
+  /** 「スマホを鳴らして探す」。操作系なのでアクティブ端末が対象 */
   private async performToggleFindPhone(action?: FindPhoneAction): Promise<boolean> {
-    const nextAction: FindPhoneAction = action ?? (this.findPhoneActive ? 'stop' : 'start');
-    let delivered = this.server.sendWsFindPhone(nextAction);
+    const session = this.getActiveSession();
+    if (!session) {
+      throw new Error('Android 端末に接続できていないため、スマホの鳴動を切り替えられません');
+    }
+    const nextAction: FindPhoneAction = action ?? (session.findPhoneActive ? 'stop' : 'start');
+    const delivered = this.server.sendWsFindPhone(nextAction, session.deviceId);
 
     if (!delivered) {
-      const paired = this.security.getPairedDevice();
-      const targetHost = this.resolveTargetHostOrRelay();
-      if (paired && this.client && targetHost) {
-        const res = await this.client.findPhone(targetHost, paired.androidPort, nextAction);
-        this.findPhoneActive = res.active;
+      const targetHost = session.resolveTargetHost(this.discovery);
+      if (session.client && targetHost) {
+        const res = await session.client.findPhone(targetHost, session.androidPort, nextAction);
+        session.findPhoneActive = res.active;
         this.rebuildTrayMenu?.();
         this.broadcastState();
-        return this.findPhoneActive;
+        return session.findPhoneActive;
       }
-    }
-
-    if (!delivered) {
       throw new Error('Android 端末に接続できていないため、スマホの鳴動を切り替えられません');
     }
 
-    this.findPhoneActive = nextAction === 'start';
+    session.findPhoneActive = nextAction === 'start';
     this.rebuildTrayMenu?.();
     this.broadcastState();
-    return this.findPhoneActive;
+    return session.findPhoneActive;
   }
 
-  private async performReplyNotification(key: string, text: string): Promise<boolean> {
+  /**
+   * 通知への返信。通知は (deviceId, key) で区別し、通知を送ってきた端末へ返す。
+   * deviceId を省略したときは、キーが一致する通知の端末（無ければアクティブ端末）へ返す。
+   */
+  private async performReplyNotification(
+    key: string,
+    text: string,
+    deviceId?: string
+  ): Promise<boolean> {
     const trimmed = text.trim();
     if (!key || !trimmed) return false;
 
-    if (this.server.sendWsNotificationReply(key, trimmed)) {
+    const ownerId =
+      deviceId ??
+      this.notificationMirror.getNotifications().find((item) => item.key === key)?.deviceId;
+    const session = this.sessionFor(ownerId);
+    if (!session) {
+      throw new Error('Android 端末に接続できていません');
+    }
+
+    if (this.server.sendWsNotificationReply(key, trimmed, session.deviceId)) {
       return true;
     }
 
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.resolveTargetHostOrRelay();
-    if (!paired || !this.client || !targetHost) {
+    const targetHost = session.resolveTargetHost(this.discovery);
+    if (!session.client || !targetHost) {
       throw new Error('Android 端末に接続できていません');
     }
-    const res = await this.client.replyNotification(targetHost, paired.androidPort, key, trimmed);
+    const res = await session.client.replyNotification(targetHost, session.androidPort, key, trimmed);
     return res.ok;
   }
 
@@ -1018,7 +1016,7 @@ class LinkFlowAppController {
       }
     }
 
-    if (settings.seamlessCursorEnabled && settings.seamlessCursorHotkey.trim()) {
+    if (this.features.betaFeatures && settings.seamlessCursorEnabled && settings.seamlessCursorHotkey.trim()) {
       const seamlessAcc = settings.seamlessCursorHotkey.trim();
       const quickAcc = settings.hotkeyEnabled ? settings.hotkey.trim() : '';
       if (seamlessAcc !== quickAcc) {
@@ -1074,7 +1072,7 @@ class LinkFlowAppController {
       await this.scrcpyManager.stop();
     }
 
-    const serial = this.scrcpyManager.getPreferredAdbSerial(status);
+    const serial = this.scrcpyManager.getPreferredAdbSerial(status, this.getActiveAdbHints());
     if (!serial) {
       throw new Error(
         'ADB 接続されたスマートフォンが見つかりません。設定の「ワイヤレス ADB（β版）」から接続してください。'
@@ -1152,22 +1150,26 @@ class LinkFlowAppController {
       throw new Error('カメラ撮影モードが不正です');
     }
 
+    const session = this.getActiveSession();
+    if (!session) {
+      throw new Error('Android 端末に接続できていません');
+    }
+
     const requestId = crypto.randomUUID();
     this.pendingScanRequestId = requestId;
     this.pendingScanMode = mode;
     this.broadcastState();
 
-    if (this.server.sendWsCameraScanRequest(requestId, mode)) {
+    if (this.server.sendWsCameraScanRequest(requestId, mode, session.deviceId)) {
       return { ok: true, requestId, via: 'ws' };
     }
 
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.resolveTargetHostOrRelay();
-    if (paired && this.client && targetHost) {
+    const targetHost = session.resolveTargetHost(this.discovery);
+    if (session.client && targetHost) {
       try {
-        const res = await this.client.requestCameraScan(
+        const res = await session.client.requestCameraScan(
           targetHost,
-          paired.androidPort,
+          session.androidPort,
           requestId,
           mode
         );
@@ -1221,9 +1223,9 @@ class LinkFlowAppController {
     mimeType: string,
     kind: TransferKind
   ): Promise<TransferRecord> {
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.resolveTargetHostOrRelay();
-    if (!paired || !this.client || !targetHost) {
+    const session = this.getActiveSession();
+    const targetHost = session?.resolveTargetHost(this.discovery) ?? null;
+    if (!session || !session.client || !targetHost) {
       const errRec: TransferRecord = {
         id: crypto.randomUUID(),
         direction: 'send',
@@ -1232,6 +1234,7 @@ class LinkFlowAppController {
         size: buffer.length,
         status: 'error',
         detail: 'Android 端末に接続できていません',
+        deviceName: session?.deviceName,
         timestamp: Date.now()
       };
       this.pushHistory(errRec);
@@ -1240,7 +1243,7 @@ class LinkFlowAppController {
     }
 
     try {
-      const res = await this.client.uploadFile(targetHost, paired.androidPort, {
+      const res = await session.client.uploadFile(targetHost, session.androidPort, {
         buffer,
         fileName,
         mimeType,
@@ -1258,6 +1261,7 @@ class LinkFlowAppController {
           targetHost === RELAY_VIRTUAL_HOST
             ? 'スマートフォンへ送信しました（クラウド中継）'
             : `スマートフォンへ送信しました (${targetHost})`,
+        deviceName: session.deviceName,
         timestamp: Date.now()
       };
       this.pushHistory(rec);
@@ -1273,6 +1277,7 @@ class LinkFlowAppController {
         size: buffer.length,
         status: 'error',
         detail: message,
+        deviceName: session.deviceName,
         timestamp: Date.now()
       };
       this.pushHistory(errRec);
@@ -1282,17 +1287,17 @@ class LinkFlowAppController {
   }
 
   private async resolvePhotoTrayItem(
+    session: DeviceSession,
     targetHost: string,
-    androidPort: number,
     item: PhotoItem
   ): Promise<PhotoTrayItem> {
-    // MediaStore の _ID は端末内で安定。編集で内容が変わった場合に備えサイズも鍵に含める
-    const cacheKey = `${item.id}:${item.size}`;
+    // MediaStore の _ID は端末内で安定（端末をまたぐと重なるので deviceId でも分ける）。編集で内容が変わった場合に備えサイズも鍵に含める
+    const cacheKey = `${session.deviceId}:${item.id}:${item.size}`;
     const cached = this.thumbCache.get(cacheKey);
     if (cached) return { ...item, thumbDataUrl: cached };
-    if (!this.client) return { ...item };
+    if (!session.client) return { ...item };
     try {
-      const thumb = await this.client.fetchPhotoThumb(targetHost, androidPort, item.id);
+      const thumb = await session.client.fetchPhotoThumb(targetHost, session.androidPort, item.id);
       const thumbDataUrl = `data:${thumb.contentType};base64,${thumb.buffer.toString('base64')}`;
       this.thumbCache.set(cacheKey, thumbDataUrl);
       return { ...item, thumbDataUrl };
@@ -1304,8 +1309,9 @@ class LinkFlowAppController {
   private async performSendFiles(filePaths: string[]): Promise<TransferRecord[]> {
     const results: TransferRecord[] = [];
     const settings = this.security.getSettings();
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.resolveTargetHostOrRelay();
+    const session = this.getActiveSession();
+    const targetHost = session?.resolveTargetHost(this.discovery) ?? null;
+    const deviceName = session?.deviceName;
 
     for (const filePath of filePaths) {
       if (!filePath || !fs.existsSync(filePath)) continue;
@@ -1319,10 +1325,12 @@ class LinkFlowAppController {
         try {
           const apkRes = await sendApk({
             apkPath: filePath,
-            adbSilentInstall: settings.adbSilentInstall,
+            // ADB でのサイレントインストールはβ版機能（Store 版では常にワイヤレス転送）
+            adbSilentInstall: this.features.betaFeatures && settings.adbSilentInstall,
             targetHost,
-            targetPort: paired?.androidPort ?? 51821,
-            client: this.client
+            targetPort: session?.androidPort ?? 51821,
+            client: session?.client ?? null,
+            adbHints: this.getActiveAdbHints()
           });
           const rec: TransferRecord = {
             id: apkRes.uploadResponse?.transferId ?? crypto.randomUUID(),
@@ -1333,6 +1341,7 @@ class LinkFlowAppController {
             savedPath: apkRes.uploadResponse?.savedPath,
             status: 'success',
             detail: apkRes.detail,
+            deviceName,
             timestamp: Date.now()
           };
           this.pushHistory(rec);
@@ -1348,6 +1357,7 @@ class LinkFlowAppController {
             size: stat.size,
             status: 'error',
             detail: message,
+            deviceName,
             timestamp: Date.now()
           };
           this.pushHistory(rec);
@@ -1356,7 +1366,7 @@ class LinkFlowAppController {
         continue;
       }
 
-      if (!paired || !this.client || !targetHost) {
+      if (!session || !session.client || !targetHost) {
         const rec: TransferRecord = {
           id: crypto.randomUUID(),
           direction: 'send',
@@ -1365,6 +1375,7 @@ class LinkFlowAppController {
           size: stat.size,
           status: 'error',
           detail: 'Android 端末への接続先が見つかりません',
+          deviceName,
           timestamp: Date.now()
         };
         this.pushHistory(rec);
@@ -1373,7 +1384,7 @@ class LinkFlowAppController {
       }
 
       try {
-        const uploadRes = await this.client.uploadFile(targetHost, paired.androidPort, {
+        const uploadRes = await session.client.uploadFile(targetHost, session.androidPort, {
           filePath,
           fileName,
           mimeType: guessMimeType(fileName),
@@ -1391,6 +1402,7 @@ class LinkFlowAppController {
             targetHost === RELAY_VIRTUAL_HOST
               ? 'スマートフォンへ送信しました（クラウド中継）'
               : `スマートフォンへ送信しました (${targetHost})`,
+          deviceName,
           timestamp: Date.now()
         };
         this.pushHistory(rec);
@@ -1405,6 +1417,7 @@ class LinkFlowAppController {
           size: stat.size,
           status: 'error',
           detail: message,
+          deviceName,
           timestamp: Date.now()
         };
         this.pushHistory(rec);
@@ -1432,12 +1445,12 @@ class LinkFlowAppController {
       return rec;
     }
 
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.resolveTargetHostOrRelay();
+    const session = this.getActiveSession();
+    const targetHost = session?.resolveTargetHost(this.discovery) ?? null;
 
-    if (paired && this.client && targetHost) {
+    if (session && session.client && targetHost) {
       try {
-        await this.client.openUrl(targetHost, paired.androidPort, trimmed);
+        await session.client.openUrl(targetHost, session.androidPort, trimmed);
         const rec: TransferRecord = {
           id: crypto.randomUUID(),
           direction: 'send',
@@ -1449,6 +1462,7 @@ class LinkFlowAppController {
             targetHost === RELAY_VIRTUAL_HOST
               ? 'クラウド中継でスマートフォンへ送信しました'
               : 'HTTPS でスマホへ送信しました',
+          deviceName: session.deviceName,
           timestamp: Date.now()
         };
         this.pushHistory(rec);
@@ -1458,7 +1472,7 @@ class LinkFlowAppController {
       }
     }
 
-    if (this.server.sendWsOpenUrl(trimmed)) {
+    if (session && this.server.sendWsOpenUrl(trimmed, session.deviceId)) {
       const rec: TransferRecord = {
         id: crypto.randomUUID(),
         direction: 'send',
@@ -1467,6 +1481,7 @@ class LinkFlowAppController {
         url: trimmed,
         status: 'success',
         detail: 'WebSocket でスマホへ送信しました',
+        deviceName: session.deviceName,
         timestamp: Date.now()
       };
       this.pushHistory(rec);
@@ -1481,6 +1496,7 @@ class LinkFlowAppController {
       url: trimmed,
       status: 'error',
       detail: 'スマホに接続できていないため URL を送信できませんでした',
+      deviceName: session?.deviceName,
       timestamp: Date.now()
     };
     this.pushHistory(rec);
@@ -1488,19 +1504,23 @@ class LinkFlowAppController {
   }
 
   private async ensureCachedFullPhoto(photo: PhotoItem): Promise<string> {
+    const session = this.getActiveSession();
     const safeName = sanitizeFileName(photo.name || `${photo.id}.jpg`);
-    const cachedPath = path.join(this.photoCacheDir, `${sanitizeFileName(photo.id)}_${safeName}`);
+    // 端末をまたいで写真 ID が重なってもぶつからないよう、deviceId でキャッシュを分ける
+    const cachedPath = path.join(
+      this.photoCacheDir,
+      `${sanitizeFileName(session?.deviceId ?? 'unknown')}_${sanitizeFileName(photo.id)}_${safeName}`
+    );
     if (fs.existsSync(cachedPath)) {
       return cachedPath;
     }
 
-    const paired = this.security.getPairedDevice();
-    const targetHost = this.resolveTargetHostOrRelay();
-    if (!paired || !this.client || !targetHost) {
+    const targetHost = session?.resolveTargetHost(this.discovery) ?? null;
+    if (!session || !session.client || !targetHost) {
       throw new Error('スマホに接続できていません');
     }
 
-    const { buffer } = await this.client.fetchPhotoFull(targetHost, paired.androidPort, photo.id);
+    const { buffer } = await session.client.fetchPhotoFull(targetHost, session.androidPort, photo.id);
     fs.writeFileSync(cachedPath, buffer);
     return cachedPath;
   }
@@ -1509,6 +1529,10 @@ class LinkFlowAppController {
     ipcMain.handle('linkflow:get-state', () => this.getSnapshot());
 
     ipcMain.handle('linkflow:generate-pairing', async (): Promise<PairingDisplayInfo> => {
+      // 追加ペアリング用の QR。既に最大台数なら、新しい端末は登録できないので案内して止める
+      if (this.security.getPairedDevices().length >= MAX_PAIRED_DEVICES) {
+        throw new PairedDeviceLimitError();
+      }
       const identity = this.security.getOrCreateIdentity();
       const { pcHosts } = this.discovery.refreshLocalHosts();
       const { token, expiresAt } = this.security.issuePairToken();
@@ -1543,34 +1567,35 @@ class LinkFlowAppController {
       };
     });
 
-    ipcMain.handle('linkflow:unpair-device', async () => {
-      await this.seamlessCursor.stopStandby('unpaired');
-      this.setRelayScreenSubscribed(false);
-      this.relayTunnel?.stop('idle');
-      this.relayTunnel = null;
-      this.relayTunnelConfigKey = null;
-      this.relayError = null;
-      this.security.clearPairedDevice();
-      this.syncRelayConnection();
+    // deviceId を省略するとアクティブ端末を解除する。他の端末のペアリングはそのまま
+    ipcMain.handle('linkflow:unpair-device', async (_event, deviceId?: string) => {
+      const targetId = deviceId ?? this.security.getActiveDeviceId();
+      if (!targetId || !this.security.getPairedDeviceById(targetId)) {
+        return this.getSnapshot();
+      }
+      const wasActive = targetId === this.security.getActiveDeviceId();
+      if (wasActive && this.features.betaFeatures) {
+        await this.seamlessCursor.stopStandby('unpaired');
+      }
+      this.security.removePairedDevice(targetId);
+      this.syncSessionsFromPaired();
       this.thumbCache.clear();
-      this.client?.setRelayRequester(null);
-      this.client?.destroy();
-      this.client = null;
-      this.wsConnected = false;
-      this.syncClipboardPolling();
-      this.transport = null;
-      this.lastDeviceStatusKey = null;
-      this.lastWsNetworkKey = null;
-      this.findPhoneActive = false;
-      this.phoneScreenState = { active: false, width: 0, height: 0, reason: null };
-      this.pendingScanRequestId = null;
-      this.pendingScanMode = undefined;
-      this.latestScanResult = null;
-      this.lowBattery.clearStatus();
-      this.notificationMirror.clearAll();
-      this.updateTrayTooltip();
-      this.rebuildTrayMenu?.();
-      this.broadcastState();
+      if (this.security.getPairedDevices().length === 0) {
+        this.pendingScanRequestId = null;
+        this.pendingScanMode = undefined;
+        this.latestScanResult = null;
+      }
+      await this.onActiveDeviceChanged('unpaired');
+      return this.getSnapshot();
+    });
+
+    // 操作系（送信・写真・スマホを鳴らす・ADB 等）の対象端末を切り替える
+    ipcMain.handle('linkflow:select-device', async (_event, deviceId: string) => {
+      if (deviceId !== this.security.getActiveDeviceId() && this.security.setActiveDevice(deviceId)) {
+        this.thumbCache.clear();
+        await this.onActiveDeviceChanged('device_switched');
+        void this.discovery.knockDevice(deviceId, this.server.listeningPort);
+      }
       return this.getSnapshot();
     });
 
@@ -1595,14 +1620,15 @@ class LinkFlowAppController {
         }
       }
       if (partial.clipboardSyncEnabled !== undefined || partial.scrcpyPath !== undefined) {
-        void this.phoneClipboardWatcher.check();
+        void this.phoneClipboardWatcher?.check();
       }
       if (
-        partial.seamlessCursorEnabled !== undefined ||
-        partial.seamlessCursorTriggerMode !== undefined ||
-        partial.seamlessCursorSide !== undefined ||
-        partial.seamlessCursorHotkey !== undefined ||
-        partial.seamlessCursorBackend !== undefined
+        this.features.betaFeatures &&
+        (partial.seamlessCursorEnabled !== undefined ||
+          partial.seamlessCursorTriggerMode !== undefined ||
+          partial.seamlessCursorSide !== undefined ||
+          partial.seamlessCursorHotkey !== undefined ||
+          partial.seamlessCursorBackend !== undefined)
       ) {
         this.seamlessCursor.syncHookConfig();
       }
@@ -1623,7 +1649,7 @@ class LinkFlowAppController {
       if (partial.relayEnabled !== undefined || partial.relayUrl !== undefined) {
         this.syncRelayConnection();
       }
-      if (partial.scrcpyPath !== undefined) {
+      if (this.features.betaFeatures && partial.scrcpyPath !== undefined) {
         this.scrcpyManager.clearExecutableCache();
         void this.scrcpyManager.refreshStatus().then(() => this.broadcastState());
       }
@@ -1657,25 +1683,25 @@ class LinkFlowAppController {
     ipcMain.handle('linkflow:send-url', (_event, url: string) => this.performSendUrl(url));
 
     ipcMain.handle('linkflow:fetch-recent-photos', async (_event, limit = 24) => {
-      const paired = this.security.getPairedDevice();
-      const targetHost = this.resolveTargetHostOrRelay();
-      if (!paired || !this.client || !targetHost) {
+      const session = this.getActiveSession();
+      const targetHost = session?.resolveTargetHost(this.discovery) ?? null;
+      if (!session || !session.client || !targetHost) {
         throw new Error('Android 端末に接続できていません');
       }
 
-      const recent = await this.client.fetchRecentPhotos(targetHost, paired.androidPort, limit);
-      const prevMetered = this.isMetered;
-      this.isMetered = recent.isMetered;
+      const recent = await session.client.fetchRecentPhotos(targetHost, session.androidPort, limit);
+      const prevMetered = session.isMetered;
+      session.isMetered = recent.isMetered;
 
       // 取得済みはキャッシュから返し、未取得分だけ最大 4 並列で取りに行く
       const items: PhotoTrayItem[] = await mapWithConcurrency(
         recent.items,
         PHOTO_THUMB_CONCURRENCY,
-        (item) => this.resolvePhotoTrayItem(targetHost, paired.androidPort, item)
+        (item) => this.resolvePhotoTrayItem(session, targetHost, item)
       );
 
       // 状態に載る isMetered が変わったときだけ配信する
-      if (prevMetered !== this.isMetered) {
+      if (prevMetered !== session.isMetered) {
         this.broadcastState();
       }
       return {
@@ -1685,28 +1711,30 @@ class LinkFlowAppController {
     });
 
     ipcMain.handle('linkflow:fetch-photo-thumb', async (_event, photo: PhotoItem) => {
-      const paired = this.security.getPairedDevice();
-      const targetHost = this.resolveTargetHostOrRelay();
-      if (!paired || !this.client || !targetHost) {
+      const session = this.getActiveSession();
+      const targetHost = session?.resolveTargetHost(this.discovery) ?? null;
+      if (!session || !session.client || !targetHost) {
         throw new Error('Android 端末に接続できていません');
       }
-      return this.resolvePhotoTrayItem(targetHost, paired.androidPort, photo);
+      return this.resolvePhotoTrayItem(session, targetHost, photo);
     });
 
     ipcMain.handle('linkflow:fetch-photo-full-and-copy', async (_event, photo: PhotoItem) => {
-      const existing = this.inFlightPhotoDownloads.get(photo.id);
+      const session = this.getActiveSession();
+      // 端末が違えば写真 ID が重なることがあるので、端末ごとに進行中のダウンロードを区別する
+      const downloadKey = `${session?.deviceId ?? ''}:${photo.id}`;
+      const existing = this.inFlightPhotoDownloads.get(downloadKey);
       if (existing) {
         return existing;
       }
 
       const task = (async (): Promise<{ savedPath: string; copied: boolean }> => {
-        const paired = this.security.getPairedDevice();
-        const targetHost = this.resolveTargetHostOrRelay();
-        if (!paired || !this.client || !targetHost) {
+        const targetHost = session?.resolveTargetHost(this.discovery) ?? null;
+        if (!session || !session.client || !targetHost) {
           throw new Error('Android 端末に接続できていません');
         }
 
-        const { buffer } = await this.client.fetchPhotoFull(targetHost, paired.androidPort, photo.id);
+        const { buffer } = await session.client.fetchPhotoFull(targetHost, session.androidPort, photo.id);
         const saved = this.transfer.saveReceivedFile({
           transferId: crypto.randomUUID(),
           rawFileName: photo.name || `${photo.id}.jpg`,
@@ -1736,17 +1764,18 @@ class LinkFlowAppController {
           savedPath: saved.savedPath,
           status: 'success',
           detail: copied ? '原本取得・クリップボードへコピー済み' : '原本を保存しました',
+          deviceName: session.deviceName,
           timestamp: Date.now()
         });
 
         return { savedPath: saved.savedPath, copied };
       })();
 
-      this.inFlightPhotoDownloads.set(photo.id, task);
+      this.inFlightPhotoDownloads.set(downloadKey, task);
       try {
         return await task;
       } finally {
-        this.inFlightPhotoDownloads.delete(photo.id);
+        this.inFlightPhotoDownloads.delete(downloadKey);
       }
     });
 
@@ -1785,12 +1814,14 @@ class LinkFlowAppController {
       return item;
     });
 
-    ipcMain.handle('linkflow:reply-notification', (_event, key: string, text: string) =>
-      this.performReplyNotification(key, text)
+    ipcMain.handle(
+      'linkflow:reply-notification',
+      (_event, key: string, text: string, deviceId?: string) =>
+        this.performReplyNotification(key, text, deviceId)
     );
 
-    ipcMain.handle('linkflow:dismiss-notification', (_event, key: string) => {
-      if (this.notificationMirror.dismiss(key)) {
+    ipcMain.handle('linkflow:dismiss-notification', (_event, key: string, deviceId?: string) => {
+      if (this.notificationMirror.dismiss(key, deviceId)) {
         this.broadcastState();
       }
     });
@@ -1801,6 +1832,32 @@ class LinkFlowAppController {
 
     ipcMain.handle('linkflow:toggle-privacy-mode', () => this.performTogglePrivacyMode());
 
+    // β版機能（ADB・scrcpy・シームレスカーソル）の IPC は Git 版でだけ登録する
+    if (this.features.betaFeatures) {
+      this.registerBetaIpcHandlers();
+    }
+
+    ipcMain.handle('linkflow:request-camera-scan', (_event, mode: CameraScanMode) =>
+      this.performRequestCameraScan(mode)
+    );
+
+    ipcMain.handle('linkflow:run-connection-diagnostics', () => {
+      const settings = this.security.getSettings();
+      const active = this.getActiveSession();
+      return runConnectionDiagnostics({
+        pairedDevice: this.security.getPairedDevice(),
+        relayEnabled: settings.relayEnabled,
+        relayUrl: settings.relayUrl,
+        relayPeerOnline: active?.relayTunnel?.isConnected() ?? false,
+        serverListening: true,
+        pcPort: this.server.listeningPort,
+        client: active?.client ?? null
+      });
+    });
+  }
+
+  /** β版機能（画面ミラー・ワイヤレス ADB・シームレスカーソル）の IPC。Store 版では登録しない */
+  private registerBetaIpcHandlers(): void {
     ipcMain.handle('linkflow:launch-scrcpy', async () => {
       await this.seamlessCursor.stopStandby('mirror_launched');
       const settings = this.security.getSettings();
@@ -1825,7 +1882,7 @@ class LinkFlowAppController {
       if (settings.seamlessCursorEnabled && status.adbDevices.length > 0 && !status.running) {
         await this.tryAutoStartSeamlessStandby();
       }
-      void this.phoneClipboardWatcher.check();
+      void this.phoneClipboardWatcher?.check();
       this.broadcastState();
       return this.getSnapshot().scrcpyStatus;
     });
@@ -1845,7 +1902,7 @@ class LinkFlowAppController {
         if (settings.seamlessCursorEnabled && res.status.adbDevices.length > 0 && !res.status.running) {
           await this.tryAutoStartSeamlessStandby();
         }
-        void this.phoneClipboardWatcher.check();
+        void this.phoneClipboardWatcher?.check();
         this.broadcastState();
       }
       return {
@@ -1866,22 +1923,6 @@ class LinkFlowAppController {
       this.performToggleSeamlessCursor()
     );
 
-    ipcMain.handle('linkflow:request-camera-scan', (_event, mode: CameraScanMode) =>
-      this.performRequestCameraScan(mode)
-    );
-
-    ipcMain.handle('linkflow:run-connection-diagnostics', () => {
-      const settings = this.security.getSettings();
-      return runConnectionDiagnostics({
-        pairedDevice: this.security.getPairedDevice(),
-        relayEnabled: settings.relayEnabled,
-        relayUrl: settings.relayUrl,
-        relayPeerOnline: this.relayTunnel?.isConnected() ?? false,
-        serverListening: true,
-        pcPort: this.server.listeningPort,
-        client: this.client
-      });
-    });
   }
 
   private createMainWindow(): void {
@@ -1966,11 +2007,35 @@ class LinkFlowAppController {
 
     const rebuildMenu = () => {
       const settings = this.security.getSettings();
-      const menu = Menu.buildFromTemplate([
+      const pairedList = this.security.getPairedDevices();
+      const activeId = this.security.getActiveDeviceId();
+      const active = this.getActiveSession();
+      const template: Electron.MenuItemConstructorOptions[] = [
         {
           label: 'LinkFlow を開く',
           click: () => this.showMainWindow()
         },
+        // 2 台以上ペアリングしているときだけ、操作の対象端末を切り替えられる
+        ...(pairedList.length >= 2
+          ? [
+              {
+                label: '対象端末の切り替え',
+                submenu: pairedList.map(
+                  (device): Electron.MenuItemConstructorOptions => ({
+                    label: device.deviceName,
+                    type: 'radio',
+                    checked: device.deviceId === activeId,
+                    click: () => {
+                      if (this.security.setActiveDevice(device.deviceId)) {
+                        this.thumbCache.clear();
+                        void this.onActiveDeviceChanged('device_switched');
+                      }
+                    }
+                  })
+                )
+              } satisfies Electron.MenuItemConstructorOptions
+            ]
+          : []),
         {
           label: 'プライバシーモード切替',
           type: 'checkbox',
@@ -1980,7 +2045,7 @@ class LinkFlowAppController {
           }
         },
         {
-          label: this.findPhoneActive ? 'スマホの鳴動を止める' : 'スマホを鳴らして探す',
+          label: active?.findPhoneActive ? 'スマホの鳴動を止める' : 'スマホを鳴らして探す',
           click: () => {
             void this.performToggleFindPhone().catch((err) => {
               notifySimple(
@@ -1990,7 +2055,8 @@ class LinkFlowAppController {
             });
           }
         },
-        {
+        // シームレスカーソルはβ版機能（Store 版のメニューには出さない）
+        ...(this.features.betaFeatures ? [{
           label: (() => {
             const cursorStatus = this.seamlessCursor.getStatus();
             if (cursorStatus.active) {
@@ -2012,7 +2078,7 @@ class LinkFlowAppController {
               );
             });
           }
-        },
+        } satisfies Electron.MenuItemConstructorOptions] : []),
         {
           label: settings.edgeDropEnabled ? 'エッジドロップを無効にする' : 'エッジドロップを有効にする',
           click: () => {
@@ -2037,8 +2103,8 @@ class LinkFlowAppController {
             app.quit();
           }
         }
-      ]);
-      tray.setContextMenu(menu);
+      ];
+      tray.setContextMenu(Menu.buildFromTemplate(template));
     };
 
     this.rebuildTrayMenu = rebuildMenu;

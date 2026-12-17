@@ -13,7 +13,7 @@ export const CLIPBOARD_IMAGE_MAX_BYTES = 8 * 1024 * 1024; // 8MB
 export const CLIPBOARD_LOOP_COOLDOWN_MS = 3000; // 3秒
 
 export type TransferKind = 'photo' | 'file' | 'apk';
-export type TransportType = 'lan' | 'tethering' | 'relay';
+export type TransportType = 'lan' | 'tethering' | 'relay' | 'p2p';
 export type ClipboardOrigin = 'pc' | 'android';
 export type FindPhoneAction = 'start' | 'stop';
 

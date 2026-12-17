@@ -17,6 +17,8 @@ export interface LowBatteryHooks {
   getSettings: () => AppSettings;
   notify: (title: string, body: string) => void;
   now?: () => number;
+  /** 複数端末のとき、通知にどの端末かを添えるための名前 */
+  getDeviceName?: () => string | null | undefined;
 }
 
 /**
@@ -70,9 +72,10 @@ export class LowBatteryMonitor {
       !this.notifiedLow
     ) {
       this.notifiedLow = true;
+      const name = this.hooks.getDeviceName?.();
       this.hooks.notify(
         'LinkFlow: スマホのバッテリー低下',
-        `スマートフォンの電池残量が ${snapshot.batteryLevel}% になりました。充電をおすすめします。`
+        `${name ? `${name} の` : 'スマートフォンの'}電池残量が ${snapshot.batteryLevel}% になりました。充電をおすすめします。`
       );
       return { notified: true, status: { ...snapshot } };
     }
@@ -121,17 +124,36 @@ export class NotificationMirrorManager {
     this.notifications = [];
   }
 
-  dismiss(key: string): boolean {
+  /** 指定した端末の通知だけを消す（その端末のペアリング解除時） */
+  clearDevice(deviceId: string): void {
+    this.notifications = this.notifications.filter((item) => (item.deviceId ?? '') !== deviceId);
+  }
+
+  /**
+   * 通知を消す。複数端末では (deviceId, key) で区別する。
+   * deviceId を省略すると、キーが一致する通知を端末に関係なく消す（後方互換）。
+   */
+  dismiss(key: string, deviceId?: string): boolean {
     const prevLen = this.notifications.length;
-    this.notifications = this.notifications.filter((item) => item.key !== key);
+    this.notifications = this.notifications.filter(
+      (item) => !(item.key === key && (deviceId === undefined || (item.deviceId ?? '') === deviceId))
+    );
     return this.notifications.length !== prevLen;
   }
 
-  handleRemoved(msg: NotificationRemovedMessage): boolean {
-    return this.dismiss(msg.key);
+  handleRemoved(msg: NotificationRemovedMessage, deviceId?: string): boolean {
+    return this.dismiss(msg.key, deviceId ?? '');
   }
 
-  handlePosted(msg: NotificationPostedMessage): {
+  /**
+   * 通知を受け取る。複数端末では (deviceId, key) の組で同じ通知かどうかを決める
+   * （別の端末が同じキーの通知を出しても上書きし合わない）。
+   */
+  handlePosted(
+    msg: NotificationPostedMessage,
+    deviceId?: string,
+    deviceName?: string
+  ): {
     accepted: boolean;
     copiedOtp: string | null;
     masked: boolean;
@@ -142,6 +164,8 @@ export class NotificationMirrorManager {
     }
 
     const item: MirroredNotificationItem = {
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      ...(deviceName ? { deviceName } : {}),
       key: msg.key,
       packageName: msg.packageName,
       appName: msg.appName,
@@ -154,7 +178,9 @@ export class NotificationMirrorManager {
 
     this.notifications = [
       item,
-      ...this.notifications.filter((existing) => existing.key !== item.key)
+      ...this.notifications.filter(
+        (existing) => !(existing.key === item.key && (existing.deviceId ?? '') === (item.deviceId ?? ''))
+      )
     ].slice(0, MAX_MIRRORED_NOTIFICATIONS);
 
     let copiedOtp: string | null = null;

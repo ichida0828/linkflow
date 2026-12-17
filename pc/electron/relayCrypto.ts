@@ -32,7 +32,9 @@ export const RELAY_FRAME_TYPES = {
   HTTP_RES_START: 0x13,
   HTTP_RES_CHUNK: 0x14,
   HTTP_RES_END: 0x15,
-  HTTP_ERR: 0x16
+  HTTP_ERR: 0x16,
+  /** WebRTC P2P のシグナリング（UTF-8 JSON。docs/protocol.md 13 節） */
+  WEBRTC_SIGNAL: 0x20
 } as const;
 
 export type RelayFrameType = (typeof RELAY_FRAME_TYPES)[keyof typeof RELAY_FRAME_TYPES];

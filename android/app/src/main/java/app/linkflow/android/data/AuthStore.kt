@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 /**
@@ -42,6 +43,20 @@ class AuthStore(private val prefs: SharedPreferences) {
         }
     }
 
+    /** ペアリング済みの PC 1 台ぶんの情報（スマホ 1 台 ⇄ 複数 PC で、PC ごとに持つ） */
+    data class PairedPc(
+        val pcId: String,
+        val pcName: String,
+        val authToken: String,
+        val pcCertFingerprint: String,
+        val hosts: List<String> = emptyList(),
+        val pcPort: Int = Protocol.PC_PORT,
+    )
+
+    init {
+        migrateLegacySinglePcIfNeeded()
+    }
+
     companion object {
         private const val PREFS_NAME = "linkflow_auth_prefs"
         private const val KEY_DEVICE_ID = "device_id"
@@ -55,6 +70,11 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_RELAY_URL = "relay_url"
         private const val KEY_MANUAL_PC_IP = "manual_pc_ip"
         private const val KEY_PC_PORT = "pc_port"
+        private const val KEY_PAIRED_PCS_JSON = "paired_pcs_json"
+        private const val KEY_ACTIVE_PC_ID = "active_pc_id"
+        private const val KEY_FREE_CODE = "entitlement_free_code"
+        private const val KEY_PLAY_PURCHASE_TOKEN = "entitlement_play_purchase_token"
+        private const val KEY_PLAY_SUBSCRIPTION_ACTIVE = "entitlement_play_subscription_active"
         private const val KEY_METERED_SYNC_MODE = "metered_sync_mode"
         private const val KEY_DATA_SAVER_ON_METERED = "data_saver_on_metered"
         private const val KEY_SERVICE_ENABLED = "service_enabled"
@@ -65,6 +85,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_NOTIFICATION_FILTER_MODE = "notification_filter_mode"
         private const val KEY_ALLOWED_NOTIFICATION_PACKAGES = "allowed_notification_packages"
         private const val MAX_SAVED_HOSTS = 10
+        private const val MAX_PAIRED_PCS = 10
 
         const val FILTER_MODE_ALL = "all"
         const val FILTER_MODE_ALLOWLIST = "allowlist"
@@ -102,21 +123,14 @@ class AuthStore(private val prefs: SharedPreferences) {
         prefs.edit().putString(KEY_DEVICE_NAME, trimmed).apply()
     }
 
-    var pcId: String?
-        get() = prefs.getString(KEY_PC_ID, null)?.takeIf { it.isNotBlank() }
-        private set(value) = prefs.edit().putString(KEY_PC_ID, value).apply()
+    /** アクティブ（いま接続する対象）の PC の情報。以下の pcId / pcName / authToken / pcCertFingerprint はその値 */
+    val pcId: String? get() = getActivePc()?.pcId
 
-    var pcName: String?
-        get() = prefs.getString(KEY_PC_NAME, null)?.takeIf { it.isNotBlank() }
-        private set(value) = prefs.edit().putString(KEY_PC_NAME, value).apply()
+    val pcName: String? get() = getActivePc()?.pcName?.takeIf { it.isNotBlank() }
 
-    var authToken: String?
-        get() = prefs.getString(KEY_AUTH_TOKEN, null)?.takeIf { it.isNotBlank() }
-        private set(value) = prefs.edit().putString(KEY_AUTH_TOKEN, value).apply()
+    val authToken: String? get() = getActivePc()?.authToken?.takeIf { it.isNotBlank() }
 
-    var pcCertFingerprint: String?
-        get() = prefs.getString(KEY_PC_CERT_FINGERPRINT, null)?.takeIf { it.isNotBlank() }
-        private set(value) = prefs.edit().putString(KEY_PC_CERT_FINGERPRINT, value).apply()
+    val pcCertFingerprint: String? get() = getActivePc()?.pcCertFingerprint?.takeIf { it.isNotBlank() }
 
     var relayEnabled: Boolean
         get() = prefs.getBoolean(KEY_RELAY_ENABLED, true)
@@ -141,11 +155,12 @@ class AuthStore(private val prefs: SharedPreferences) {
         get() = prefs.getString(KEY_MANUAL_PC_IP, null)?.takeIf { it.isNotBlank() }
         set(value) = prefs.edit().putString(KEY_MANUAL_PC_IP, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
 
+    /** アクティブ PC の PC 側ポート。保存先は PC ごと */
     var pcPort: Int
-        get() = prefs.getInt(KEY_PC_PORT, Protocol.PC_PORT).takeIf { it in 1..65535 } ?: Protocol.PC_PORT
+        get() = getActivePc()?.pcPort?.takeIf { it in 1..65535 } ?: Protocol.PC_PORT
         set(value) {
-            val valid = value.takeIf { it in 1..65535 } ?: Protocol.PC_PORT
-            prefs.edit().putInt(KEY_PC_PORT, valid).apply()
+            val id = activePcId ?: return
+            setPcPortFor(id, value)
         }
 
     var meteredSyncMode: MeteredSyncMode
@@ -230,35 +245,98 @@ class AuthStore(private val prefs: SharedPreferences) {
         }
     }
 
-    fun getLastHosts(): List<String> {
-        val raw = prefs.getString(KEY_LAST_HOSTS, null) ?: return emptyList()
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val h = arr.optString(i).trim()
-                if (h.isNotEmpty() && h !in this) add(h)
-            }
-        }
-    }
+    /** アクティブ PC の接続先ホスト履歴 */
+    fun getLastHosts(): List<String> = getActivePc()?.hosts.orEmpty()
 
     @Synchronized
     fun setLastHosts(hosts: List<String>) {
-        val distinct = hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_SAVED_HOSTS)
-        val arr = JSONArray().apply { distinct.forEach { put(it) } }
-        prefs.edit().putString(KEY_LAST_HOSTS, arr.toString()).apply()
+        val id = activePcId ?: return
+        updatePc(id) { it.copy(hosts = normalizeHosts(hosts)) }
     }
 
     @Synchronized
     fun addOrPromoteHost(host: String) {
-        val trimmed = host.trim()
-        if (trimmed.isEmpty()) return
-        val updated = listOf(trimmed) + getLastHosts().filterNot { it == trimmed }
-        setLastHosts(updated)
+        val id = activePcId ?: return
+        addOrPromoteHostFor(id, host)
     }
 
-    fun isPaired(): Boolean =
-        pcId != null && authToken != null && pcCertFingerprint != null
+    /** 指定 PC のホスト履歴の先頭へ host を入れる（非アクティブ PC のホスト情報の更新にも使う） */
+    @Synchronized
+    fun addOrPromoteHostFor(pcId: String, host: String) {
+        val trimmed = host.trim()
+        if (trimmed.isEmpty()) return
+        updatePc(pcId) { pc ->
+            pc.copy(hosts = normalizeHosts(listOf(trimmed) + pc.hosts.filterNot { it == trimmed }))
+        }
+    }
 
+    @Synchronized
+    fun setPcPortFor(pcId: String, port: Int) {
+        val valid = port.takeIf { it in 1..65535 } ?: Protocol.PC_PORT
+        updatePc(pcId) { it.copy(pcPort = valid) }
+    }
+
+    fun isPaired(): Boolean = getActivePc() != null
+
+    // ===== 複数 PC（スマホ 1 台 ⇄ 複数 PC。同時に接続するのはアクティブな 1 台だけ） =====
+
+    /** ペアリング済みの PC 一覧（登録順） */
+    @Synchronized
+    fun getPairedPcs(): List<PairedPc> = readPcs()
+
+    /** アクティブ PC の pcId。未設定・不正なときは先頭の PC を使う */
+    val activePcId: String?
+        get() = getActivePc()?.pcId
+
+    @Synchronized
+    fun getActivePc(): PairedPc? {
+        val pcs = readPcs()
+        if (pcs.isEmpty()) return null
+        val activeId = prefs.getString(KEY_ACTIVE_PC_ID, null)
+        return pcs.firstOrNull { it.pcId == activeId } ?: pcs.first()
+    }
+
+    /** アクティブ PC を切り替える。登録のない pcId なら false */
+    @Synchronized
+    fun setActivePc(pcId: String): Boolean {
+        if (readPcs().none { it.pcId == pcId }) return false
+        prefs.edit().putString(KEY_ACTIVE_PC_ID, pcId).apply()
+        return true
+    }
+
+    /** 登録済み PC の pcId → authToken */
+    @Synchronized
+    fun getPcTokens(): Map<String, String> =
+        readPcs().filter { it.authToken.isNotBlank() }.associate { it.pcId to it.authToken }
+
+    /**
+     * 受け取ったトークンと一致する PC を探す。全 PC を最後まで定数時間で比較し、
+     * 比較時間から「どの PC のトークンに近いか」が漏れないようにする。
+     */
+    fun findPcByToken(provided: String): PairedPc? =
+        matchPcByToken(getPairedPcs(), provided)
+
+    /** 1 台だけペアリング解除する。アクティブ PC を外したときは残りの先頭がアクティブになる */
+    @Synchronized
+    fun removePc(pcId: String) {
+        val remaining = readPcs().filterNot { it.pcId == pcId }
+        writePcs(remaining)
+        val edit = prefs.edit()
+        if (prefs.getString(KEY_ACTIVE_PC_ID, null) == pcId) {
+            if (remaining.isEmpty()) {
+                edit.remove(KEY_ACTIVE_PC_ID)
+            } else {
+                edit.putString(KEY_ACTIVE_PC_ID, remaining.first().pcId)
+            }
+        }
+        edit.apply()
+        if (remaining.isEmpty()) resetPerPairingSettings()
+    }
+
+    /**
+     * PC を追加する（同じ pcId は上書き）。追加した PC がアクティブになる。
+     * 既存のペアリングは残す。
+     */
     @Synchronized
     fun savePairing(
         pcId: String,
@@ -269,16 +347,25 @@ class AuthStore(private val prefs: SharedPreferences) {
         pcPort: Int = Protocol.PC_PORT,
         relayUrl: String? = null,
     ) {
-        val distinctHosts = hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_SAVED_HOSTS)
-        val arr = JSONArray().apply { distinctHosts.forEach { put(it) } }
+        val id = pcId.trim()
+        val pc = PairedPc(
+            pcId = id,
+            pcName = pcName.trim(),
+            authToken = authToken.trim(),
+            pcCertFingerprint = Protocol.normalizeFingerprint(pcCertFingerprint),
+            hosts = normalizeHosts(hosts),
+            pcPort = pcPort.takeIf { it in 1..65535 } ?: Protocol.PC_PORT,
+        )
+        val current = readPcs()
+        val replaced = if (current.any { it.pcId == id }) {
+            current.map { if (it.pcId == id) pc else it }
+        } else {
+            (current + pc).takeLast(MAX_PAIRED_PCS)
+        }
+        writePcs(replaced)
         val normalizedRelayUrl = Protocol.normalizeHttpUrl(relayUrl)?.trimEnd('/')
         prefs.edit()
-            .putString(KEY_PC_ID, pcId.trim())
-            .putString(KEY_PC_NAME, pcName.trim())
-            .putString(KEY_AUTH_TOKEN, authToken.trim())
-            .putString(KEY_PC_CERT_FINGERPRINT, Protocol.normalizeFingerprint(pcCertFingerprint))
-            .putString(KEY_LAST_HOSTS, arr.toString())
-            .putInt(KEY_PC_PORT, pcPort.takeIf { it in 1..65535 } ?: Protocol.PC_PORT)
+            .putString(KEY_ACTIVE_PC_ID, id)
             .apply {
                 if (!normalizedRelayUrl.isNullOrEmpty()) {
                     putString(KEY_RELAY_URL, normalizedRelayUrl)
@@ -287,17 +374,149 @@ class AuthStore(private val prefs: SharedPreferences) {
             .apply()
     }
 
+    /** すべての PC のペアリングを解除する */
     @Synchronized
     fun clearPairing() {
+        writePcs(emptyList())
+        prefs.edit().remove(KEY_ACTIVE_PC_ID).apply()
+        resetPerPairingSettings()
+    }
+
+    private fun resetPerPairingSettings() {
+        prefs.edit()
+            .remove(KEY_RELAY_URL)
+            .remove(KEY_MANUAL_PC_IP)
+            .apply()
+    }
+
+    // ===== 外出先の通信の利用資格（無料コード・Play の定期購入） =====
+
+    /** 入力された無料コード。空なら null */
+    var freeCode: String?
+        get() = prefs.getString(KEY_FREE_CODE, null)?.takeIf { it.isNotBlank() }
+        set(value) = prefs.edit().putString(KEY_FREE_CODE, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+
+    /** Play の定期購入の purchaseToken（play 版だけが保存する）。ヘッダーに使う */
+    var playPurchaseToken: String?
+        get() = prefs.getString(KEY_PLAY_PURCHASE_TOKEN, null)?.takeIf { it.isNotBlank() }
+        set(value) = prefs.edit().putString(KEY_PLAY_PURCHASE_TOKEN, value?.trim()?.takeIf { it.isNotEmpty() }).apply()
+
+    /** 最後に確かめた定期購入の状態。未確認は null */
+    var playSubscriptionActive: Boolean?
+        get() = if (prefs.contains(KEY_PLAY_SUBSCRIPTION_ACTIVE)) {
+            prefs.getBoolean(KEY_PLAY_SUBSCRIPTION_ACTIVE, false)
+        } else {
+            null
+        }
+        set(value) {
+            val edit = prefs.edit()
+            if (value == null) edit.remove(KEY_PLAY_SUBSCRIPTION_ACTIVE) else edit.putBoolean(KEY_PLAY_SUBSCRIPTION_ACTIVE, value)
+            edit.apply()
+        }
+
+    // ===== 保存形式（PC 一覧は JSON 配列。旧単一形式からは初回に自動移行する） =====
+
+    private fun normalizeHosts(hosts: List<String>): List<String> =
+        hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_SAVED_HOSTS)
+
+    private fun readPcs(): List<PairedPc> {
+        val raw = prefs.getString(KEY_PAIRED_PCS_JSON, null) ?: return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("pcId").trim()
+                val token = o.optString("authToken").trim()
+                val fingerprint = o.optString("pcCertFingerprint").trim()
+                if (id.isEmpty() || token.isEmpty() || fingerprint.isEmpty()) continue
+                val hostsArr = o.optJSONArray("hosts")
+                val hosts = buildList {
+                    if (hostsArr != null) for (j in 0 until hostsArr.length()) add(hostsArr.optString(j))
+                }
+                add(
+                    PairedPc(
+                        pcId = id,
+                        pcName = o.optString("pcName").trim(),
+                        authToken = token,
+                        pcCertFingerprint = fingerprint,
+                        hosts = normalizeHosts(hosts),
+                        pcPort = o.optInt("pcPort", Protocol.PC_PORT).takeIf { it in 1..65535 } ?: Protocol.PC_PORT,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun writePcs(pcs: List<PairedPc>) {
+        val arr = JSONArray()
+        pcs.forEach { pc ->
+            arr.put(
+                JSONObject()
+                    .put("pcId", pc.pcId)
+                    .put("pcName", pc.pcName)
+                    .put("authToken", pc.authToken)
+                    .put("pcCertFingerprint", pc.pcCertFingerprint)
+                    .put("hosts", JSONArray().apply { pc.hosts.forEach { put(it) } })
+                    .put("pcPort", pc.pcPort),
+            )
+        }
+        prefs.edit().putString(KEY_PAIRED_PCS_JSON, arr.toString()).apply()
+    }
+
+    private fun updatePc(pcId: String, transform: (PairedPc) -> PairedPc) {
+        val pcs = readPcs()
+        if (pcs.none { it.pcId == pcId }) return
+        writePcs(pcs.map { if (it.pcId == pcId) transform(it) else it })
+    }
+
+    /** 旧形式（PC 1 台ぶんのキー）が残っていたら、複数 PC の形式へ 1 回だけ移す。既存のペアリングを失わない */
+    @Synchronized
+    private fun migrateLegacySinglePcIfNeeded() {
+        if (prefs.contains(KEY_PAIRED_PCS_JSON)) return
+        val legacyId = prefs.getString(KEY_PC_ID, null)?.takeIf { it.isNotBlank() }
+        val legacyToken = prefs.getString(KEY_AUTH_TOKEN, null)?.takeIf { it.isNotBlank() }
+        val legacyFingerprint = prefs.getString(KEY_PC_CERT_FINGERPRINT, null)?.takeIf { it.isNotBlank() }
+        if (legacyId != null && legacyToken != null && legacyFingerprint != null) {
+            val hosts = prefs.getString(KEY_LAST_HOSTS, null)
+                ?.let { raw -> runCatching { JSONArray(raw) }.getOrNull() }
+                ?.let { arr -> List(arr.length()) { arr.optString(it) } }
+                .orEmpty()
+            val pc = PairedPc(
+                pcId = legacyId,
+                pcName = prefs.getString(KEY_PC_NAME, null).orEmpty(),
+                authToken = legacyToken,
+                pcCertFingerprint = legacyFingerprint,
+                hosts = normalizeHosts(hosts),
+                pcPort = prefs.getInt(KEY_PC_PORT, Protocol.PC_PORT).takeIf { it in 1..65535 } ?: Protocol.PC_PORT,
+            )
+            writePcs(listOf(pc))
+            prefs.edit().putString(KEY_ACTIVE_PC_ID, legacyId).apply()
+        } else {
+            writePcs(emptyList())
+        }
         prefs.edit()
             .remove(KEY_PC_ID)
             .remove(KEY_PC_NAME)
             .remove(KEY_AUTH_TOKEN)
             .remove(KEY_PC_CERT_FINGERPRINT)
             .remove(KEY_LAST_HOSTS)
-            .remove(KEY_RELAY_URL)
-            .remove(KEY_MANUAL_PC_IP)
             .remove(KEY_PC_PORT)
             .apply()
     }
+}
+
+/**
+ * provided と一致するトークンの PC を返す（なければ null）。
+ * 全 PC を途中で打ち切らずに MessageDigest.isEqual で比較する（定数時間）。
+ */
+internal fun matchPcByToken(pcs: List<AuthStore.PairedPc>, provided: String): AuthStore.PairedPc? {
+    val providedBytes = provided.trim().toByteArray(Charsets.UTF_8)
+    if (providedBytes.isEmpty()) return null
+    var found: AuthStore.PairedPc? = null
+    for (pc in pcs) {
+        val expected = pc.authToken.trim().toByteArray(Charsets.UTF_8)
+        val same = expected.isNotEmpty() && java.security.MessageDigest.isEqual(providedBytes, expected)
+        if (same && found == null) found = pc
+    }
+    return found
 }

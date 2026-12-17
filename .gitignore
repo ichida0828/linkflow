@@ -17,6 +17,7 @@ local.properties
 
 # 署名鍵・証明書・ビルド済みAPK（リポジトリに含めない）
 keystore.properties
+keystore-*.properties
 *.jks
 *.keystore
 *.p12

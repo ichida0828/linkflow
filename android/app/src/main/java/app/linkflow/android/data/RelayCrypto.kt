@@ -36,6 +36,9 @@ object RelayCrypto {
     const val FRAME_HTTP_RES_END: Byte = 0x15
     const val FRAME_HTTP_ERR: Byte = 0x16
 
+    /** WebRTC P2P のシグナリング（UTF-8 JSON）。常に中継経由でだけ送受信する（docs/protocol.md 13 節） */
+    const val FRAME_WEBRTC_SIGNAL: Byte = 0x20
+
     const val MAX_HTTP_CHUNK_BYTES = 512 * 1024
 
     private const val HEADER_BYTES = 2

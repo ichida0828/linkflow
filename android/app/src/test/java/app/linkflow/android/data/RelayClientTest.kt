@@ -52,7 +52,7 @@ class RelayClientTest {
         localServer = LocalHttpServer(
             port = 0,
             sslServerSocketFactory = TlsHelper.createServerSslSocketFactory(localIdentity),
-            authTokenProvider = { bearerToken },
+            pcTokensProvider = { mapOf("pc-1" to bearerToken) },
             deviceIdProvider = { "android-dev-1" },
             deviceNameProvider = { "Pixel Test" },
             isMeteredProvider = { false },
@@ -63,7 +63,7 @@ class RelayClientTest {
                 override fun openOriginalPhoto(photoId: String): Pair<Protocol.PhotoItem, InputStream>? =
                     if (photoId == "42") fakePhotoItem to ByteArrayInputStream(fakeThumb) else null
             },
-            onKnock = { _, _, _ -> },
+            onKnock = { _, _, _, _ -> },
             onUpload = { transferId, fileName, _, _, _, stream ->
                 uploadedFilenameToLocal = fileName
                 uploadedBytesToLocal = stream.readBytes()

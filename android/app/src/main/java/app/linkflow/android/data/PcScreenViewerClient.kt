@@ -44,6 +44,10 @@ class PcScreenViewerClient(
         val quality: String = Protocol.SCREEN_QUALITY_NORMAL,
         val connectedHost: String? = null,
         val errorMessage: String? = null,
+        /** クラウド中継のトンネル経由か（中継のみは画質が省データに固定され、P2P のときだけ高画質を選べる） */
+        val viaRelay: Boolean = false,
+        /** P2P で直接つながっているか */
+        val p2p: Boolean = false,
     )
 
     data class PcScreenFrame(
@@ -93,6 +97,7 @@ class PcScreenViewerClient(
         disconnect(clearFrame = false)
 
         if (pcClient.isRelayConnected()) {
+            // 中継・P2P どちらも初期画質は省データ（low）。P2P のときだけ、ユーザーが高画質へ切り替えられる
             val relayQuality = Protocol.SCREEN_QUALITY_LOW
             isUsingRelay = true
             pcClient.setRelayScreenListeners(
@@ -109,13 +114,17 @@ class PcScreenViewerClient(
                         }
                     }
                 },
+                onP2pChanged = { open -> onRelayP2pChanged(open) },
             )
             val sent = pcClient.sendRelayScreenControl("start", relayQuality)
             if (sent) {
+                val p2p = pcClient.isP2pActive()
                 _status.value = ViewerStatus(
                     state = ConnectionState.CONNECTED,
                     quality = relayQuality,
-                    connectedHost = "クラウド中継",
+                    connectedHost = if (p2p) "P2P" else "クラウド中継",
+                    viaRelay = true,
+                    p2p = p2p,
                 )
             } else {
                 isUsingRelay = false
@@ -182,17 +191,36 @@ class PcScreenViewerClient(
             state = ConnectionState.DISCONNECTED,
             connectedHost = null,
             errorMessage = null,
+            viaRelay = false,
+            p2p = false,
         )
+    }
+
+    /**
+     * P2P が開いた・閉じたとき（中継のトンネル経由で見ている間だけ）。
+     * 閉じて中継に戻ると PC は画質を省データへ戻すので、表示もそろえる。
+     */
+    private fun onRelayP2pChanged(open: Boolean) {
+        if (!isUsingRelay) return
+        val current = _status.value
+        _status.value = if (open) {
+            current.copy(p2p = true, connectedHost = "P2P")
+        } else {
+            current.copy(p2p = false, connectedHost = "クラウド中継", quality = Protocol.SCREEN_QUALITY_LOW)
+        }
     }
 
     fun setQuality(quality: String) {
         val normalized = Protocol.normalizeScreenQuality(quality)
-        _status.value = _status.value.copy(quality = normalized)
         if (isUsingRelay) {
-            pcClient.sendRelayScreenControl("quality", normalized)
-        } else {
-            activeWebSocket?.send(Protocol.buildPcScreenQualityJson(normalized))
+            // 中継のみのときは PC 側が省データに固定しているので、高画質は要求しない（P2P のときだけ反映する）
+            val effective = if (_status.value.p2p) normalized else Protocol.SCREEN_QUALITY_LOW
+            _status.value = _status.value.copy(quality = effective)
+            pcClient.sendRelayScreenControl("quality", effective)
+            return
         }
+        _status.value = _status.value.copy(quality = normalized)
+        activeWebSocket?.send(Protocol.buildPcScreenQualityJson(normalized))
     }
 
     private suspend fun connectToHost(

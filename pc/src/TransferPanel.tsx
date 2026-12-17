@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import type { CameraScanMode } from '../electron/protocol';
 import type { LinkFlowStateSnapshot, TransferRecord } from '../electron/types';
+import { FEATURES } from './edition';
 import { Icon, type IconName } from './ui/Icon';
 import { formatClock } from './ui/format';
 import { Card, Pill } from './ui/parts';
@@ -34,8 +35,22 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
   const [sending, setSending] = useState(false);
   const [scanRequesting, setScanRequesting] = useState(false);
   const [urlInput, setUrlInput] = useState('');
+  const [togglingFind, setTogglingFind] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const paired = !!state.pairedDevice;
+
+  // 「スマホを鳴らして探す」。Store 版では「スマホ操作」タブが無いので、こちらに置く
+  const handleToggleFindPhone = async () => {
+    setTogglingFind(true);
+    try {
+      const active = await window.linkflow.toggleFindPhone();
+      say(active ? 'スマホを鳴らしています' : 'スマホの鳴動を止めました');
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'スマホの鳴動操作に失敗しました');
+    } finally {
+      setTogglingFind(false);
+    }
+  };
 
   const handleRequestScan = async (mode: CameraScanMode) => {
     setScanRequesting(true);
@@ -157,9 +172,14 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
             }
           }}
         />
-        {state.settings.adbSilentInstall && (
+        {FEATURES.betaFeatures && state.settings.adbSilentInstall && (
           <div className="muted small" style={{ marginTop: 6, paddingLeft: 4 }}>
             .apk は ADB 接続中（β版）なら自動でサイレント導入し、未接続ならワイヤレスで転送します。
+          </div>
+        )}
+        {state.devices.length >= 2 && state.pairedDevice && (
+          <div className="muted small" style={{ marginTop: 6, paddingLeft: 4 }}>
+            送信先: {state.pairedDevice.deviceName}（右上の接続表示から切り替えられます）
           </div>
         )}
       </div>
@@ -228,6 +248,20 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
         </Card>
       </div>
 
+      {FEATURES.findPhoneInTransferTab && (
+        <Card title="スマホ">
+          <button
+            type="button"
+            className={`btn lg${state.findPhoneActive ? ' danger' : ''}`}
+            disabled={!state.pairedDevice || togglingFind}
+            onClick={() => void handleToggleFindPhone()}
+          >
+            <Icon name="bell" />
+            {togglingFind ? '送信中...' : state.findPhoneActive ? '鳴動を止める' : 'スマホを鳴らして探す'}
+          </button>
+        </Card>
+      )}
+
       <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <h2 className="section-title">履歴</h2>
         <div className="list">
@@ -238,6 +272,7 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
               const failed = item.status !== 'success';
               const meta = [
                 item.direction === 'send' ? 'スマホへ送信' : 'スマホから受信',
+                state.devices.length >= 2 ? item.deviceName : undefined,
                 KIND_LABELS[item.kind] ?? item.kind,
                 formatClock(item.timestamp),
                 item.detail

@@ -303,12 +303,12 @@ describe('Phase 3: 画面バイナリフレーム・PCストリーミング・sc
     // 設定パスに存在・ADB 端末あり
     security.updateSettings({ scrcpyPath: fakeExecutable });
     existingFiles.add(fakeExecutable);
-    adbDevicesStdout = 'List of devices attached\nemulator-5554\tdevice\n';
+    adbDevicesStdout = 'List of devices attached\nR58M12345AB\tdevice\n';
 
     const available = await manager.getStatus();
     expect(available.installed).toBe(true);
     expect(available.executablePath).toBe(fakeExecutable);
-    expect(available.adbDevices).toEqual(['emulator-5554']);
+    expect(available.adbDevices).toEqual(['R58M12345AB']);
 
     const launched = await manager.launch();
     expect(launched.running).toBe(true);

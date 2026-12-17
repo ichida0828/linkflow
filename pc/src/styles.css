@@ -34,6 +34,8 @@
   --r-tether-soft: rgba(180, 83, 9, 0.14);
   --r-ts: #9333ea;
   --r-ts-soft: rgba(147, 51, 234, 0.14);
+  --r-p2p: #0284c7;
+  --r-p2p-soft: rgba(2, 132, 199, 0.14);
   --r-none: #6b7280;
   --r-none-soft: rgba(107, 114, 128, 0.16);
   font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', sans-serif;
@@ -72,6 +74,8 @@
     --r-tether-soft: rgba(251, 191, 36, 0.2);
     --r-ts: #c084fc;
     --r-ts-soft: rgba(192, 132, 252, 0.22);
+    --r-p2p: #38bdf8;
+    --r-p2p-soft: rgba(56, 189, 248, 0.22);
     --r-none: #6b7280;
     --r-none-soft: rgba(107, 114, 128, 0.2);
   }
@@ -1559,4 +1563,42 @@ body.laser-mode,
   .laser-trail {
     display: none;
   }
+}
+
+/* ---------- 複数端末（ヘッダーの端末名・切り替え、ペアリング一覧）---------- */
+.chip-name {
+  font-weight: 600;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-switch {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.device-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line, rgba(128, 128, 128, 0.25));
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.device-switch-row:hover {
+  background: rgba(128, 128, 128, 0.1);
+}
+.device-switch-row.active {
+  border-color: var(--pri, #0a84ff);
+}
+.device-switch-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
 }
