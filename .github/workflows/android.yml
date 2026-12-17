@@ -20,24 +20,24 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       # Git 版・Play 版の単体テストと、配布用の組み立て（Git 版 APK・Play 版 AAB）
       # 署名鍵は CI に置いていないので、Git 版はデバッグ用の鍵で署名され、Play 版の AAB は未署名になる（動作確認用）
       - name: Unit tests and release builds
         run: bash ./gradlew testGitDebugUnitTest testPlayDebugUnitTest assembleGitRelease bundlePlayRelease
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-test-reports
           path: android/app/build/reports/tests/
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linkflow-android-git-release-debugsigned
           path: android/app/build/outputs/apk/git/release/*.apk
