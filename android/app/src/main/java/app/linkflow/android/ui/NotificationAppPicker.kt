@@ -24,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,11 +151,20 @@ private fun AppPickerDialog(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(text = "通知を PC へ送るアプリ", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "チェックしたアプリの通知だけを PC へ送ります（${checked.size} 件選択中）",
-                    fontSize = 13.sp,
-                    color = extra.mute,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "チェックしたアプリの通知だけを PC へ送ります（${checked.size} 件選択中）",
+                        fontSize = 13.sp,
+                        color = extra.mute,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // 表示中（検索で絞り込んだときはその結果）をまとめて選ぶ・外す
+                    val allChecked = AppPickerFilter.allSelected(shown, checked)
+                    TextButton(
+                        onClick = { checked = AppPickerFilter.toggleAll(shown, checked) },
+                        enabled = shown.isNotEmpty(),
+                    ) { Text(if (allChecked) "すべて外す" else "すべて選ぶ", fontSize = 13.sp) }
+                }
                 LfTextField(
                     value = query,
                     onValueChange = { query = it },

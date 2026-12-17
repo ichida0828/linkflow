@@ -23,6 +23,19 @@ object AppPickerFilter {
             )
     }
 
+    /** 表示中のアプリがすべて選ばれているか（表示中が 0 件なら false） */
+    fun allSelected(shown: List<AppEntry>, checked: Set<String>): Boolean =
+        shown.isNotEmpty() && shown.all { it.packageName in checked }
+
+    /**
+     * 「すべて選ぶ／すべて外す」。表示中（検索で絞り込んだ結果）がすべて選ばれていれば外し、そうでなければすべて選ぶ。
+     * 表示されていないアプリの選択はそのまま残す。
+     */
+    fun toggleAll(shown: List<AppEntry>, checked: Set<String>): Set<String> {
+        val packages = shown.map { it.packageName }
+        return if (allSelected(shown, checked)) checked - packages.toSet() else checked + packages
+    }
+
     /**
      * 選んだアプリの表示用の一覧。端末から消えたアプリ（一覧に無いパッケージ）もパッケージ名で残す。
      */

@@ -30,4 +30,19 @@ class AppPickerFilterTest {
         val result = AppPickerFilter.selectedEntries(apps, setOf("com.slack", "com.removed.app"))
         assertEquals(listOf("com.removed.app", "slack"), result.map { it.label })
     }
+
+    @Test
+    fun toggleAllSelectsEveryShownApp() {
+        val result = AppPickerFilter.toggleAll(apps, setOf("com.slack"))
+        assertEquals(apps.map { it.packageName }.toSet(), result)
+    }
+
+    @Test
+    fun toggleAllClearsShownAppsOnlyWhenAllAreSelected() {
+        val shown = AppPickerFilter.sortAndFilter(apps, emptySet(), "line")
+        val checked = setOf("jp.naver.line.android", "com.slack")
+        // 表示中（LINE）がすべて選ばれているので外す。表示されていない Slack は残る
+        assertEquals(setOf("com.slack"), AppPickerFilter.toggleAll(shown, checked))
+        assertEquals(false, AppPickerFilter.allSelected(emptyList(), checked))
+    }
 }
