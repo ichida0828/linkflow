@@ -57,7 +57,7 @@ function computeBarStyle(layout: EdgeLayout, open: boolean): React.CSSProperties
 export const EdgeDropApp: React.FC = () => {
   const [layout, setLayout] = useState<EdgeLayout>({
     side: 'right',
-    verticalPos: 50,
+    verticalPos: 100,
     barHeight: DEFAULT_BAR_HEIGHT
   });
   const [phase, setPhase] = useState<Phase>('idle');

@@ -33,7 +33,7 @@ describe('settings & apkInstaller: 設定永続化と APK 導入分岐テスト'
     expect(defaults.autoCopyReceivedImages).toBe(true);
     expect(defaults.edgeDropEnabled).toBe(true);
     expect(defaults.edgeDropSide).toBe('right');
-    expect(defaults.edgeDropVerticalPos).toBe(50);
+    expect(defaults.edgeDropVerticalPos).toBe(100);
     expect(defaults.edgeDropHeight).toBe(180);
     expect(defaults.hotkeyEnabled).toBe(true);
     expect(defaults.hotkey).toBe('CommandOrControl+Shift+S');

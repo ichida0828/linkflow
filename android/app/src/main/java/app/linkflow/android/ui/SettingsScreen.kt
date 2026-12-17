@@ -136,7 +136,6 @@ fun SettingsScreen(
     var notificationMirrorEnabled by remember { mutableStateOf(authStore.notificationMirrorEnabled) }
     var notificationFilterMode by remember { mutableStateOf(authStore.notificationFilterMode) }
     var allowedPackages by remember { mutableStateOf(authStore.allowedNotificationPackages.toList().sorted()) }
-    var packageInput by remember { mutableStateOf("") }
     var pointerSensitivity by remember { mutableFloatStateOf(authStore.pointerSensitivity) }
     var hasNotificationAccess by remember {
         mutableStateOf(LinkFlowNotificationListener.isNotificationAccessEnabled(context))
@@ -193,7 +192,7 @@ fun SettingsScreen(
 
             val filterSummary = if (notificationMirrorEnabled) {
                 if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
-                    "オン・許可アプリ ${allowedPackages.size} 件"
+                    "オン・選んだアプリ ${allowedPackages.size} 件"
                 } else {
                     "オン・すべてのアプリ"
                 }
@@ -501,7 +500,7 @@ fun SettingsScreen(
                             ) {
                                 Text(text = "転送対象の範囲", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                 LfSegmented(
-                                    segments = listOf(LfSegment("すべてのアプリ"), LfSegment("許可アプリ限定")),
+                                    segments = listOf(LfSegment("すべてのアプリ"), LfSegment("選んだアプリだけ")),
                                     selectedIndex = if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) 1 else 0,
                                     onSelect = { index ->
                                         val value = if (index == 1) AuthStore.FILTER_MODE_ALLOWLIST else AuthStore.FILTER_MODE_ALL
@@ -515,78 +514,13 @@ fun SettingsScreen(
                                 )
 
                                 if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        LfTextField(
-                                            value = packageInput,
-                                            onValueChange = { packageInput = it },
-                                            placeholder = "パッケージ名（例 jp.naver.line.android）",
-                                            height = 44.dp,
-                                            containerColor = MaterialTheme.colorScheme.background,
-                                            contentDescription = "パッケージ名",
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        LfButton(
-                                            onClick = {
-                                                val pkg = packageInput.trim()
-                                                if (pkg.isNotEmpty()) {
-                                                    val updated = (authStore.allowedNotificationPackages + pkg).toSortedSet()
-                                                    authStore.allowedNotificationPackages = updated
-                                                    allowedPackages = updated.toList()
-                                                    packageInput = ""
-                                                }
-                                            },
-                                            enabled = packageInput.isNotBlank(),
-                                            height = 44.dp,
-                                            container = MaterialTheme.colorScheme.primary,
-                                            content = MaterialTheme.colorScheme.onPrimary,
-                                            border = null,
-                                            description = "追加",
-                                            horizontalPadding = 0.dp,
-                                            modifier = Modifier.width(48.dp),
-                                        ) { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp)) }
-                                    }
-
-                                    if (allowedPackages.isEmpty()) {
-                                        Text(
-                                            text = "許可パッケージが未登録のため通知は転送されません",
-                                            fontSize = 13.sp,
-                                            color = extra.mute,
-                                        )
-                                    } else {
-                                        allowedPackages.forEach { pkg ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(extra.surface2)
-                                                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Text(
-                                                    text = pkg,
-                                                    fontSize = 13.sp,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                IconButton(
-                                                    onClick = {
-                                                        val updated = (authStore.allowedNotificationPackages - pkg).toSortedSet()
-                                                        authStore.allowedNotificationPackages = updated
-                                                        allowedPackages = updated.toList()
-                                                    },
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Delete,
-                                                        contentDescription = "$pkg を削除",
-                                                        tint = extra.danger,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                    NotificationAppPicker(
+                                        selected = allowedPackages.toSet(),
+                                        onChange = { updated ->
+                                            authStore.allowedNotificationPackages = updated
+                                            allowedPackages = updated.toList().sorted()
+                                        },
+                                    )
                                 }
                             }
                         }

@@ -41,7 +41,8 @@ export function createDefaultAppSettings(): AppSettings {
     openAtLogin: true,
     edgeDropEnabled: true,
     edgeDropSide: 'right',
-    edgeDropVerticalPos: 50,
+    // 既定は右下（画面の下端）
+    edgeDropVerticalPos: 100,
     edgeDropHeight: 180,
     relayEnabled: true,
     relayUrl: DEFAULT_RELAY_URL,
@@ -89,7 +90,7 @@ function normalizeAppSettings(candidate: AppSettings): AppSettings {
   // 旧設定ファイル由来の manualTailscaleIp が残っていても安全に除去する
   delete (normalized as unknown as Record<string, unknown>).manualTailscaleIp;
   normalized.edgeDropSide = normalized.edgeDropSide === 'left' ? 'left' : 'right';
-  normalized.edgeDropVerticalPos = clampNumber(normalized.edgeDropVerticalPos, 0, 100, 50);
+  normalized.edgeDropVerticalPos = clampNumber(normalized.edgeDropVerticalPos, 0, 100, 100);
   normalized.edgeDropHeight = clampNumber(normalized.edgeDropHeight, 80, 400, 180);
   normalized.relayEnabled =
     typeof normalized.relayEnabled === 'boolean' ? normalized.relayEnabled : true;

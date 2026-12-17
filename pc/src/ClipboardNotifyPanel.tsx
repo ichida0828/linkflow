@@ -9,12 +9,51 @@ interface ClipboardNotifyPanelProps {
   state: LinkFlowStateSnapshot;
 }
 
+/** ふだん表示する件数（新しいものから） */
+export const HISTORY_PREVIEW_COUNT = 5;
+
+/** 広げていなければ新しいものから 5 件、広げていれば全件 */
+export function visibleItems<T>(items: readonly T[], expanded: boolean): readonly T[] {
+  return expanded ? items : items.slice(0, HISTORY_PREVIEW_COUNT);
+}
+
+/** 6 件以上あるときだけ出す「すべて表示（N 件）」「たたむ」ボタン */
+const MoreToggle: React.FC<{ total: number; expanded: boolean; onToggle: () => void; label: string }> = ({
+  total,
+  expanded,
+  onToggle,
+  label,
+}) => {
+  if (total <= HISTORY_PREVIEW_COUNT) return null;
+  return (
+    <button
+      type="button"
+      className="btn xs soft"
+      style={{ alignSelf: 'center', marginTop: 8 }}
+      aria-expanded={expanded}
+      aria-label={expanded ? `${label}をたたむ` : `${label}をすべて表示`}
+      onClick={onToggle}
+    >
+      {expanded ? 'たたむ' : `すべて表示（${total} 件）`}
+    </button>
+  );
+};
+
+/** 広げたときは長くなりすぎないよう、カードの中だけスクロールする */
+const listStyle = (expanded: boolean): React.CSSProperties => ({
+  display: 'flex',
+  flexDirection: 'column',
+  ...(expanded ? { maxHeight: '60vh', overflowY: 'auto' } : {}),
+});
+
 export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ state }) => {
   const { say } = useToast();
   const [clipText, setClipText] = useState('');
   const [sendingClip, setSendingClip] = useState(false);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [replyingKey, setReplyingKey] = useState<string | null>(null);
+  const [clipExpanded, setClipExpanded] = useState(false);
+  const [notifExpanded, setNotifExpanded] = useState(false);
 
   const privacyMode = state.settings.privacyMode;
 
@@ -116,8 +155,9 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
         {state.clipboardHistory.length === 0 ? (
           <div className="list-empty">まだクリップボード同期の履歴はありません。</div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {state.clipboardHistory.slice(0, 20).map((item) => (
+          <>
+          <div style={listStyle(clipExpanded)}>
+            {visibleItems(state.clipboardHistory, clipExpanded).map((item) => (
               <div key={item.id} className="clip-row">
                 {item.kind === 'image' && item.imageDataUrl && !privacyMode && (
                   <img className="clip-thumb" src={item.imageDataUrl} alt="クリップボードの画像" decoding="async" />
@@ -146,6 +186,13 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
               </div>
             ))}
           </div>
+          <MoreToggle
+            total={state.clipboardHistory.length}
+            expanded={clipExpanded}
+            onToggle={() => setClipExpanded((v) => !v)}
+            label="クリップボードの履歴"
+          />
+          </>
         )}
       </Card>
 
@@ -161,7 +208,9 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
         {state.notifications.length === 0 ? (
           <div className="list-empty">スマホの通知はここに並びます</div>
         ) : (
-          state.notifications.map((item) => (
+          <>
+          <div style={listStyle(notifExpanded)}>
+          {visibleItems(state.notifications, notifExpanded).map((item) => (
             <div key={item.key} className="notif">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className="app-badge" aria-hidden="true">
@@ -221,7 +270,15 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
                 </form>
               )}
             </div>
-          ))
+          ))}
+          </div>
+          <MoreToggle
+            total={state.notifications.length}
+            expanded={notifExpanded}
+            onToggle={() => setNotifExpanded((v) => !v)}
+            label="通知"
+          />
+          </>
         )}
       </Card>
     </div>

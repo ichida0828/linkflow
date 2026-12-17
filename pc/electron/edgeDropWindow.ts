@@ -59,7 +59,7 @@ export class EdgeDropWindowManager {
     this.distHtmlPath = options.distHtmlPath;
     this.side = options.side;
     this.enabled = options.enabled;
-    this.verticalPos = clamp(options.verticalPos ?? 50, 0, 100);
+    this.verticalPos = clamp(options.verticalPos ?? 100, 0, 100);
     this.barHeight = clamp(options.barHeight ?? DEFAULT_COLLAPSED_HEIGHT, MIN_BAR_HEIGHT, MAX_BAR_HEIGHT);
   }
 
