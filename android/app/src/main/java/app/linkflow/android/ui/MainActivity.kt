@@ -61,6 +61,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import app.linkflow.android.LinkFlowApp
+import app.linkflow.android.data.ClipboardHelper
 import app.linkflow.android.ui.theme.LinkFlowTheme
 import kotlinx.coroutines.launch
 
@@ -179,7 +180,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-                incomingShareNotice.value = "送信可能な http/https URL が見つかりませんでした"
+                // URL ではない文字は PC のクリップボードへ送る
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    val result = app.clipboardHelper.sendTextToPc(app.pcClient, sharedText, alsoCopyToPhone = false)
+                    incomingShareNotice.value = when (result) {
+                        is ClipboardHelper.SyncResult.SentText -> "PC のクリップボードへ送りました"
+                        ClipboardHelper.SyncResult.Empty -> "送れる文字がありません（大きすぎます）"
+                        is ClipboardHelper.SyncResult.Failed -> "PC へ送れませんでした: ${result.reason}"
+                        else -> "PC へ送れませんでした"
+                    }
+                }
             }
         }
     }

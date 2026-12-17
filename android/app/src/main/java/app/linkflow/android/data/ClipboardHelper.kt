@@ -85,6 +85,16 @@ class ClipboardLoopGuard(
     }
 }
 
+/** 選んだ・共有した文字を送れるかの判定（純粋関数。テストする） */
+object SelectedText {
+    /** 空白だけ・上限（256KB）超えなら null。そうでなければそのまま（前後の空白も変えない）返す */
+    fun usable(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        if (text.toByteArray(StandardCharsets.UTF_8).size > Protocol.MAX_CLIPBOARD_TEXT_BYTES) return null
+        return text
+    }
+}
+
 /**
  * Android クリップボードの読み取り・書き込み・PC との同期を担うヘルパー。
  */
@@ -187,6 +197,32 @@ class ClipboardHelper(
                     SyncResult.Failed(res.exceptionOrNull()?.message ?: "画像送信に失敗しました")
                 }
             }
+        }
+    }
+
+    /**
+     * 利用者が選んだ・共有した文字を PC のクリップボードへ送る（手動の操作なので自動同期の設定は見ない）。
+     * [alsoCopyToPhone] が true ならスマホのクリップボードにも入れる（文字を選んだときの「PC へコピー」用）。
+     * 送れたら目印を記録し、あとで LinkFlow を開いたときに同じ文字を送り直さないようにする。
+     */
+    suspend fun sendTextToPc(
+        pcClient: PcClient,
+        text: String,
+        alsoCopyToPhone: Boolean,
+    ): SyncResult {
+        val usable = SelectedText.usable(text) ?: return SyncResult.Empty
+        val hash = Protocol.sha256Hex(usable)
+        if (alsoCopyToPhone) {
+            withContext(Dispatchers.Main) {
+                clipboardManager().setPrimaryClip(ClipData.newPlainText("LinkFlow", usable))
+            }
+        }
+        val res = pcClient.sendClipboardText(usable, hash)
+        return if (res.isSuccess) {
+            loopGuard.recordSent(hash)
+            SyncResult.SentText(hash)
+        } else {
+            SyncResult.Failed(res.exceptionOrNull()?.message ?: "テキスト送信に失敗しました")
         }
     }
 

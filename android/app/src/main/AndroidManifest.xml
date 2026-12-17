@@ -87,6 +87,22 @@
             android:taskAffinity=""
             android:theme="@style/Theme.LinkFlow.Transparent" />
 
+        <!-- 文字を選んだときのメニューに「PC へコピー」を出す -->
+        <activity
+            android:name=".ui.SendSelectedTextActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:label="@string/process_text_label"
+            android:theme="@style/Theme.LinkFlow.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".ui.DocumentScannerActivity"
             android:exported="false"

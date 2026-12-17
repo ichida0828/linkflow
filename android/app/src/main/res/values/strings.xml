@@ -10,4 +10,5 @@
     <string name="notification_channel_camera_scan_name">書類スキャン撮影リクエスト</string>
     <string name="notification_channel_camera_scan_desc">PC から書類スキャンが要求された際にカメラ画面を開く通知です</string>
     <string name="tile_clipboard_sync_label">PCへクリップボード送信</string>
+    <string name="process_text_label">PC へコピー</string>
 </resources>
