@@ -49,3 +49,11 @@ npm test
 ```
 
 中継サーバーの利用資格のチェック（`ENTITLEMENT_MODE`）は、公開版を出すまで `off` にしておきます。無料コードの発行・取り消しは `node scripts/codes.mjs`（wrangler のログインが必要）。詳しくは `relay/README.md` を見てください。
+
+**GitHub Actions**
+
+push やプルリクエストのたびに、変わったフォルダの分だけ自動で確かめます（Actions の画面から手動でも動かせます）。
+
+- `android.yml`（`android/` が変わったとき）: Git 版・Play 版の単体テストと、Git 版 APK・Play 版 AAB の組み立て。CI には署名鍵を置いていないので、Git 版 APK はデバッグ用の鍵で署名され、Play 版 AAB は未署名です。Git 版 APK は動作確認用に 14 日間ダウンロードできます（配布には使わない）。
+- `pc.yml`（`pc/` が変わったとき）: Windows で型チェック・テスト・Git 版と Store 版の組み立て（MSIX の生成はしない）。
+- `relay.yml`（`relay/` が変わったとき）: 型チェックとテスト。Cloudflare への反映はしません。

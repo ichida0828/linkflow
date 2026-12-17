@@ -1,0 +1,39 @@
+name: PC
+
+# pc/ が変わったときだけ動く（手動でも動かせる）
+on:
+  push:
+    paths:
+      - "pc/**"
+      - ".github/workflows/pc.yml"
+  pull_request:
+    paths:
+      - "pc/**"
+      - ".github/workflows/pc.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    # PC 版は Windows 向けなので Windows で確かめる
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pc/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests
+        run: npx vitest run --no-file-parallelism
+      # Git 版と Store 版の両方を組み立てる（MSIX の生成まではしない）
+      - name: Build (Git edition)
+        run: npm run build
+      - name: Build (Store edition)
+        run: npm run build:store
