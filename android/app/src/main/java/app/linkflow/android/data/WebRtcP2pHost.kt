@@ -1,6 +1,7 @@
 package app.linkflow.android.data
 
 import android.content.Context
+import android.os.Looper
 import android.util.Log
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -121,7 +122,31 @@ class WebRtcP2pHost(
     override fun send(data: ByteArray): Boolean {
         val ch = synchronized(lock) { channel } ?: return false
         if (ch.state() != DataChannel.State.OPEN) return false
+        if (!waitForSendRoom(ch)) return false
         return runCatching { ch.send(DataChannel.Buffer(ByteBuffer.wrap(data), true)) }.getOrDefault(false)
+    }
+
+    /**
+     * 送信待ちが多いときは減るまで待つ。libwebrtc は送信待ちが約 16 MiB を超えると send が失敗し、
+     * DataChannel が閉じてしまう（大きなファイルを一気に流し込むと P2P が切れていた）。
+     * 主スレッドは止められないので待たない（主スレッドから送るのは小さな制御フレームだけ）。
+     * 待ちきれなければ false（呼び出し側が P2P を閉じて中継に戻す）。
+     */
+    private fun waitForSendRoom(ch: DataChannel): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return true
+        val deadline = System.nanoTime() + SEND_WAIT_TIMEOUT_NANOS
+        while (true) {
+            val buffered = runCatching { ch.bufferedAmount() }.getOrDefault(0L)
+            if (buffered < SEND_HIGH_WATER_BYTES) return true
+            if (closed.get() || ch.state() != DataChannel.State.OPEN) return false
+            if (System.nanoTime() > deadline) return false
+            try {
+                Thread.sleep(SEND_WAIT_POLL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
     }
 
     override fun bufferedAmount(): Long {
@@ -230,6 +255,11 @@ class WebRtcP2pHost(
 
     companion object {
         private const val TAG = "LinkFlowP2p"
+        /** 送信待ちがこれを超えたら、減るまで待つ */
+        private const val SEND_HIGH_WATER_BYTES = 4L * 1024 * 1024
+        private const val SEND_WAIT_POLL_MS = 5L
+        /** 送信待ちが減らないまま、これだけ待ったらあきらめる */
+        private const val SEND_WAIT_TIMEOUT_NANOS = 20_000_000_000L
         private val factoryLock = Any()
 
         /**

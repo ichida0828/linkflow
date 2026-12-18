@@ -13,6 +13,14 @@ const CHANNEL_LABEL = 'linkflow';
 const DISCONNECTED_GRACE_MS = 5000;
 /** 送信待ちの報告の最短間隔 */
 const BUFFERED_REPORT_INTERVAL_MS = 50;
+/**
+ * DataChannel の送信待ちがこれを超えたら、手元の列に貯めて待つ。
+ * Chromium は送信待ちが約 16 MiB を超えると send() が失敗し、DataChannel が閉じてしまう
+ * （大きなファイルを一気に流し込むと P2P が切れていた）。
+ */
+const SEND_HIGH_WATER_BYTES = 4 * 1024 * 1024;
+/** 送信待ちがこれを下回ったら、手元の列の続きを送る */
+const SEND_LOW_WATER_BYTES = 1024 * 1024;
 
 type Cmd =
   | { k: 'start'; iceServers: Array<{ urls: string }> }
@@ -29,6 +37,9 @@ let closedReported = false;
 let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lastBufferedReportAt = 0;
 let bufferedReportTimer: ReturnType<typeof setTimeout> | null = null;
+/** DataChannel に渡す前に待たせている断片（順番を守るため、列があるあいだは新しい断片も後ろに並べる） */
+let sendQueue: ArrayBuffer[] = [];
+let sendQueueBytes = 0;
 
 function emit(evt: Record<string, unknown>): void {
   ipcRenderer.send(EVT_CHANNEL, evt);
@@ -54,7 +65,32 @@ function reportBuffered(): void {
     return;
   }
   lastBufferedReportAt = now;
-  emit({ k: 'buffered', n: dc.bufferedAmount });
+  // 手元の列も送信待ちに数える（main は画面フレームを捨てるかどうかをこれで決める）
+  emit({ k: 'buffered', n: dc.bufferedAmount + sendQueueBytes });
+}
+
+function toArrayBuffer(view: Uint8Array): ArrayBuffer {
+  // Uint8Array の背後の ArrayBuffer をそのまま渡すため、ずれがあれば切り出す
+  return view.byteOffset === 0 && view.byteLength === view.buffer.byteLength
+    ? (view.buffer as ArrayBuffer)
+    : (view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer);
+}
+
+/** 手元の列を、送信待ちが上限に届くまで DataChannel に渡す */
+function drainSendQueue(channel: RTCDataChannel): void {
+  while (sendQueue.length > 0 && channel.readyState === 'open') {
+    if (channel.bufferedAmount >= SEND_HIGH_WATER_BYTES) return;
+    const next = sendQueue[0];
+    channel.send(next);
+    sendQueue.shift();
+    sendQueueBytes -= next.byteLength;
+  }
+}
+
+function enqueueSend(channel: RTCDataChannel, data: ArrayBuffer): void {
+  sendQueue.push(data);
+  sendQueueBytes += data.byteLength;
+  drainSendQueue(channel);
 }
 
 function teardown(): void {
@@ -66,6 +102,8 @@ function teardown(): void {
     clearTimeout(bufferedReportTimer);
     bufferedReportTimer = null;
   }
+  sendQueue = [];
+  sendQueueBytes = 0;
   const oldDc = dc;
   const oldPc = pc;
   dc = null;
@@ -132,7 +170,7 @@ async function start(iceServers: Array<{ urls: string }>): Promise<void> {
   const channel = conn.createDataChannel(CHANNEL_LABEL, { ordered: true });
   channel.binaryType = 'arraybuffer';
   dc = channel;
-  channel.bufferedAmountLowThreshold = 256 * 1024;
+  channel.bufferedAmountLowThreshold = SEND_LOW_WATER_BYTES;
   channel.onopen = () => {
     if (dc !== channel) return;
     emit({ k: 'open' });
@@ -147,6 +185,12 @@ async function start(iceServers: Array<{ urls: string }>): Promise<void> {
   };
   channel.onbufferedamountlow = () => {
     if (dc !== channel) return;
+    try {
+      drainSendQueue(channel);
+    } catch {
+      reportClosed();
+      return;
+    }
     reportBuffered();
   };
   channel.onmessage = (e) => {
@@ -219,13 +263,7 @@ ipcRenderer.on(CMD_CHANNEL, (_event, raw: unknown) => {
       const channel = dc;
       if (!channel || channel.readyState !== 'open') break;
       try {
-        // Uint8Array の背後の ArrayBuffer をそのまま渡すため、ずれがあれば切り出す
-        const view = cmd.data;
-        channel.send(
-          view.byteOffset === 0 && view.byteLength === view.buffer.byteLength
-            ? (view.buffer as ArrayBuffer)
-            : (view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer)
-        );
+        enqueueSend(channel, toArrayBuffer(cmd.data));
         reportBuffered();
       } catch {
         reportClosed();
