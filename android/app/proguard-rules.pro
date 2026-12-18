@@ -32,6 +32,10 @@
 # WebRTC（JNI から Java のクラス・メソッドを名前で呼ぶため、R8 で消したり名前を変えたりしない）
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
+# WebRTC のネイティブ部品は読み込み時（JNI_OnLoad）に org.jni_zero のクラスも名前で探す。
+# ライブラリに R8 の設定が付いていないので、消されると P2P を始めた瞬間にアプリが落ちる
+-keep class org.jni_zero.** { *; }
+-dontwarn org.jni_zero.**
 
 # ZXing QR スキャナ
 -keep class com.google.zxing.** { *; }
