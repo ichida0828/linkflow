@@ -3,9 +3,11 @@ package app.linkflow.android.ui
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -40,6 +44,7 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.outlined.AssignmentTurnedIn
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,18 +65,25 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,6 +95,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import app.linkflow.android.BuildConfig
+import app.linkflow.android.R
+import app.linkflow.android.data.FeedbackSender
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.NoSubscriptionBilling
 import app.linkflow.android.data.PcClient
@@ -90,6 +104,7 @@ import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.SubscriptionBilling
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.ui.theme.LinkFlowTheme
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -104,6 +119,7 @@ private enum class SettingsSub(val title: String) {
     REMOTE("リモコン"),
     PHONE("PC からのスマホ操作（β版）"),
     PAIR("端末・ペアリング情報"),
+    FEEDBACK("ご意見を送る"),
 }
 
 @Composable
@@ -304,6 +320,11 @@ fun SettingsScreen(
                         "使い方ガイド",
                         "LinkFlow の使い方をもう一度見る",
                     ) { onOpenOnboarding() },
+                    SettingsRow(
+                        Icons.Default.Email,
+                        SettingsSub.FEEDBACK.title,
+                        context.getString(R.string.feedback_row_summary),
+                    ) { subName = SettingsSub.FEEDBACK.name },
                 ),
             )
         } else {
@@ -733,6 +754,10 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingsSub.FEEDBACK -> {
+                    FeedbackForm(authStore = authStore, pcClient = pcClient)
+                }
+
                 SettingsSub.PAIR -> {
                     val infoRows = buildList {
                         add("端末 ID" to authStore.getOrCreateDeviceId())
@@ -1109,5 +1134,175 @@ private fun HistoryList(history: List<PcClient.TransferHistoryItem>) {
                 }
             }
         }
+    }
+}
+
+/** 「ご意見を送る」の入力画面。送る内容は開発者だけが読む */
+@Composable
+private fun FeedbackForm(authStore: AuthStore, pcClient: PcClient) {
+    val extra = LinkFlowTheme.extra
+    val scope = rememberCoroutineScope()
+    val connection by pcClient.connectionState.collectAsState()
+
+    var message by rememberSaveable { mutableStateOf("") }
+    var contact by rememberSaveable { mutableStateOf("") }
+    var attachAppInfo by rememberSaveable { mutableStateOf(true) }
+    var attachTransport by rememberSaveable { mutableStateOf(true) }
+    var sending by remember { mutableStateOf(false) }
+    var resultText by remember { mutableStateOf<String?>(null) }
+    var resultIsError by remember { mutableStateOf(false) }
+
+    val appInfo = FeedbackSender.AppInfo(
+        appVersion = BuildConfig.VERSION_NAME,
+        edition = BuildConfig.FLAVOR,
+        device = Build.MODEL.orEmpty(),
+        os = "Android " + Build.VERSION.RELEASE,
+    )
+    val transportValue = FeedbackSender.transportValue(connection.transport)
+    val transportLabel = connection.transport.displayLabel
+    val canSend = message.isNotBlank() && !sending
+    val successText = stringResource(R.string.feedback_success)
+    val messageLabel = stringResource(R.string.feedback_message_label)
+
+    LfCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(text = messageLabel, fontSize = 13.sp, color = extra.mute)
+            BasicTextField(
+                value = message,
+                onValueChange = { message = it.take(FeedbackSender.MAX_MESSAGE_LENGTH) },
+                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp)
+                    .semantics { contentDescription = messageLabel },
+                decorationBox = { inner ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.background)
+                            .border(1.dp, extra.line, RoundedCornerShape(12.dp))
+                            .padding(14.dp),
+                        contentAlignment = Alignment.TopStart,
+                    ) {
+                        if (message.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.feedback_message_placeholder),
+                                color = extra.mute.copy(alpha = 0.8f),
+                                fontSize = 16.sp,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            Text(
+                text = "${message.length} / ${FeedbackSender.MAX_MESSAGE_LENGTH}",
+                fontSize = 12.sp,
+                color = extra.mute,
+                modifier = Modifier.align(Alignment.End),
+            )
+
+            Text(text = stringResource(R.string.feedback_contact_label), fontSize = 13.sp, color = extra.mute)
+            LfTextField(
+                value = contact,
+                onValueChange = { contact = it.take(FeedbackSender.MAX_CONTACT_LENGTH) },
+                containerColor = MaterialTheme.colorScheme.background,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                contentDescription = stringResource(R.string.feedback_contact_label),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = stringResource(R.string.feedback_contact_hint),
+                fontSize = 12.sp,
+                color = extra.mute,
+            )
+        }
+    }
+
+    LfCard {
+        Column {
+            SwitchRow(
+                label = stringResource(R.string.feedback_attach_app_info),
+                description = FeedbackSender.describeAppInfo(appInfo),
+                checked = attachAppInfo,
+                onCheckedChange = { attachAppInfo = it },
+            )
+            RowDivider()
+            SwitchRow(
+                label = stringResource(R.string.feedback_attach_transport),
+                description = transportLabel,
+                checked = attachTransport,
+                onCheckedChange = { attachTransport = it },
+            )
+        }
+    }
+
+    Text(
+        text = stringResource(R.string.feedback_note),
+        fontSize = 12.sp,
+        color = extra.mute,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+
+    LfButton(
+        onClick = {
+            if (!canSend) return@LfButton
+            sending = true
+            resultText = null
+            val body = FeedbackSender.buildJson(
+                message = message,
+                contact = contact,
+                appInfo = if (attachAppInfo) appInfo else null,
+                transport = if (attachTransport) transportValue else null,
+            )
+            val url = authStore.relayUrl
+            scope.launch {
+                val result = FeedbackSender.send(url, body)
+                sending = false
+                val error = FeedbackSender.errorMessage(result)
+                if (error == null) {
+                    message = ""
+                    resultIsError = false
+                    resultText = successText
+                } else {
+                    resultIsError = true
+                    resultText = error
+                }
+            }
+        },
+        enabled = canSend,
+        modifier = Modifier.fillMaxWidth(),
+        container = MaterialTheme.colorScheme.primary,
+        content = MaterialTheme.colorScheme.onPrimary,
+        border = null,
+    ) {
+        if (sending) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+            )
+            Spacer(Modifier.width(8.dp))
+            LfButtonLabel(stringResource(R.string.feedback_sending), size = 15)
+        } else {
+            LfButtonLabel(stringResource(R.string.feedback_send), size = 15)
+        }
+    }
+
+    resultText?.let {
+        Text(
+            text = it,
+            fontSize = 14.sp,
+            color = if (resultIsError) MaterialTheme.colorScheme.error else extra.priText,
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
     }
 }

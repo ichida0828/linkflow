@@ -3,6 +3,7 @@ import type {
   CameraScanMode,
   PhotoItem
 } from './protocol';
+import type { FeedbackPreview, FeedbackResult, FeedbackSendRequest } from './feedback';
 import type {
   AppSettings,
   ClipboardHistoryItem,
@@ -182,6 +183,12 @@ const api: LinkFlowBridgeApi = {
 
   runConnectionDiagnostics: () =>
     ipcRenderer.invoke('linkflow:run-connection-diagnostics') as Promise<ConnectionDiagnosticsResult>,
+
+  getFeedbackPreview: () =>
+    ipcRenderer.invoke('linkflow:get-feedback-preview') as Promise<FeedbackPreview>,
+
+  sendFeedback: (request: FeedbackSendRequest) =>
+    ipcRenderer.invoke('linkflow:send-feedback', request) as Promise<FeedbackResult>,
 
   getDropFilePaths: (files: File[]) =>
     files

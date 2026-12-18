@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import type { FeedbackEnv } from './feedback';
 import {
   ENTITLEMENT_HEADER,
   canReuseStored,
@@ -19,7 +20,7 @@ import {
   type RelayRole,
 } from './protocol';
 
-export interface RelayEnv extends EntitlementEnv {
+export interface RelayEnv extends EntitlementEnv, FeedbackEnv {
   RELAY_ROOM: DurableObjectNamespace;
 }
 

@@ -5,6 +5,7 @@ import {
   getEntitlementMode,
   parseEntitlementHeader,
 } from './entitlement';
+import { handleFeedback } from './feedback';
 import { RelayRoom, type RelayEnv } from './relayRoom';
 
 export { RelayRoom };
@@ -21,9 +22,14 @@ function jsonResponse(status: number, body: unknown): Response {
  * LinkFlow 軽量 WebSocket 中継サーバー Worker エントリ
  * - GET /health: 疎通確認
  * - GET /ws?room=<roomId>&role=pc|android (Authorization: Bearer <authProof>): Durable Object へ転送
+ * - POST /feedback: ユーザーからのご意見を D1 に保存（docs/protocol.md 14 節）
  */
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
+    if (request.method === 'POST' && new URL(request.url).pathname === '/feedback') {
+      return handleFeedback(request, env);
+    }
+
     if (request.method !== 'GET') {
       return jsonResponse(405, { ok: false, error: 'method not allowed' });
     }

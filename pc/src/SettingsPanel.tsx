@@ -20,6 +20,7 @@ import {
   TRIGGER_LABELS,
   type PatchFn
 } from './settings/SettingsDetails';
+import { FeedbackDetail } from './settings/FeedbackDetail';
 import { ActionItem } from './settings/SettingsParts';
 import { Icon, type IconName } from './ui/Icon';
 import { describeRoute, formatHotkey } from './ui/format';
@@ -41,7 +42,8 @@ export const SETTINGS_TITLES: Record<SettingsKey, string> = {
   power: 'リモート電源操作',
   edge: 'エッジドロップ',
   key: 'クイック送信ホットキー',
-  start: 'Windows 起動時に開始'
+  start: 'Windows 起動時に開始',
+  feedback: 'ご意見を送る'
 };
 
 const ROW_ICONS: Record<SettingsKey, IconName> = {
@@ -57,7 +59,8 @@ const ROW_ICONS: Record<SettingsKey, IconName> = {
   power: 'power',
   edge: 'edge',
   key: 'key',
-  start: 'start'
+  start: 'start',
+  feedback: 'send'
 };
 
 interface SettingsPanelProps {
@@ -110,6 +113,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         {sub === 'edge' && <EdgeDetail {...props} />}
         {sub === 'key' && <KeyDetail {...props} />}
         {sub === 'start' && <StartDetail {...props} />}
+        {sub === 'feedback' && <FeedbackDetail />}
       </div>
     );
   }
@@ -132,7 +136,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     power: s.allowRemotePowerControl ? '許可' : '許可しない',
     edge: s.edgeDropEnabled ? (s.edgeDropSide === 'right' ? '右端' : '左端') : 'OFF',
     key: s.hotkeyEnabled ? formatHotkey(s.hotkey) : 'OFF',
-    start: onOff(s.openAtLogin)
+    start: onOff(s.openAtLogin),
+    feedback: ''
   };
   // Store 版では β版の項目（APK の自動インストール・シームレスカーソル・画面ミラー・ワイヤレス ADB）を出さない
   const groups = getSettingsLayout(FEATURES).map((g) => ({
@@ -167,6 +172,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             desc="LinkFlow の使い方をもう一度見られます"
             buttonLabel="開く"
             onClick={onOpenOnboarding}
+          />
+          <ActionItem
+            label="ご意見を送る"
+            desc="不具合・ご要望を開発者に送れます"
+            buttonLabel="開く"
+            onClick={() => onSubChange('feedback')}
           />
         </div>
       </section>

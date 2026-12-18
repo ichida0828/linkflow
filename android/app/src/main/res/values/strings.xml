@@ -10,4 +10,16 @@
     <string name="notification_channel_camera_scan_desc">PC から書類スキャンが要求された際にカメラ画面を開く通知です</string>
     <string name="tile_clipboard_sync_label">PCへクリップボード送信</string>
     <string name="process_text_label">PC へコピー</string>
+    <string name="feedback_title">ご意見を送る</string>
+    <string name="feedback_row_summary">不具合や要望を開発者に送る</string>
+    <string name="feedback_message_label">ご意見・不具合の内容</string>
+    <string name="feedback_message_placeholder">気づいたことを自由に書いてください</string>
+    <string name="feedback_contact_label">連絡先（任意）</string>
+    <string name="feedback_contact_hint">返事がほしいときだけ、メールアドレスなどを書いてください</string>
+    <string name="feedback_attach_app_info">アプリの版・端末の機種を付ける</string>
+    <string name="feedback_attach_transport">接続の状態を付ける</string>
+    <string name="feedback_note">送った内容は開発者だけが読みます。IP アドレスや端末 ID は送りません。</string>
+    <string name="feedback_send">送る</string>
+    <string name="feedback_sending">送信中...</string>
+    <string name="feedback_success">送りました。ありがとうございます</string>
 </resources>

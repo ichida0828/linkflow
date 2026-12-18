@@ -56,6 +56,9 @@ Tailscale を使わずに外出先から PC ↔ スマートフォン間を接�
 
 ---
 
+### 3. `POST /feedback`
+アプリから送られたご意見を D1 に保存します。詳しくは下の「ご意見の受付」と `docs/protocol.md` の 14 章を見てください。
+
 ## ファイル構成
 
 ```text
@@ -69,7 +72,8 @@ relay/
 ├── README.md
 ├── src/
 │   ├── protocol.ts        # 共通定数・バリデーション・SHA-256 ヘルパー
-│   ├── index.ts           # Worker エントリ (/health, /ws)
+│   ├── index.ts           # Worker エントリ (/health, /ws, /feedback)
+│   ├── feedback.ts        # ご意見の受付（検証・回数制限・D1 への保存）
 │   ├── relayRoom.ts       # RelayRoom Durable Object (Hibernation API)
 │   └── mockServer.ts      # ローカル統合テスト用純粋 Node WS 中継サーバー
 └── tests/
@@ -202,3 +206,34 @@ node scripts/codes.mjs list
 ```
 
 コードは初めて使われたときにそのスマホの `deviceId` に結び付き、ほかのスマホでは使えません。
+
+## ご意見の受付（`POST /feedback`）
+
+仕様は `docs/protocol.md` の「14. ご意見の送信」にあります。スマホ・PC の設定画面から送られたご意見を、D1（`linkflow-codes`）の `feedback` 表に保存します。通知はしません。
+
+### 1. 表を作る
+
+```powershell
+npx wrangler d1 execute linkflow-codes --remote --file migrations/0002_feedback.sql
+```
+
+### 2. 送りすぎの制限
+
+`wrangler.jsonc` の `ratelimits` で、同じ IP から 1 分に 3 回までにしています（`FEEDBACK_LIMITER`）。IP は判定にだけ使い、保存しません。
+
+### 3. 届いたご意見を読む（`scripts/feedback.mjs`）
+
+手元の Node から実行します（`wrangler` のログインが済んでいること）。時刻は日本時間で表示します。
+
+```powershell
+# 新しい順に 20 件（本文は先頭 60 文字）
+node scripts/feedback.mjs list
+
+# 日付で絞る・件数を変える
+node scripts/feedback.mjs list --since 2027-01-01 --limit 50
+
+# 1 件を全部表示（連絡先・機種・OS を含む）
+node scripts/feedback.mjs show 3
+```
+
+連絡先が書かれたご意見は個人情報を含むので、返事が済んだら消すことをおすすめします（`npx wrangler d1 execute linkflow-codes --remote --command "DELETE FROM feedback WHERE id = 3"`）。

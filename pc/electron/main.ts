@@ -29,6 +29,13 @@ import { PhoneClipboardWatcher } from './phoneClipboardWatcher';
 import { DeviceSession, type DeviceSessionHooks } from './deviceSession';
 import { DiscoveryManager, runConnectionDiagnostics } from './discovery';
 import { resolveRendererDirName } from './edition';
+import {
+  collectDeviceInfo,
+  describeTransportForFeedback,
+  sendFeedback,
+  type FeedbackPreview,
+  type FeedbackSendRequest
+} from './feedback';
 import { getEdition, getFeatures } from './editionRuntime';
 import { EdgeDropWindowManager } from './edgeDropWindow';
 import { LaserPointerWindowManager } from './laserPointerWindow';
@@ -53,6 +60,7 @@ import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
 import { resolveSeamlessHotkeyAction, SeamlessUhidCursorService } from './seamlessCursor';
 import {
+  DEFAULT_RELAY_URL,
   MAX_PAIRED_DEVICES,
   PairedDeviceLimitError,
   SecurityManager,
@@ -1854,6 +1862,30 @@ class LinkFlowAppController {
         client: active?.client ?? null
       });
     });
+
+    // ご意見を送る: 付ける情報のプレビュー（実際に送る値を画面に見せるため）
+    ipcMain.handle('linkflow:get-feedback-preview', () => this.buildFeedbackPreview());
+
+    // ご意見を送る: 本文・連絡先はログに出さない
+    ipcMain.handle('linkflow:send-feedback', (_event, request: FeedbackSendRequest) => {
+      const relayUrl = this.security.getSettings().relayUrl.trim() || DEFAULT_RELAY_URL;
+      const safeRequest: FeedbackSendRequest = {
+        message: typeof request?.message === 'string' ? request.message : '',
+        contact: typeof request?.contact === 'string' ? request.contact : undefined,
+        includeDeviceInfo: request?.includeDeviceInfo === true,
+        includeConnection: request?.includeConnection === true
+      };
+      return sendFeedback(relayUrl, safeRequest, this.buildFeedbackPreview());
+    });
+  }
+
+  /** ご意見に付ける情報（アプリの版・端末・操作中の端末の接続経路） */
+  private buildFeedbackPreview(): FeedbackPreview {
+    const conn = this.getSnapshot().connection;
+    return {
+      deviceInfo: collectDeviceInfo(app.getVersion(), this.edition),
+      transport: describeTransportForFeedback(conn.wsConnected || conn.androidReachable, conn.transport)
+    };
   }
 
   /** β版機能（画面ミラー・ワイヤレス ADB・シームレスカーソル）の IPC。Store 版では登録しない */

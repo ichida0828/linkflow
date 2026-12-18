@@ -17,6 +17,14 @@
       "database_id": "4cdde55f-3867-48f3-8636-6925655a1ce8"
     }
   ],
+  // ご意見（POST /feedback）の連続送信の制限: 同じ接続元から 60 秒に 3 回まで
+  "ratelimits": [
+    {
+      "name": "FEEDBACK_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ],
   "durable_objects": {
     "bindings": [
       {

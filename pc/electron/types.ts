@@ -9,6 +9,7 @@ import type {
 } from './protocol';
 
 import type { LinkFlowEdition } from './edition';
+import type { FeedbackPreview, FeedbackResult, FeedbackSendRequest } from './feedback';
 import type { RelayConnectionState } from './relayTunnel';
 
 /** モバイル回線（5G / クラウド中継）時の同期モード */
@@ -322,4 +323,8 @@ export interface LinkFlowBridgeApi {
   toggleSeamlessCursor(): Promise<SeamlessCursorStatus>;
   requestCameraScan(mode: CameraScanMode): Promise<{ ok: boolean; requestId: string; via: 'ws' | 'http' }>;
   runConnectionDiagnostics(): Promise<ConnectionDiagnosticsResult>;
+  /** ご意見に付ける情報のプレビュー */
+  getFeedbackPreview(): Promise<FeedbackPreview>;
+  /** ご意見を送る（中継サーバーの /feedback へ） */
+  sendFeedback(request: FeedbackSendRequest): Promise<FeedbackResult>;
 }

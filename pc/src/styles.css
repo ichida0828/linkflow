@@ -1602,3 +1602,17 @@ body.laser-mode,
   min-width: 0;
   font-weight: 600;
 }
+
+/* ご意見を送る */
+.feedback-text {
+  height: auto;
+  min-height: 120px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  resize: vertical;
+  font: inherit;
+}
+
+.feedback-count {
+  text-align: right;
+}

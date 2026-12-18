@@ -18,7 +18,8 @@ export type SettingsKey =
   | 'power'
   | 'edge'
   | 'key'
-  | 'start';
+  | 'start'
+  | 'feedback';
 
 export interface NavItem {
   key: Exclude<PageKey, 'settings'>;
