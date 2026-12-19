@@ -1684,11 +1684,12 @@ class PcClient(
         _connectionState.value.connectedHost
             ?.takeIf { it != Protocol.RELAY_VIRTUAL_HOST }
             ?.let { add(it) }
+        // LinkedHashSet.reversed() は Android 15 以降にしかなく、それより古い OS では落ちる。List にしてから逆順にする
         synchronized(mdnsHosts) {
-            mdnsHosts.reversed().forEach { if (it !in this) add(it) }
+            mdnsHosts.toList().asReversed().forEach { if (it !in this) add(it) }
         }
         synchronized(knockHosts) {
-            knockHosts.reversed().forEach { if (it !in this) add(it) }
+            knockHosts.toList().asReversed().forEach { if (it !in this) add(it) }
         }
         authStore.manualPcIp?.let { if (it !in this) add(it) }
         authStore.getLastHosts().forEach { if (it !in this) add(it) }

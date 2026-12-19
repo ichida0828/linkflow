@@ -38,8 +38,9 @@ jobs:
           restore-keys: robolectric-${{ runner.os }}-
       # Git 版・Play 版の単体テストと、配布用の組み立て（Git 版 APK・Play 版 AAB）
       # 署名鍵は CI に置いていないので、Git 版はデバッグ用の鍵で署名され、Play 版の AAB は未署名になる（動作確認用）
-      - name: Unit tests and release builds
-        run: bash ./gradlew testGitDebugUnitTest testPlayDebugUnitTest assembleGitRelease bundlePlayRelease
+      # lint は、対応している古い Android に無い命令の呼び出し（実機で落ちる）を見つけるため
+      - name: Lint, unit tests and release builds
+        run: bash ./gradlew lintGitRelease lintPlayRelease testGitDebugUnitTest testPlayDebugUnitTest assembleGitRelease bundlePlayRelease
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7

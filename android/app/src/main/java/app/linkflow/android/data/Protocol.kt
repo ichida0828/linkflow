@@ -1094,9 +1094,9 @@ object Protocol {
         for (pair in rawQuery.split('&')) {
             val idx = pair.indexOf('=')
             val k = if (idx >= 0) pair.substring(0, idx) else pair
-            if (URLDecoder.decode(k, StandardCharsets.UTF_8) == key) {
+            if (URLDecoder.decode(k, "UTF-8") == key) {
                 val v = if (idx >= 0) pair.substring(idx + 1) else ""
-                return URLDecoder.decode(v, StandardCharsets.UTF_8).takeIf { it.isNotEmpty() }
+                return URLDecoder.decode(v, "UTF-8").takeIf { it.isNotEmpty() }
             }
         }
         return null

@@ -142,6 +142,12 @@ android {
             )
         }
     }
+    // 対応している古い OS（minSdk）に無い命令を呼んでいないかだけを調べる。
+    // 単体テストは PC の Java で動くので、この間違いには気づけない
+    lint {
+        checkOnly += "NewApi"
+        abortOnError = true
+    }
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
