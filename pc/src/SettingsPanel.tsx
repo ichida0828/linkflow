@@ -23,7 +23,7 @@ import {
 import { FeedbackDetail } from './settings/FeedbackDetail';
 import { ActionItem } from './settings/SettingsParts';
 import { Icon, type IconName } from './ui/Icon';
-import { describeRoute, formatHotkey } from './ui/format';
+import { describeConnection, formatHotkey } from './ui/format';
 import { useToast } from './ui/Toast';
 
 export type { SettingsKey };
@@ -118,8 +118,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     );
   }
 
-  const connected = state.connection.wsConnected || state.connection.androidReachable;
-  const route = describeRoute(connected, state.connection.transport);
+  const route = describeConnection(state.connection);
   const adbCount = state.scrcpyStatus.adbDevices.length;
 
   // 各項目の右側に出す現在の値

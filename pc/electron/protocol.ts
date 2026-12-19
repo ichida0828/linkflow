@@ -135,6 +135,8 @@ export interface WsOpenUrlMessage {
 export interface WsPingMessage {
   type: 'ping';
   ts: number;
+  /** 何も通信がなければ、次の ping をこの時間後に送るという予告（スマートフォン → PC。省略可） */
+  nextPingInMs?: number;
 }
 
 export interface WsPongMessage {

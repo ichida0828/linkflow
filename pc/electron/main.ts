@@ -1884,7 +1884,7 @@ class LinkFlowAppController {
     const conn = this.getSnapshot().connection;
     return {
       deviceInfo: collectDeviceInfo(app.getVersion(), this.edition),
-      transport: describeTransportForFeedback(conn.wsConnected || conn.androidReachable, conn.transport)
+      transport: describeTransportForFeedback(conn.wsConnected, conn.transport)
     };
   }
 

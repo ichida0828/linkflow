@@ -886,9 +886,14 @@ object Protocol {
         put("url", url)
     }.toString()
 
-    fun buildPingJson(ts: Long = System.currentTimeMillis()): String = JSONObject().apply {
+    /** nextPingInMs は「何も通信がなければ、次はこの時間後に送る」という予告。PC が切断に早く気づくために使う */
+    fun buildPingJson(
+        ts: Long = System.currentTimeMillis(),
+        nextPingInMs: Long? = null,
+    ): String = JSONObject().apply {
         put("type", "ping")
         put("ts", ts)
+        if (nextPingInMs != null) put("nextPingInMs", nextPingInMs)
     }.toString()
 
     fun buildPongJson(ts: Long): String = JSONObject().apply {

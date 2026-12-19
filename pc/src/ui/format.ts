@@ -1,7 +1,7 @@
 import type { TransportType } from '../../electron/protocol';
 
 /** 経路の種類（接続チップ・ポップオーバー用） */
-export type RouteKey = 'lan' | 'tethering' | 'p2p' | 'relay' | 'none' | 'other';
+export type RouteKey = 'lan' | 'tethering' | 'p2p' | 'relay' | 'none' | 'connecting' | 'other';
 
 export interface RouteInfo {
   key: RouteKey;
@@ -64,6 +64,27 @@ export function describeRoute(connected: boolean, transport: TransportType | nul
         path: '経路を確認中'
       };
   }
+}
+
+/**
+ * 端末の接続状態から経路の表示を決める。
+ * 呼びかけ（knock）に応答があるだけで常時接続が無いときは、経路名を出さず「接続中…」にする。
+ */
+export function describeConnection(connection: {
+  wsConnected: boolean;
+  androidReachable: boolean;
+  transport: TransportType | null;
+}): RouteInfo {
+  if (!connection.wsConnected && connection.androidReachable) {
+    return {
+      key: 'connecting',
+      short: '接続中…',
+      color: 'var(--r-none)',
+      soft: 'var(--r-none-soft)',
+      path: 'スマートフォンは見つかりました。接続の完了を待っています'
+    };
+  }
+  return describeRoute(connection.wsConnected, connection.transport);
 }
 
 const HOTKEY_NAMES: Record<string, string> = {

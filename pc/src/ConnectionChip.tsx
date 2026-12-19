@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import type { RelayConnectionState } from '../electron/relayTunnel';
 import type { LinkFlowStateSnapshot } from '../electron/types';
 import { BatteryIcon } from './ui/Icon';
-import { describeRoute } from './ui/format';
+import { describeConnection } from './ui/format';
 
 function describeRelayStatus(
   relayState: RelayConnectionState,
@@ -44,8 +44,8 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
   onSelectDevice,
   onOpenConnSettings
 }) => {
-  const connected = state.connection.wsConnected || state.connection.androidReachable;
-  const route = describeRoute(connected, state.connection.transport);
+  const connected = state.connection.wsConnected;
+  const route = describeConnection(state.connection);
   const metered = state.connection.isMetered;
   const battery = connected ? state.deviceStatus : null;
   const lowBattery = !!battery && battery.batteryLevel <= 20 && !battery.isCharging;
@@ -109,17 +109,18 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
                 style={{ background: route.color, boxShadow: `0 0 0 5px ${route.soft}` }}
               />
               <span style={{ fontWeight: 700, fontSize: 16 }}>
-                {connected ? `${route.short} で接続中` : '未接続（再接続を待っています）'}
+                {connected
+                  ? `${route.short} で接続中`
+                  : route.key === 'connecting'
+                    ? '接続しています…'
+                    : '未接続（再接続を待っています）'}
               </span>
             </div>
             {multiDevice && (
               <div className="device-switch" role="radiogroup" aria-label="操作の対象にする端末">
                 <div className="muted small">操作の対象（送信・写真・スマホを鳴らす）</div>
                 {state.devices.map((device) => {
-                  const deviceRoute = describeRoute(
-                    device.wsConnected || device.androidReachable,
-                    device.transport
-                  );
+                  const deviceRoute = describeConnection(device);
                   return (
                     <button
                       key={device.deviceId}

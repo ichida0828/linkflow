@@ -52,6 +52,7 @@ import { RemotePowerControlDisabledError } from './remoteControl';
 import { extractBearerToken, PairedDeviceLimitError, type SecurityManager } from './security';
 import type { ReceiveFileResult, TransferManager } from './transfer';
 import type { PairedDeviceInfo } from './types';
+import { decideKeepalive } from './wsKeepalive';
 
 /** 中継など、直結 WebSocket 以外の経路へ文字列を送る関数（送れたら true） */
 export type RelayWsSender = (rawText: string) => boolean;
@@ -216,7 +217,11 @@ export class LinkFlowServer {
   private socketDevice = new WeakMap<WebSocket, string>();
   /** 認証済みのアップグレード要求 → 端末 ID */
   private requestDevice = new WeakMap<IncomingMessage, string>();
-  private socketLastActivity = new WeakMap<WebSocket, number>();
+  /** 直結 WebSocket の生存確認の状態（wsKeepalive.ts の decideKeepalive に渡す） */
+  private socketKeepalive = new WeakMap<
+    WebSocket,
+    { lastInboundAt: number; pingSentAt: number | null; nextPingInMs: number | null }
+  >();
   private phoneScreenSockets = new Set<WebSocket>();
   private pcScreenSockets = new Set<WebSocket>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
@@ -392,19 +397,26 @@ export class LinkFlowServer {
 
   private ensureKeepaliveTimer(): void {
     if (this.keepaliveTimer) return;
+    const tickMs = Math.max(10, Math.round(this.keepaliveIntervalMs / 15));
+    let lastTickAt = Date.now();
     this.keepaliveTimer = setInterval(() => {
       const now = Date.now();
-      const pingPayload = JSON.stringify({ type: 'ping', ts: now } satisfies WsMessage);
+      // PC のスリープなどでタイマーが止まっていた間は、相手の無応答に数えない
+      const stalled = now - lastTickAt > tickMs * 5 + 1_000;
+      lastTickAt = now;
       for (const ws of this.activeSockets) {
-        if (ws.readyState === WebSocket.OPEN) {
-          const lastActivity = this.socketLastActivity.get(ws) ?? 0;
-          if (now - lastActivity >= this.keepaliveIntervalMs) {
-            ws.send(pingPayload);
-            this.socketLastActivity.set(ws, now);
-          }
+        const state = this.socketKeepalive.get(ws);
+        if (!state || ws.readyState !== WebSocket.OPEN) continue;
+        if (stalled) state.pingSentAt = null;
+        const action = decideKeepalive({ now, ...state, intervalMs: this.keepaliveIntervalMs });
+        if (action === 'ping') {
+          state.pingSentAt = now;
+          ws.send(JSON.stringify({ type: 'ping', ts: now } satisfies WsMessage));
+        } else if (action === 'terminate') {
+          ws.terminate();
         }
       }
-    }, this.keepaliveIntervalMs);
+    }, tickMs);
   }
 
   private stopKeepaliveTimerIfIdle(): void {
@@ -486,14 +498,12 @@ export class LinkFlowServer {
    * （端末ごとの「直結 / 中継」の切り替えはここ 1 か所に集めている）
    */
   private sendSerializedToDevice(deviceId: string, serialized: string): boolean {
-    const now = Date.now();
     let sent = false;
     const sockets = this.deviceSockets.get(deviceId);
     if (sockets) {
       for (const ws of sockets) {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(serialized);
-          this.socketLastActivity.set(ws, now);
           sent = true;
         }
       }
@@ -800,22 +810,31 @@ export class LinkFlowServer {
       this.deviceSockets.set(deviceId, sockets);
     }
     sockets.add(ws);
-    this.socketLastActivity.set(ws, Date.now());
+    const keepalive = { lastInboundAt: Date.now(), pingSentAt: null, nextPingInMs: null } as {
+      lastInboundAt: number;
+      pingSentAt: number | null;
+      nextPingInMs: number | null;
+    };
+    this.socketKeepalive.set(ws, keepalive);
     this.ensureKeepaliveTimer();
     this.callbacks.onWsConnected?.(remoteIp, deviceId);
 
     ws.on('message', (rawData) => {
-      this.socketLastActivity.set(ws, Date.now());
+      keepalive.lastInboundAt = Date.now();
+      keepalive.pingSentAt = null;
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
         const msg = JSON.parse(text) as WsMessage;
+        if (msg?.type === 'ping') {
+          const next = msg.nextPingInMs;
+          keepalive.nextPingInMs = typeof next === 'number' && next >= 1_000 ? next : null;
+        }
         this.handleWsMessage(
           msg,
           remoteIp,
           (replyText) => {
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(replyText);
-              this.socketLastActivity.set(ws, Date.now());
             }
           },
           deviceId

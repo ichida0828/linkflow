@@ -3,13 +3,17 @@ package app.linkflow.android.data
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
@@ -25,6 +29,8 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -401,5 +407,74 @@ class PcClientTest {
             runCatching { relayServerWs?.close(1000, "test_done") }
             runCatching { relayServer.shutdown() }
         }
+    }
+
+    /** 直結でつながった状態を作る。healthy=false にすると /api/health が応答しなくなる */
+    private suspend fun connectDirect(healthy: AtomicBoolean, healthCalls: AtomicInteger) {
+        mockServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/ws" && healthy.get() -> MockResponse().withWebSocketUpgrade(
+                    object : WebSocketListener() {
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(1000, null)
+                        }
+                    },
+                )
+                request.path == "/api/health" -> {
+                    healthCalls.incrementAndGet()
+                    if (healthy.get()) {
+                        MockResponse().setBody("""{"ok":true}""")
+                    } else {
+                        MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                    }
+                }
+                else -> MockResponse().setResponseCode(503)
+            }
+        }
+        authStore.savePairing(
+            pcId = "pc-uuid",
+            pcName = "WORK-PC",
+            authToken = "bearer-secret",
+            pcCertFingerprint = pcIdentity.fingerprint,
+            hosts = listOf("127.0.0.1"),
+            pcPort = mockServer.port,
+        )
+        pcClient.start()
+        withTimeout(10_000L) {
+            pcClient.connectionState.first { it.status == PcClient.ConnectionStatus.CONNECTED }
+        }
+    }
+
+    @Test
+    fun ネットワークが変わって_PC_に届かなければ直結をすぐ切る() = runBlocking<Unit> {
+        val healthy = AtomicBoolean(true)
+        connectDirect(healthy, AtomicInteger())
+        healthy.set(false)
+
+        pcClient.onNetworkChanged()
+
+        withTimeout(10_000L) {
+            pcClient.connectionState.first { it.status != PcClient.ConnectionStatus.CONNECTED }
+        }
+    }
+
+    @Test
+    fun ネットワークが変わっても_PC_に届くなら直結を保つ() = runBlocking<Unit> {
+        val healthCalls = AtomicInteger()
+        connectDirect(AtomicBoolean(true), healthCalls)
+
+        pcClient.onNetworkChanged()
+
+        withTimeout(5_000L) { while (healthCalls.get() == 0) delay(20L) }
+        delay(500L)
+        assertEquals(PcClient.ConnectionStatus.CONNECTED, pcClient.connectionState.value.status)
+    }
+
+    @Test
+    fun ping_は次に送るまでの時間を予告する() {
+        val json = JSONObject(Protocol.buildPingJson(ts = 10L, nextPingInMs = 15_000L))
+        assertEquals("ping", json.getString("type"))
+        assertEquals(15_000L, json.getLong("nextPingInMs"))
+        assertTrue(!JSONObject(Protocol.buildPingJson(ts = 10L)).has("nextPingInMs"))
     }
 }

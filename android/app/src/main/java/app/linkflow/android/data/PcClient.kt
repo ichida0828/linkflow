@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -143,6 +144,7 @@ class PcClient(
     private var relayLaserAccumDy = 0f
     private var relayLaserFlushJob: Job? = null
     private var promoteJob: Job? = null
+    private var directCheckJob: Job? = null
 
     private val mdnsHosts = LinkedHashSet<String>()
     private val knockHosts = LinkedHashSet<String>()
@@ -367,6 +369,8 @@ class PcClient(
         connectionLoopJob = null
         promoteJob?.cancel()
         promoteJob = null
+        directCheckJob?.cancel()
+        directCheckJob = null
         pendingPromotedDirectHost = null
         lastDirectDiscoveryAtMs = 0L
         relayMoveFlushJob?.cancel()
@@ -513,6 +517,44 @@ class PcClient(
             tryPromoteDirectFromRelay()
         } else if (state.status != ConnectionStatus.CONNECTED) {
             reconnectNow()
+        } else {
+            verifyDirectConnection()
+        }
+    }
+
+    /**
+     * 直結中にネットワークが変わったとき、PC へまだ届くかを確かめ、届かなければ直結を切る。
+     * 切れた TCP は OS があきらめるまで数十秒気づけないので、待たずに中継へ移るため。
+     */
+    private fun verifyDirectConnection() {
+        val webSocket = activeWebSocket ?: return
+        val host = _connectionState.value.connectedHost ?: return
+        val fingerprint = authStore.pcCertFingerprint ?: return
+        directCheckJob?.cancel()
+        directCheckJob = scope.launch {
+            val startedAtMs = System.currentTimeMillis()
+            val port = portOverride ?: authStore.pcPort
+            // 変わる前の回線の接続を使い回さないよう、専用の接続プールで確かめる
+            val probeClient = getPinnedClient(fingerprint).newBuilder()
+                .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS)
+                .callTimeout(3, TimeUnit.SECONDS)
+                .build()
+            val request = Request.Builder().url("https://$host:$port/api/health").get().build()
+            // Wi-Fi・テザリングが残っているときは、切り替わりの途中かもしれないので 2 回確かめる
+            val attempts = if (networkMonitor.refresh().hasLocalDirectInterface) 2 else 1
+            repeat(attempts) { attempt ->
+                if (attempt > 0) delay(500L)
+                val reachable = runCatching {
+                    probeClient.newCall(request).execute().use { true }
+                }.getOrDefault(false)
+                if (reachable) return@launch
+            }
+            if (!isActive || activeWebSocket !== webSocket) return@launch
+            // 届かないと分かった直結先を、つなぎ直すときに先に試して待たされないようにする
+            if (lastDirectDiscoveryAtMs <= startedAtMs) lastDirectDiscoveryAtMs = 0L
+            webSocket.cancel()
         }
     }
 
@@ -1328,7 +1370,7 @@ class PcClient(
                             )
                             val nowMs = System.currentTimeMillis()
                             if (BatteryOptimizationPolicy.shouldSendIdlePing(lastDirectWsActivityMs, nowMs, currentIntervalMs)) {
-                                if (webSocket.send(Protocol.buildPingJson())) {
+                                if (webSocket.send(Protocol.buildPingJson(nowMs, currentIntervalMs))) {
                                     lastDirectWsActivityMs = nowMs
                                 }
                             }

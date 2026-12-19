@@ -761,8 +761,14 @@ describe('バッテリー最適化: 電源・ロック・通信間隔連動', ()
         await new Promise((r) => setTimeout(r, 90));
         expect(pingsReceived.length).toBeGreaterThanOrEqual(1);
 
-        ws.close();
-        await new Promise((r) => setTimeout(r, 40));
+        // ping に期限までに答えがなければ、サーバーから切って切断を知らせる
+        const disconnected = new Promise<string | undefined>((resolve) => {
+          server['callbacks'].onWsDisconnected = resolve;
+        });
+        const serverWs = [...server['activeSockets']][0];
+        server['socketKeepalive'].get(serverWs)!.pingSentAt = Date.now() - 60_000;
+        expect(await disconnected).toBe('dev-keepalive');
+        expect(server.hasActiveWsClientFor('dev-keepalive')).toBe(false);
         expect(server['keepaliveTimer']).toBeNull();
       } finally {
         await server.stop();

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { LinkFlowStateSnapshot, PairingDisplayInfo } from '../electron/types';
-import { describeRoute, formatClock } from './ui/format';
+import { describeConnection, formatClock } from './ui/format';
 import { Card } from './ui/parts';
 import { useToast } from './ui/Toast';
 
@@ -72,7 +72,7 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
     <div className="stack-14">
       {devices.length > 0 ? (
         devices.map((device) => {
-          const route = describeRoute(device.wsConnected || device.androidReachable, device.transport);
+          const route = describeConnection(device);
           const isActivePublic = paired && paired.deviceId === device.deviceId;
           return (
             <Card key={device.deviceId}>
