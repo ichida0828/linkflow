@@ -256,13 +256,17 @@ class P2pLink(
             return
         }
         host = created
-        try {
-            created.acceptOffer(sdp)
-            val queued = ArrayList(pendingIce)
-            pendingIce.clear()
-            queued.forEach { created.addIceCandidate(it.candidate, it.sdpMid, it.sdpMLineIndex) }
-        } catch (_: Exception) {
-            failAndRetry(wasOpen = false, notifyPeer = true)
+        val queued = ArrayList(pendingIce)
+        pendingIce.clear()
+        // 実体の呼び出しは WebRTC のスレッドの返事を待つことがある。鍵を握ったまま呼ぶと、
+        // 通知で同じ鍵を待つ WebRTC 側と待ち合って両方止まるので、鍵を放してから呼ぶ
+        deferred.add {
+            try {
+                created.acceptOffer(sdp)
+                queued.forEach { created.addIceCandidate(it.candidate, it.sdpMid, it.sdpMLineIndex) }
+            } catch (_: Exception) {
+                locked { if (host === created) failAndRetry(wasOpen = false, notifyPeer = true) }
+            }
         }
     }
 
@@ -278,7 +282,9 @@ class P2pLink(
                     pendingIce.add(PendingIce(signal.candidate, signal.sdpMid, signal.sdpMLineIndex))
                 }
             }
-            else -> runCatching { h.addIceCandidate(signal.candidate, signal.sdpMid, signal.sdpMLineIndex) }
+            else -> deferred.add {
+                runCatching { h.addIceCandidate(signal.candidate, signal.sdpMid, signal.sdpMLineIndex) }
+            }
         }
     }
 
@@ -386,7 +392,7 @@ class P2pLink(
     }
 
     /**
-     * 状態を守る鍵。外へ出る呼び出し（フレームの引き渡し・開閉の通知・実体の close）は、
+     * 状態を守る鍵。外へ出る呼び出し（フレームの引き渡し・開閉の通知・実体の操作）は、
      * 鍵を放してからまとめて行う（別の鍵と入れ違いにならないように）。
      */
     private fun <T> locked(block: () -> T): T {

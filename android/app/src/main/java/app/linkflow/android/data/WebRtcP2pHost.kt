@@ -22,8 +22,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class WebRtcP2pHost(
     context: Context,
-    private val events: P2pHostEvents,
+    listener: P2pHostEvents,
 ) : P2pHost {
+
+    private val events: P2pHostEvents = AsyncEvents(listener)
 
     private val appContext = context.applicationContext
     private val closed = AtomicBoolean(false)
@@ -246,6 +248,21 @@ class WebRtcP2pHost(
         override fun onRenegotiationNeeded() = Unit
     }
 
+    /**
+     * 通知を専用スレッド 1 本に順番どおり渡す。WebRTC のスレッドがアプリ側の鍵を待つと、
+     * WebRTC の返事を待つほかのスレッドまで止まってしまうため、コールバックの中では待たない。
+     */
+    private class AsyncEvents(private val target: P2pHostEvents) : P2pHostEvents {
+        private fun post(task: () -> Unit) = eventExecutor.execute { runCatching(task) }
+
+        override fun onSignal(signal: P2pFraming.OutSignal) = post { target.onSignal(signal) }
+        override fun onOpen() = post { target.onOpen() }
+        override fun onClosed() = post { target.onClosed() }
+        override fun onDisconnected() = post { target.onDisconnected() }
+        override fun onRecovered() = post { target.onRecovered() }
+        override fun onMessage(data: ByteArray) = post { target.onMessage(data) }
+    }
+
     private open class SimpleSdpObserver : SdpObserver {
         override fun onCreateSuccess(desc: SessionDescription) = Unit
         override fun onSetSuccess() = Unit
@@ -286,6 +303,11 @@ class WebRtcP2pHost(
         /** close / dispose はネイティブの別スレッドの待ちになることがあるので、コールバックの中では行わず別スレッドへ逃がす */
         private val closeExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "linkflow-p2p-close").apply { isDaemon = true }
+        }
+
+        /** WebRTC からの通知をアプリ側へ渡すスレッド（[AsyncEvents]） */
+        private val eventExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "linkflow-p2p-events").apply { isDaemon = true }
         }
 
         /** アプリで 1 つだけ作る（初期化でネイティブライブラリを読み込む） */

@@ -48,12 +48,27 @@ class P2pLinkTest {
         var sendOk = true
         var buffered = 0L
 
+        /** true なら、呼び出しの中で別スレッドからの通知が終わるのを待つ（実物の WebRTC と同じ動き） */
+        var waitForCallback = false
+        var callbackBlocked = false
+
+        private fun callbackFromOtherThread() {
+            if (!waitForCallback) return
+            val t = Thread { events.onSignal(P2pFraming.OutSignal.Answer("v=0 answer")) }
+            t.isDaemon = true
+            t.start()
+            t.join(2_000)
+            if (t.isAlive) callbackBlocked = true
+        }
+
         override fun acceptOffer(sdp: String) {
             offer = sdp
+            callbackFromOtherThread()
         }
 
         override fun addIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int?) {
             ice.add(Triple(candidate, sdpMid, sdpMLineIndex))
+            callbackFromOtherThread()
         }
 
         override fun send(data: ByteArray): Boolean {
@@ -76,6 +91,7 @@ class P2pLinkTest {
     private val openChanges = ArrayList<Boolean>()
     private var relaySendOk = true
     private var createFails = false
+    private var hostWaitsForCallback = false
     private lateinit var link: P2pLink
 
     @Before
@@ -83,7 +99,10 @@ class P2pLinkTest {
         link = P2pLink(
             createHost = { events ->
                 if (createFails) throw IllegalStateException("作れない")
-                FakeHost(events).also { hosts.add(it) }
+                FakeHost(events).also {
+                    it.waitForCallback = hostWaitsForCallback
+                    hosts.add(it)
+                }
             },
             sendSignal = { payload ->
                 if (relaySendOk) signals.add(JSONObject(String(payload, Charsets.UTF_8)))
@@ -139,6 +158,19 @@ class P2pLinkTest {
         assertEquals("v=0 answer", sent("answer")[0].getString("sdp"))
         assertEquals("candidate:9", sent("ice")[0].getString("candidate"))
         assertEquals("", sent("ice")[1].getString("candidate"))
+    }
+
+    @Test
+    fun 実体を呼んでいる間に別スレッドから通知が来ても待ち合いにならない() {
+        // 鍵を握ったまま addIceCandidate を呼ぶと、通知側のスレッドが同じ鍵を待って両方止まっていた
+        hostWaitsForCallback = true
+        link.onRelayReady()
+        link.handleSignal(iceBytes("candidate:early"))
+        link.handleSignal(offerBytes())
+        link.handleSignal(iceBytes("candidate:late"))
+        assertFalse(hosts[0].callbackBlocked)
+        assertEquals(listOf("candidate:early", "candidate:late"), hosts[0].ice.map { it.first })
+        assertEquals(3, sent("answer").size)
     }
 
     @Test
