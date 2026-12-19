@@ -51,8 +51,8 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 36
-        versionCode = 301
-        versionName = "3.0.1"
+        versionCode = 302
+        versionName = "3.0.2"
         // 画面は日本語のみなので、不要な他言語リソースを省く
         resourceConfigurations += listOf("ja", "en")
         // WebRTC のネイティブライブラリ（ABI ごとに 7〜16 MB）が APK を膨らませるので、32 ビット x86 は外す
