@@ -52,8 +52,8 @@ npm test
 
 **GitHub Actions**
 
-push やプルリクエストのたびに、変わったフォルダの分だけ自動で確かめます（Actions の画面から手動でも動かせます）。
+push やプルリクエストのたびに、変わったフォルダの分だけ自動で確かめます（Actions の画面から手動でも動かせます）。リリースのタグを付けただけでは動きません。
 
-- `android.yml`（`android/` が変わったとき）: Git 版・Play 版の単体テストと、Git 版 APK・Play 版 AAB の組み立て。CI には署名鍵を置いていないので、Git 版 APK はデバッグ用の鍵で署名され、Play 版 AAB は未署名です。Git 版 APK は動作確認用に 14 日間ダウンロードできます（配布には使わない）。
+- `android.yml`（`android/` が変わったとき）: Git 版・Play 版の単体テストと、Git 版 APK・Play 版 AAB の組み立て。CI には署名鍵を置いていないので、Git 版 APK はデバッグ用の鍵で署名され、Play 版 AAB は未署名です。Git 版 APK は動作確認用に 14 日間ダウンロードできます（配布には使わない）。テストで使う Robolectric の部品は、ダウンロードの失敗を減らすため GitHub のキャッシュに保存して使い回します。
 - `pc.yml`（`pc/` が変わったとき）: Windows で型チェック・テスト・Git 版と Store 版の組み立て（MSIX の生成はしない）。
 - `relay.yml`（`relay/` が変わったとき）: 型チェックとテスト。Cloudflare への反映はしません。

@@ -3,6 +3,8 @@ name: PC
 # pc/ が変わったときだけ動く（手動でも動かせる）
 on:
   push:
+    # ブランチへの push だけ。リリースのタグでは動かさない（同じコミットの二重実行を避ける）
+    branches: ["**"]
     paths:
       - "pc/**"
       - ".github/workflows/pc.yml"

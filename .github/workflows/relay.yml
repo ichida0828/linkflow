@@ -3,6 +3,8 @@ name: Relay
 # relay/ が変わったときだけ動く（手動でも動かせる）。Cloudflare への反映はしない
 on:
   push:
+    # ブランチへの push だけ。リリースのタグでは動かさない（同じコミットの二重実行を避ける）
+    branches: ["**"]
     paths:
       - "relay/**"
       - ".github/workflows/relay.yml"

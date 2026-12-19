@@ -3,6 +3,8 @@ name: Android
 # android/ が変わったときだけ動く（手動でも動かせる）
 on:
   push:
+    # ブランチへの push だけ。リリースのタグでは動かさない（同じコミットの二重実行を避ける）
+    branches: ["**"]
     paths:
       - "android/**"
       - ".github/workflows/android.yml"
@@ -26,6 +28,14 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
+      # Robolectric は Android 本体の jar をテスト中に Maven Central から取る。
+      # 毎回取ると 429（アクセス過多）で失敗することがあるので、保存して使い回す
+      - name: Cache Robolectric jars
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('android/app/build.gradle.kts') }}
+          restore-keys: robolectric-${{ runner.os }}-
       # Git 版・Play 版の単体テストと、配布用の組み立て（Git 版 APK・Play 版 AAB）
       # 署名鍵は CI に置いていないので、Git 版はデバッグ用の鍵で署名され、Play 版の AAB は未署名になる（動作確認用）
       - name: Unit tests and release builds
