@@ -223,6 +223,8 @@ a {
 }
 
 .page-body {
+  /* .sr-only など絶対配置の要素をこの枠の中に収める。無いとページ全体が縦に伸びて、画面ごと上にずれる */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
