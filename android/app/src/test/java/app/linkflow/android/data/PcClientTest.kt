@@ -439,6 +439,8 @@ class PcClientTest {
             hosts = listOf("127.0.0.1"),
             pcPort = mockServer.port,
         )
+        // 中継が使えると、テストを動かす PC に LAN の IP（192.168.x.x など）が無いときに直結を試さず飛ばすため、切っておく
+        authStore.relayEnabled = false
         pcClient.start()
         withTimeout(10_000L) {
             pcClient.connectionState.first { it.status == PcClient.ConnectionStatus.CONNECTED }
