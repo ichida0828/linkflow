@@ -93,9 +93,9 @@ const AppShell: React.FC = () => {
     setKnocking(true);
     try {
       await window.linkflow.triggerKnock();
-      say('スマホに再接続を呼びかけました');
+      say('スマホに再接続を呼びかけました', 'info');
     } catch (e) {
-      say(e instanceof Error ? e.message : '再接続に失敗しました');
+      say(e instanceof Error ? e.message : '再接続に失敗しました', 'err');
     } finally {
       setKnocking(false);
       setOpenPopover('none');
@@ -109,7 +109,7 @@ const AppShell: React.FC = () => {
       const name = next.devices.find((d) => d.deviceId === next.activeDeviceId)?.deviceName;
       say(name ? `操作の対象を ${name} に切り替えました` : '操作の対象を切り替えました');
     } catch (e) {
-      say(e instanceof Error ? e.message : '端末の切り替えに失敗しました');
+      say(e instanceof Error ? e.message : '端末の切り替えに失敗しました', 'err');
     }
   };
 
@@ -120,7 +120,7 @@ const AppShell: React.FC = () => {
       setState((prev) => (prev ? { ...prev, scrcpyStatus: next } : prev));
       say('ADB の接続状態を確認しました');
     } catch (e) {
-      say(e instanceof Error ? e.message : 'ADB 状態の確認に失敗しました');
+      say(e instanceof Error ? e.message : 'ADB 状態の確認に失敗しました', 'err');
     } finally {
       setAdbRefreshing(false);
     }
@@ -132,7 +132,7 @@ const AppShell: React.FC = () => {
       setState((prev) => (prev ? { ...prev, settings: next } : prev));
       say(next.privacyMode ? 'プライバシーモードを有効にしました' : 'プライバシーモードを解除しました');
     } catch (e) {
-      say(e instanceof Error ? e.message : 'プライバシーモードの切り替えに失敗しました');
+      say(e instanceof Error ? e.message : 'プライバシーモードの切り替えに失敗しました', 'err');
     }
   };
 

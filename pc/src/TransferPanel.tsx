@@ -46,7 +46,7 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
       const active = await window.linkflow.toggleFindPhone();
       say(active ? 'スマホを鳴らしています' : 'スマホの鳴動を止めました');
     } catch (e) {
-      say(e instanceof Error ? e.message : 'スマホの鳴動操作に失敗しました');
+      say(e instanceof Error ? e.message : 'スマホの鳴動操作に失敗しました', 'err');
     } finally {
       setTogglingFind(false);
     }
@@ -57,9 +57,9 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
     try {
       const res = await window.linkflow.requestCameraScan(mode);
       const viaLabel = res.via === 'ws' ? 'WebSocket' : 'HTTPS';
-      say(`撮影リクエストを送信しました（${viaLabel} / 待機中...）`);
+      say(`撮影リクエストを送信しました（${viaLabel} / 待機中...）`, 'info');
     } catch (e) {
-      say(e instanceof Error ? e.message : 'スキャン要求の送信に失敗しました');
+      say(e instanceof Error ? e.message : 'スキャン要求の送信に失敗しました', 'err');
     } finally {
       setScanRequesting(false);
     }
@@ -70,7 +70,7 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
     if (arr.length === 0) return;
     const paths = window.linkflow.getDropFilePaths(arr);
     if (paths.length === 0) {
-      say('ファイルパスを取得できませんでした。ローカルファイルをドロップしてください。');
+      say('ファイルパスを取得できませんでした。ローカルファイルをドロップしてください。', 'err');
       return;
     }
 
@@ -82,10 +82,11 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
       say(
         errCount === 0
           ? `${okCount} 件のファイルをスマホへ送信しました`
-          : `${okCount} 件成功 / ${errCount} 件失敗しました`
+          : `${okCount} 件成功 / ${errCount} 件失敗しました`,
+        errCount === 0 ? 'ok' : okCount === 0 ? 'err' : 'warn'
       );
     } catch (e) {
-      say(e instanceof Error ? e.message : '送信中にエラーが発生しました');
+      say(e instanceof Error ? e.message : '送信中にエラーが発生しました', 'err');
     } finally {
       setSending(false);
     }
@@ -107,7 +108,7 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
 
   const handlePickFiles = () => {
     if (!paired) {
-      say('先にスマホとペアリングしてください');
+      say('先にスマホとペアリングしてください', 'warn');
       return;
     }
     fileInputRef.current?.click();
@@ -123,10 +124,10 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({ state }) => {
         say('スマホのブラウザで開きました');
         setUrlInput('');
       } else {
-        say(rec.detail ?? 'URL 送信に失敗しました');
+        say(rec.detail ?? 'URL 送信に失敗しました', 'err');
       }
     } catch (err) {
-      say(err instanceof Error ? err.message : 'URL 送信に失敗しました');
+      say(err instanceof Error ? err.message : 'URL 送信に失敗しました', 'err');
     } finally {
       setSending(false);
     }

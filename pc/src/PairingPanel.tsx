@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { LinkFlowStateSnapshot, PairingDisplayInfo } from '../electron/types';
 import { describeConnection, formatClock } from './ui/format';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Card } from './ui/parts';
 import { useToast } from './ui/Toast';
 
@@ -15,6 +16,8 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
   const [pairing, setPairing] = useState<PairingDisplayInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 解除の確認を出している端末 */
+  const [unpairTarget, setUnpairTarget] = useState<{ deviceId: string; deviceName: string } | null>(null);
 
   const handleGenerate = async () => {
     setLoading(true);
@@ -41,15 +44,20 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
       await navigator.clipboard.writeText(pairing.uri);
       say('ペアリング用の URI をコピーしました');
     } catch {
-      say('URI のコピーに失敗しました');
+      say('URI のコピーに失敗しました', 'err');
     }
   };
 
-  const handleUnpair = async (deviceId: string) => {
+  const handleUnpair = async () => {
+    if (!unpairTarget) return;
+    const { deviceId, deviceName } = unpairTarget;
+    setUnpairTarget(null);
+    setError(null);
     try {
       const next = await window.linkflow.unpairDevice(deviceId);
       onStateChange(next);
       setPairing(null);
+      say(`${deviceName} のペアリングを解除しました`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'ペアリングの解除に失敗しました');
     }
@@ -119,7 +127,7 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
                 <button
                   type="button"
                   className="btn danger"
-                  onClick={() => void handleUnpair(device.deviceId)}
+                  onClick={() => setUnpairTarget({ deviceId: device.deviceId, deviceName: device.deviceName })}
                 >
                   ペアリングを解除
                 </button>
@@ -205,6 +213,16 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
             </div>
           </div>
         </Card>
+      )}
+
+      {unpairTarget && (
+        <ConfirmDialog
+          title={`${unpairTarget.deviceName} のペアリングを解除しますか？`}
+          body="この端末とのファイル・クリップボード・通知のやり取りが止まります。もう一度つなぐには、QR コードの読み取りが必要です。"
+          confirmLabel="解除する"
+          onConfirm={() => void handleUnpair()}
+          onCancel={() => setUnpairTarget(null)}
+        />
       )}
     </div>
   );

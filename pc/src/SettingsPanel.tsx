@@ -91,7 +91,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       onSettingsUpdated(next);
       if (message) say(message);
     } catch (err) {
-      say(err instanceof Error ? err.message : '設定の保存に失敗しました');
+      say(err instanceof Error ? err.message : '設定の保存に失敗しました', 'err');
     }
   };
 

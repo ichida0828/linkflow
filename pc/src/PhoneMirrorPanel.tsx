@@ -30,7 +30,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       setScrcpyStatus(await window.linkflow.launchScrcpy());
       say('scrcpy 画面ミラーリングを起動しました');
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
       await refreshAfterError();
     } finally {
       setScrcpyBusy(false);
@@ -43,7 +43,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       setScrcpyStatus(await window.linkflow.stopScrcpy());
       say('scrcpy 画面ミラーリングを終了しました');
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setScrcpyBusy(false);
     }
@@ -55,7 +55,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       setScrcpyStatus(await window.linkflow.launchScrcpyCursor());
       say(`シームレスカーソルの待機を始めました（PC の${sideLabel}を越えるとスマートフォンへ移動します）`);
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
       await refreshAfterError();
     } finally {
       setScrcpyBusy(false);
@@ -68,7 +68,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       setScrcpyStatus(await window.linkflow.stopScrcpyCursor());
       say('シームレスカーソルの待機を止めました');
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setScrcpyBusy(false);
     }
@@ -78,7 +78,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     try {
       await window.linkflow.toggleSeamlessCursor();
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
     }
   };
 
@@ -88,7 +88,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       const active = await window.linkflow.toggleFindPhone();
       say(active ? 'スマホを鳴らしています' : 'スマホの鳴動を止めました');
     } catch (e) {
-      say(e instanceof Error ? e.message : 'スマホの鳴動操作に失敗しました');
+      say(e instanceof Error ? e.message : 'スマホの鳴動操作に失敗しました', 'err');
     } finally {
       setTogglingFind(false);
     }

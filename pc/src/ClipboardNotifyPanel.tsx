@@ -72,7 +72,7 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
       setClipText('');
       say('スマホのクリップボードへ送信しました');
     } catch (err) {
-      say(err instanceof Error ? err.message : 'クリップボード送信に失敗しました');
+      say(err instanceof Error ? err.message : 'クリップボード送信に失敗しました', 'err');
     } finally {
       setSendingClip(false);
     }
@@ -90,7 +90,7 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
         say('画像を PC のクリップボードへ再コピーしました');
       }
     } catch {
-      say('クリップボードへのコピーに失敗しました');
+      say('クリップボードへのコピーに失敗しました', 'err');
     }
   };
 
@@ -99,7 +99,7 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
       await navigator.clipboard.writeText(otpCode);
       say(privacyMode ? '認証コードをコピーしました（コード非表示）' : `認証コード (${otpCode}) をコピーしました`);
     } catch {
-      say('認証コードのコピーに失敗しました');
+      say('認証コードのコピーに失敗しました', 'err');
     }
   };
 
@@ -114,10 +114,10 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
         setReplyDrafts((prev) => ({ ...prev, [notificationId(item)]: '' }));
         say(`「${item.appName}」へ返信を送りました`);
       } else {
-        say('返信の送信に失敗しました');
+        say('返信の送信に失敗しました', 'err');
       }
     } catch (err) {
-      say(err instanceof Error ? err.message : '返信送信エラーが発生しました');
+      say(err instanceof Error ? err.message : '返信送信エラーが発生しました', 'err');
     } finally {
       setReplyingKey(null);
     }
@@ -215,7 +215,7 @@ export const ClipboardNotifyPanel: React.FC<ClipboardNotifyPanelProps> = ({ stat
           <div className="list-empty">スマホの通知はここに並びます</div>
         ) : (
           <>
-          <div style={listStyle(notifExpanded)}>
+          <div style={{ ...listStyle(notifExpanded), gap: 8 }}>
           {visibleItems(state.notifications, notifExpanded).map((item) => (
             <div key={notificationId(item)} className="notif">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

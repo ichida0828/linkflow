@@ -96,7 +96,7 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
       setIsMetered(res.isMetered);
       hasLoadedRef.current = true;
     } catch (e) {
-      say(e instanceof Error ? e.message : '写真の取得に失敗しました');
+      say(e instanceof Error ? e.message : '写真の取得に失敗しました', 'err');
     } finally {
       setLoading(false);
     }
@@ -158,7 +158,7 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
     if (savingIdsRef.current.has(photo.id)) return;
     savingIdsRef.current.add(photo.id);
     setSavingIds((prev) => new Set(prev).add(photo.id));
-    say(`「${photo.name}」の原本を保存しています...`);
+    say(`「${photo.name}」の原本を保存しています...`, 'info');
     try {
       const res = await window.linkflow.fetchPhotoFullAndCopy(photo);
       const prevTimer = savedTimersRef.current.get(photo.id);
@@ -182,7 +182,7 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
           : `「${photo.name}」を保存しました (${res.savedPath})`
       );
     } catch (e) {
-      say(e instanceof Error ? e.message : '原本の保存に失敗しました');
+      say(e instanceof Error ? e.message : '原本の保存に失敗しました', 'err');
     } finally {
       savingIdsRef.current.delete(photo.id);
       setSavingIds((prev) => {

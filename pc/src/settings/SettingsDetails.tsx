@@ -55,7 +55,7 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
   const handleSaveRelayUrl = () => {
     const trimmed = relayUrlInput.trim();
     if (trimmed && !/^https?:\/\/\S+$/i.test(trimmed)) {
-      say('中継サーバー URL は http:// または https:// から始まる形式で入力してください');
+      say('中継サーバー URL は http:// または https:// から始まる形式で入力してください', 'warn');
       return;
     }
     void patch({ relayUrl: trimmed });
@@ -66,7 +66,7 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
     try {
       setDiagResult(await window.linkflow.runConnectionDiagnostics());
     } catch (e) {
-      say(e instanceof Error ? e.message : '接続診断に失敗しました');
+      say(e instanceof Error ? e.message : '接続診断に失敗しました', 'err');
     } finally {
       setDiagRunning(false);
     }
@@ -372,7 +372,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
     try {
       await task();
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setBusy(false);
     }
@@ -381,7 +381,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
   const handleConnect = () => {
     const addr = addressInput.trim();
     if (!addr) {
-      say('接続先の IP:ポート（例: 192.168.1.101:5555）を入力してください');
+      say('接続先の IP:ポート（例: 192.168.1.101:5555）を入力してください', 'warn');
       return;
     }
     void run(async () => {
