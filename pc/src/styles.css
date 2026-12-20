@@ -1534,27 +1534,27 @@ body.laser-mode,
   opacity: 1;
 }
 
-.laser-dot,
-.laser-trail {
+.laser-dot {
   position: absolute;
   left: 0;
   top: 0;
   border-radius: 50%;
   will-change: transform;
-}
-
-.laser-dot {
   width: 16px;
   height: 16px;
   background: radial-gradient(circle, #fff 0%, #ffd6d6 25%, #ff2a2a 60%, #ff2a2a 100%);
   box-shadow: 0 0 6px 2px rgba(255, 42, 42, 0.9), 0 0 16px 6px rgba(255, 42, 42, 0.45);
 }
 
+/* 不透明な線を重ねてから全体を薄くする（線のつなぎ目だけ濃く見えるのを防ぐ） */
 .laser-trail {
-  width: 12px;
-  height: 12px;
-  background: #ff2a2a;
-  opacity: 0;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: #ff2a2a;
+  stroke-linecap: round;
+  opacity: 0.4;
 }
 
 @media (prefers-reduced-motion: reduce) {

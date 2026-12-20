@@ -431,7 +431,7 @@ v1 は全接続・両方向で同一の静的鍵を使っていたため、(1) �
 - `0x03` (`PC_SCREEN_FRAME`): PC → Android `[u32be width][u32be height][JPEG]`（中継時は常に `low` 画質・最大 4fps = 250ms スロットル）
 - `0x10`〜`0x16` (`HTTP_REQ_START` / `CHUNK` / `END`, `HTTP_RES_START` / `CHUNK` / `END`, `HTTP_ERR`): 双方向 HTTP トンネル（チャンク最大 512 KiB）。受信側は自身のローカル HTTPS サーバー（`127.0.0.1`）へ自己署名 `certFingerprint` ピンニング付きでループバック転送する。
 - 中継中のリモコン `mouse_move`（Android → PC）は 40ms 窓で `dx`/`dy` を合算して送信し、メッセージ数を削減する。
-- 中継中の発表モード `laser_move`（Android → PC）は、遅れを抑えるため 16ms 窓で `dx`/`dy` を合算して送信する。
+- 発表モードの `laser_move`（Android → PC）は、直結と P2P では約 10ms ごとに送る。中継中は 16ms 窓で `dx`/`dy` を合算して送信する（実際には約 20ms ごと）。PC は届いた位置へ、画面の描き替えごとに補間しながら点を動かす。
 - **β 版機能（ADB / `scrcpy` 依存）**: 同一 Wi-Fi / テザリング / USB 接続時のみ利用可能（クラウド中継経由では対象外）。
 
 ## 11. 版の分け方（Git 版・公開版）

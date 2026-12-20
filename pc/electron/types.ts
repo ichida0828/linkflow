@@ -273,6 +273,8 @@ export interface LaserState {
   visible: boolean;
   x: number;
   y: number;
+  /** 表示開始・画面の切り替えで位置を置き直したとき true（前の位置から滑らせない） */
+  jump?: boolean;
 }
 
 /** Preload 経由で公開するブリッジ API 型 */

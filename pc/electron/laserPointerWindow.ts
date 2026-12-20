@@ -4,8 +4,6 @@ import type { LaserState } from './types';
 
 // Electron 43 の Windows では 'floating' だと最前面にならず、ほかの窓の後ろに隠れた（edgeDropWindow.ts と同じ）
 const LASER_TOP_LEVEL = 'screen-saver' as const;
-// renderer への送信は 16ms に 1 回まで
-const SEND_INTERVAL_MS = 16;
 // 消してから窓を hide するまでの時間
 const HIDE_DELAY_MS = 3000;
 export const LASER_STATE_CHANNEL = 'linkflow:laser-state';
@@ -65,9 +63,7 @@ export class LaserPointerWindowManager {
   private pos = { x: 0.5, y: 0.5 };
   private visible = false;
   private ready = false;
-  private sendTimer: NodeJS.Timeout | null = null;
   private hideTimer: NodeJS.Timeout | null = null;
-  private lastSentAt = 0;
 
   constructor(private readonly options: LaserPointerOptions) {}
 
@@ -79,7 +75,9 @@ export class LaserPointerWindowManager {
       case 'laser_move':
         if (!this.visible) return;
         this.pos = applyLaserMove(this.pos, cmd.dx, cmd.dy);
-        this.scheduleSend();
+        // 届いたらすぐ渡す。間引きや補間は renderer が画面の描き替えに合わせて行う
+        // （Windows のタイマーは約 16ms 刻みで遅れるため、ここでまとめるとコマが抜ける）
+        this.flush();
         break;
       case 'laser_stop':
         this.stop();
@@ -123,7 +121,7 @@ export class LaserPointerWindowManager {
       // 表示前は作業領域（タスクバーを除く）に縮められることがあるため、表示後に画面全体へ合わせ直す
       win.setBounds(picked.bounds);
     }
-    this.flush();
+    this.flush(true);
   }
 
   private stop(): void {
@@ -189,27 +187,14 @@ export class LaserPointerWindowManager {
     return win;
   }
 
-  /** 16ms に 1 回までにまとめて、最後の位置だけ送る */
-  private scheduleSend(): void {
-    if (this.sendTimer) return;
-    const wait = Math.max(0, SEND_INTERVAL_MS - (Date.now() - this.lastSentAt));
-    this.sendTimer = setTimeout(() => {
-      this.sendTimer = null;
-      this.flush();
-    }, wait);
-  }
-
-  private flush(): void {
+  private flush(jump = false): void {
     if (!this.win || this.win.isDestroyed() || !this.ready) return;
-    this.lastSentAt = Date.now();
-    const state: LaserState = { visible: this.visible, x: this.pos.x, y: this.pos.y };
+    const state: LaserState = { visible: this.visible, x: this.pos.x, y: this.pos.y, jump };
     this.win.webContents.send(LASER_STATE_CHANNEL, state);
   }
 
   private clearTimers(): void {
-    if (this.sendTimer) clearTimeout(this.sendTimer);
     if (this.hideTimer) clearTimeout(this.hideTimer);
-    this.sendTimer = null;
     this.hideTimer = null;
   }
 }

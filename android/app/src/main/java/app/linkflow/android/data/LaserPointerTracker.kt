@@ -41,7 +41,7 @@ class LaserPointerTracker(
         core = LaserMotionCore(sensitivityDeg)
         lastEventNs = 0L
         lastEmitNs = 0L
-        running = sensorManager?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME) == true
+        running = sensorManager?.registerListener(this, sensor, SAMPLING_PERIOD_US) == true
     }
 
     fun stop() {
@@ -73,7 +73,7 @@ class LaserPointerTracker(
             else -> return
         }
         lastEventNs = tNs
-        // 16ms に 1 回程度にまとめて送る（間の差分は合計される）
+        // 端末が頼んだより速く届けてきたときだけ、まとめて送る（間の差分は合計される）
         if (lastEmitNs == 0L) lastEmitNs = tNs
         if (tNs - lastEmitNs >= EMIT_INTERVAL_NS) {
             lastEmitNs = tNs
@@ -85,6 +85,13 @@ class LaserPointerTracker(
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     private companion object {
-        const val EMIT_INTERVAL_NS = 16_000_000L
+        /**
+         * 向きを読む間隔（10ms = 1 秒に約 100 回）。60Hz の画面の 1 コマに 1 回以上届くようにする。
+         * 200Hz を超えないので HIGH_SAMPLING_RATE_SENSORS の権限は要らない。
+         */
+        const val SAMPLING_PERIOD_US = 10_000
+
+        /** 送る間隔の下限。読む間隔の揺れで 1 回おきに抜けないよう、10ms より少し短くする */
+        const val EMIT_INTERVAL_NS = 8_000_000L
     }
 }

@@ -50,7 +50,7 @@ internal fun nextReconnectBackoffMs(currentMs: Long): Long = when {
     else -> (currentMs * 2).coerceAtMost(RECONNECT_BACKOFF_MAX_MS)
 }
 
-/** 中継接続中に発表モードの laser_move を合算する時間（ms）。送信側の間隔（約 16ms）と同じ */
+/** 中継接続中に発表モードの laser_move を合算する時間（ms）。P2P で直接つながっている間は合算しない */
 private const val RELAY_LASER_MERGE_MS = 16L
 
 class PcClient(
@@ -865,7 +865,7 @@ class PcClient(
 
     /**
      * 高頻度リモコン入力（マウス移動・スクロール等）を UI をブロックせず非同期送信する。
-     * リレー接続中の mouse_move は無料枠節約のため 40ms 窓で dx/dy を合算する（laser_move は 16ms 窓）。
+     * リレー接続中の mouse_move は無料枠節約のため 40ms 窓で dx/dy を合算する（laser_move は 16ms 窓、P2P の間は合算しない）。
      * WS 未接続時の REST フォールバックは同時 1 リクエストに制限し、待機中の移動・スクロールを合算する。
      */
     fun sendRemoteInputAsync(command: Protocol.RemoteInputCommand) {
@@ -886,7 +886,7 @@ class PcClient(
                         }
                     }
                 }
-            } else if (command is Protocol.RemoteInputCommand.LaserMove) {
+            } else if (command is Protocol.RemoteInputCommand.LaserMove && !relay.isP2pOpen()) {
                 synchronized(relayLaserLock) {
                     relayLaserAccumDx = (relayLaserAccumDx + command.dx).coerceIn(-1f, 1f)
                     relayLaserAccumDy = (relayLaserAccumDy + command.dy).coerceIn(-1f, 1f)
@@ -899,7 +899,7 @@ class PcClient(
                 }
             } else {
                 flushRelayMouseMoveLocked()
-                // laser_stop など他の操作の前に、溜まったレーザー移動を先に送って順序を保つ
+                // laser_stop など他の操作（P2P に切り替わった直後の移動も含む）の前に、溜まったレーザー移動を先に送って順序を保つ
                 flushRelayLaserMoveLocked()
                 relay.sendWsJson(Protocol.buildRemoteInputJson(command))
             }
