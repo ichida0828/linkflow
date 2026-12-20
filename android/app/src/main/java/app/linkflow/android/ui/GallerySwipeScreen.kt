@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -138,6 +139,7 @@ fun GallerySwipeScreen(
     onRequestMediaPermission: () -> Unit,
     onOpenPairing: () -> Unit,
     onDraggingChange: (Boolean) -> Unit = {},
+    backEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -708,6 +710,10 @@ fun GallerySwipeScreen(
 
         // タップ時の拡大プレビューオーバーレイ（ここでも上スワイプまたはボタンで送信可能）
         val modalPhoto = expandedPhoto
+        // 端末の「戻る」で拡大表示だけを閉じる（クイックシートが開いている間はシート側を優先）
+        BackHandler(enabled = modalPhoto != null && backEnabled) {
+            if (!isSending) expandedPhoto = null
+        }
         if (modalPhoto != null) {
             val progress = (-modalCardOffsetY.value / modalSwipeThresholdPx).coerceIn(0f, 1.5f)
             val readyToSend = modalCardOffsetY.value <= -modalSwipeThresholdPx

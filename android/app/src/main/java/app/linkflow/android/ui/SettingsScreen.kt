@@ -227,15 +227,12 @@ fun SettingsScreen(
                 )
             }
 
-            val filterSummary = if (notificationMirrorEnabled) {
-                if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
-                    "オン・選んだアプリ ${allowedPackages.size} 件"
-                } else {
-                    "オン・すべてのアプリ"
-                }
-            } else {
-                "オフ"
-            }
+            val filterSummary = notificationSummary(
+                mirrorEnabled = notificationMirrorEnabled,
+                hasNotificationAccess = hasNotificationAccess,
+                allowlistMode = notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST,
+                allowedCount = allowedPackages.size,
+            )
 
             val relaySummary = if (!relayEnabled) {
                 "中継オフ"
@@ -245,11 +242,11 @@ fun SettingsScreen(
                 "中継オン"
             }
 
-            val cloudSummary = when {
-                BuildConfig.BILLING_ENABLED && billingState.status == SubscriptionBilling.Status.ACTIVE -> "定期購入中"
-                authStore.freeCode != null -> "無料コード入力済み"
-                else -> "未設定（同じ Wi-Fi・テザリングは無料）"
-            }
+            val cloudSummary = cloudAccessSummary(
+                billingEnabled = BuildConfig.BILLING_ENABLED,
+                subscriptionActive = billingState.status == SubscriptionBilling.Status.ACTIVE,
+                hasFreeCode = authStore.freeCode != null,
+            )
 
             SettingsGroup(
                 title = "接続",
@@ -444,8 +441,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Wi-Fi の外から PC につなぐ「外出先の通信」には、定期購入か無料コードが必要です。" +
-                                    "同じ Wi-Fi・テザリングでの接続はこれまでどおり無料です。",
+                                text = cloudAccessDescription(BuildConfig.BILLING_ENABLED),
                                 fontSize = 13.sp,
                                 color = extra.mute,
                             )

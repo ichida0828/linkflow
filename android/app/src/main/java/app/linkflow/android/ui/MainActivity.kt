@@ -399,6 +399,7 @@ private fun LinkFlowMainScreen(
                         onRequestMediaPermission = { mediaPermLauncher.launch(mediaPermission) },
                         onOpenPairing = { showPairingScreen = true },
                         onDraggingChange = { isPhotoDragging = it },
+                        backEnabled = !sheetExpanded,
                     )
                     PAGE_REMOTE -> RemoteControlScreen(
                         isPaired = isPaired,

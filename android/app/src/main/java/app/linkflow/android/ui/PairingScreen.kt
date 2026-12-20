@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +62,9 @@ fun PairingScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // 端末の「戻る」でも、左上の矢印と同じように前の画面へ戻る（無いとアプリごと閉じる）
+    BackHandler(onBack = onBack)
 
     var rawCode by remember { mutableStateOf("") }
     var isPairing by remember { mutableStateOf(false) }
@@ -148,9 +152,11 @@ fun PairingScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "1. PC 版 LinkFlow で「ペアリングコードを表示」を開きます。\n" +
-                            "2. 下の「QR コードをスキャン」を押すか、コードを貼り付けて接続します。\n" +
-                            "3. 同一 Wi-Fi / テザリング / クラウド中継（外出先）のいずれかで PC に到達できる状態にしてください。",
+                        text = "1. スマホと PC を同じ Wi-Fi につなぎます（スマホのテザリングでもつながります）。\n" +
+                            "2. PC 版 LinkFlow で「設定 → ペアリング」を開き、QR コードを出します。" +
+                            "2 台目からは「別の端末を追加」を押します。\n" +
+                            "3. 下の「QR コードをスキャン」で読み取ります。" +
+                            "カメラを使えないときは、PC の「URI をコピー」の文字を貼り付けてください。",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
