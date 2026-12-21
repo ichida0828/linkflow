@@ -351,8 +351,8 @@ class LinkFlowAppController {
       pcScreenStreamer: this.pcScreenStreamer,
       callbacks: {
         onPaired: (device) => {
-          // ペアリングできたので、中継の待機は不要
-          this.pairingRelay.stop();
+          // ペアリングできたので、中継の待機は不要。ただし成功の返事が中継を通ってスマホへ戻るまでは待つ
+          this.pairingRelay.stopSoon();
           this.syncSessionsFromPaired();
           this.syncRelayConnection();
           void this.discovery.knockDevice(device.deviceId, this.server.listeningPort);

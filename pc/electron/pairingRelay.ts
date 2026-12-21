@@ -7,6 +7,9 @@ export interface PairingTunnel {
   stop(): void;
 }
 
+/** ペアリング成功から中継の待機を止めるまでの猶予（返事がスマホに届くまで） */
+export const PAIRING_RELAY_STOP_GRACE_MS = 10_000;
+
 export type PairingTunnelFactory = (options: RelayTunnelClientOptions) => PairingTunnel;
 
 export interface PairingRelayStartParams {
@@ -62,6 +65,20 @@ export class PairingRelayManager {
     this.timer.unref?.();
     tunnel.start();
     return true;
+  }
+
+  /**
+   * 少し待ってから待機を止める。ペアリング成功の返事は、この中継を通ってスマホへ戻るので、
+   * 成功した瞬間に止めると返事が届かない。待つ間に新しい QR が出たら、そちらは止めない。
+   */
+  stopSoon(delayMs: number = PAIRING_RELAY_STOP_GRACE_MS): void {
+    const tunnel = this.tunnel;
+    if (!tunnel) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      if (this.tunnel === tunnel) this.stop();
+    }, delayMs);
+    this.timer.unref?.();
   }
 
   /** 待機を止める（待機していなければ何もしない） */

@@ -97,6 +97,33 @@ describe('PairingRelayManager', () => {
     expect(m.isActive()).toBe(false);
   });
 
+  it('stopSoon() は返事が届くまで待ってから止める', () => {
+    const { tunnels, factory } = fakeFactory();
+    const m = new PairingRelayManager(factory as never);
+    m.start(params(Date.now() + 60_000));
+    m.stopSoon(10_000);
+    expect(tunnels[0].stop).not.toHaveBeenCalled();
+    expect(m.isActive()).toBe(true);
+    vi.advanceTimersByTime(10_001);
+    expect(tunnels[0].stop).toHaveBeenCalledOnce();
+    expect(m.isActive()).toBe(false);
+    // 元の期限のタイマーで二重に止めない
+    vi.advanceTimersByTime(60_000);
+    expect(tunnels[0].stop).toHaveBeenCalledOnce();
+  });
+
+  it('stopSoon() の待ち中に新しい QR が出たら、新しい待機は止めない', () => {
+    const { tunnels, factory } = fakeFactory();
+    const m = new PairingRelayManager(factory as never);
+    m.start(params(Date.now() + 60_000));
+    m.stopSoon(10_000);
+    m.start(params(Date.now() + 60_000));
+    vi.advanceTimersByTime(10_001);
+    expect(tunnels[0].stop).toHaveBeenCalledOnce();
+    expect(tunnels[1].stop).not.toHaveBeenCalled();
+    expect(m.isActive()).toBe(true);
+  });
+
   it('すでに期限切れなら起動しない', () => {
     const { tunnels, factory } = fakeFactory();
     const m = new PairingRelayManager(factory as never);
