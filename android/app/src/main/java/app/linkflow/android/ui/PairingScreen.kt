@@ -69,6 +69,7 @@ fun PairingScreen(
     var rawCode by remember { mutableStateOf("") }
     var isPairing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var usingRelay by remember { mutableStateOf(false) }
 
     fun executePairing(code: String) {
         if (isPairing) return
@@ -79,8 +80,10 @@ fun PairingScreen(
         errorMessage = null
         scope.launch {
             isPairing = true
-            val result = pcClient.pair(payload)
+            usingRelay = false
+            val result = pcClient.pair(payload, onRelayFallback = { usingRelay = true })
             isPairing = false
+            usingRelay = false
             if (result.isSuccess) {
                 onPairedSuccess()
             } else {
@@ -152,12 +155,15 @@ fun PairingScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "1. スマホと PC を同じ Wi-Fi につなぎます（スマホのテザリングでもつながります）。\n" +
-                            "2. PC 版 LinkFlow で「設定 → ペアリング」を開き、QR コードを出します。" +
+                        text = "1. PC 版 LinkFlow で「設定 → ペアリング」を開き、QR コードを出します。" +
                             "2 台目からは「別の端末を追加」を押します。\n" +
-                            "3. 下の「QR コードをスキャン」で読み取ります。" +
+                            "2. 下の「QR コードをスキャン」で読み取ります。" +
                             "カメラを使えないときは、PC の「URI をコピー」の文字を貼り付けてください。",
                         style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "同じ Wi-Fi でなくてもつながります。クラウド中継を使わない設定の PC では、同じ Wi-Fi が必要です。",
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
@@ -237,6 +243,13 @@ fun PairingScreen(
                         Text("ペアリング実行")
                     }
                 }
+            }
+
+            if (usingRelay) {
+                Text(
+                    text = "クラウド中継でつないでいます…",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
 
             if (errorMessage != null) {

@@ -67,6 +67,8 @@ class RelayClient(
     /** P2P が開いた・閉じた（開いている間は、内部多重化フレームを中継ではなく P2P で送る） */
     private val onP2pOpenChanged: (Boolean) -> Unit = {},
     p2pScheduler: P2pScheduler = P2pScheduler.system(),
+    /** "pair" ならペアリング用の接続（URL に purpose=pair を付け、利用資格ヘッダーは付けない）。通常は null */
+    private val purpose: String? = null,
 ) {
 
     enum class RelayState {
@@ -144,7 +146,9 @@ class RelayClient(
             "proxy-connection",
         )
 
-        fun buildRelayWsUrl(rawHttpUrl: String, roomId: String): String {
+        const val PURPOSE_PAIR = "pair"
+
+        fun buildRelayWsUrl(rawHttpUrl: String, roomId: String, purpose: String? = null): String {
             val normalized = Protocol.normalizeHttpUrl(rawHttpUrl)?.trimEnd('/')
                 ?: throw IllegalArgumentException("中継サーバー URL が不正です: $rawHttpUrl")
             val wsBase = when {
@@ -154,7 +158,8 @@ class RelayClient(
                     "ws://" + normalized.substring(7)
                 else -> throw IllegalArgumentException("中継サーバー URL のスキームが不正です")
             }
-            return "$wsBase/ws?room=$roomId&role=android"
+            val purposeQuery = purpose?.takeIf { it.isNotBlank() }?.let { "&purpose=$it" }.orEmpty()
+            return "$wsBase/ws?room=$roomId&role=android$purposeQuery"
         }
     }
 
@@ -249,7 +254,7 @@ class RelayClient(
             updateStatus(RelayStatus(RelayState.ERROR, false, err.message))
             return false
         }
-        val wsUrl = runCatching { buildRelayWsUrl(relayUrl, keys.roomId) }.getOrElse { err ->
+        val wsUrl = runCatching { buildRelayWsUrl(relayUrl, keys.roomId, purpose) }.getOrElse { err ->
             updateStatus(RelayStatus(RelayState.ERROR, false, err.message))
             return false
         }
@@ -276,7 +281,10 @@ class RelayClient(
             .url(wsUrl)
             .header("Authorization", "Bearer ${keys.authProof}")
             .apply {
-                entitlementHeaderProvider()?.let { header(Entitlement.HEADER_NAME, it) }
+                // ペアリング用は無料。利用資格ヘッダーは付けない
+                if (purpose != PURPOSE_PAIR) {
+                    entitlementHeaderProvider()?.let { header(Entitlement.HEADER_NAME, it) }
+                }
             }
             .build()
 

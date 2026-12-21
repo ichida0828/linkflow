@@ -51,6 +51,8 @@ export interface RelayHttpResponseResult {
 export interface RelayTunnelClientOptions {
   relayUrl: string;
   authToken: string;
+  /** 'pair' のとき、authToken には pairToken を渡し、ペアリング用の接続（&purpose=pair）にする */
+  purpose?: 'pair';
   localPcPort: number | (() => number);
   pcCertFingerprint: string | (() => string);
   requestTimeoutMs?: number;
@@ -117,7 +119,11 @@ function rawDataToBuffer(rawData: RawData): Buffer {
  * http(s)://... または ws(s)://... のリレー基底 URL を正規化し、
  * WebSocket 接続用 URL（/ws?room=<roomId>&role=pc）を組み立てる。
  */
-export function buildRelayWsUrl(relayBaseUrl: string, roomId: string): string {
+export function buildRelayWsUrl(
+  relayBaseUrl: string,
+  roomId: string,
+  purpose?: 'pair'
+): string {
   const trimmed = relayBaseUrl.trim();
   const parsed = new URL(trimmed);
   if (parsed.protocol === 'http:') {
@@ -130,7 +136,7 @@ export function buildRelayWsUrl(relayBaseUrl: string, roomId: string): string {
 
   const basePath = parsed.pathname.replace(/\/+$/, '');
   parsed.pathname = `${basePath}/ws`;
-  parsed.search = `room=${encodeURIComponent(roomId)}&role=pc`;
+  parsed.search = `room=${encodeURIComponent(roomId)}&role=pc${purpose === 'pair' ? '&purpose=pair' : ''}`;
   parsed.hash = '';
   return parsed.toString();
 }
@@ -336,6 +342,7 @@ class PinnedLoopbackAgent extends https.Agent {
 export class RelayTunnelClient {
   private readonly relayUrl: string;
   private readonly roomId: string;
+  private readonly purpose: 'pair' | undefined;
   private readonly authProof: string;
   private readonly helloMacKey: Buffer;
   private readonly baseKey: Buffer;
@@ -375,6 +382,7 @@ export class RelayTunnelClient {
     this.relayUrl = options.relayUrl.trim();
     const creds = deriveRelayCredentials(options.authToken);
     this.roomId = creds.roomId;
+    this.purpose = options.purpose;
     this.authProof = creds.authProof;
     this.helloMacKey = creds.helloMacKey;
     this.baseKey = creds.baseKey;
@@ -674,7 +682,7 @@ export class RelayTunnelClient {
 
     let wsUrl: string;
     try {
-      wsUrl = buildRelayWsUrl(this.relayUrl, this.roomId);
+      wsUrl = buildRelayWsUrl(this.relayUrl, this.roomId, this.purpose);
     } catch (err) {
       this.setState('error', err instanceof Error ? err.message : String(err));
       return;

@@ -6,9 +6,13 @@ import { startMockRelayServer, type MockRelayServer } from '../src/mockServer';
 import {
   HEALTH_RESPONSE,
   MAX_PAYLOAD_BYTES,
+  PAIR_ROOM_LIFETIME_MS,
+  PAIR_ROOM_MAX_BYTES,
   extractBearerAuthProof,
   isValidRole,
   isValidRoomId,
+  roomObjectName,
+  validateWsParams,
 } from '../src/protocol';
 import { RelayRoom } from '../src/relayRoom';
 
@@ -86,7 +90,14 @@ class FakeDurableObjectState {
     delete: async (key: string): Promise<boolean> => {
       return this.storageMap.delete(key);
     },
+    setAlarm: async (time: number): Promise<void> => {
+      this.alarmAt = time;
+    },
+    deleteAll: async (): Promise<void> => {
+      this.storageMap.clear();
+    },
   };
+  alarmAt: number | null = null;
 
   setWebSocketAutoResponse(pair: FakeWebSocketRequestResponsePair): void {
     this.autoResponsePair = pair;
@@ -487,6 +498,75 @@ describe('プロトコル検証と Worker エントリ', () => {
 
     const resNewUser = await room.fetch(makeReq('pc', PROOF_2));
     expect(resNewUser.status).toBe(101);
+  });
+
+  describe('ペアリング用の部屋（purpose=pair）', () => {
+    it('不正な purpose は 400、pair は受け付けて部屋の名前を分ける', () => {
+      const bad = validateWsParams(
+        new URL(`https://relay.example/ws?room=${ROOM_A}&role=pc&purpose=x`),
+        `Bearer ${PROOF_1}`,
+      );
+      expect(bad).toMatchObject({ ok: false, status: 400 });
+      const ok = validateWsParams(
+        new URL(`https://relay.example/ws?room=${ROOM_A}&role=pc&purpose=pair`),
+        `Bearer ${PROOF_1}`,
+      );
+      expect(ok).toMatchObject({ ok: true, purpose: 'pair' });
+      const normal = validateWsParams(
+        new URL(`https://relay.example/ws?room=${ROOM_A}&role=pc`),
+        `Bearer ${PROOF_1}`,
+      );
+      expect(normal).toMatchObject({ ok: true, purpose: 'session' });
+      expect(roomObjectName(ROOM_A, 'pair')).toBe(`pair:${ROOM_A}`);
+      expect(roomObjectName(ROOM_A, 'session')).toBe(ROOM_A);
+    });
+
+    it('期限を設定し、量の上限を超えたら切り、期限が来たら全員閉じて記録を消す', async () => {
+      const state = new FakeDurableObjectState();
+      const room = new RelayRoom(
+        state as unknown as ConstructorParameters<typeof RelayRoom>[0],
+        {} as RelayEnv,
+      );
+      const req = (role: string) =>
+        new Request(`https://relay.example/ws?room=${ROOM_A}&role=${role}&purpose=pair`, {
+          headers: { Authorization: `Bearer ${PROOF_1}`, Upgrade: 'websocket' },
+        });
+      const before = Date.now();
+      expect((await room.fetch(req('pc'))).status).toBe(101);
+      const expiresAt = state.storageMap.get('pairExpiresAt') as number;
+      expect(expiresAt).toBeGreaterThanOrEqual(before + PAIR_ROOM_LIFETIME_MS);
+      expect(state.alarmAt).toBe(expiresAt);
+      expect((await room.fetch(req('android'))).status).toBe(101);
+      const pc = state.getWebSockets('pc')[0];
+      const and = state.getWebSockets('android')[0];
+
+      // 上限ちょうどまでは中継する
+      await room.webSocketMessage(pc as unknown as WebSocket, new Uint8Array(PAIR_ROOM_MAX_BYTES).buffer);
+      expect((and.sent.at(-1) as ArrayBuffer).byteLength).toBe(PAIR_ROOM_MAX_BYTES);
+      // 1 バイトでも超えたら 1008 で切る
+      await room.webSocketMessage(pc as unknown as WebSocket, new Uint8Array(1).buffer);
+      expect(pc.closed).toEqual({ code: 1008, reason: 'pair room limit' });
+
+      // 期限が来たら残りを閉じて記録を消す
+      await room.alarm();
+      expect(and.closed).toEqual({ code: 1000, reason: 'pair room expired' });
+      expect(state.storageMap.size).toBe(0);
+    });
+
+    it('期限を過ぎた部屋には入れない（410）', async () => {
+      const state = new FakeDurableObjectState();
+      const room = new RelayRoom(
+        state as unknown as ConstructorParameters<typeof RelayRoom>[0],
+        {} as RelayEnv,
+      );
+      state.storageMap.set('pairExpiresAt', Date.now() - 1);
+      const res = await room.fetch(
+        new Request(`https://relay.example/ws?room=${ROOM_A}&role=android&purpose=pair`, {
+          headers: { Authorization: `Bearer ${PROOF_1}`, Upgrade: 'websocket' },
+        }),
+      );
+      expect(res.status).toBe(410);
+    });
   });
 });
 

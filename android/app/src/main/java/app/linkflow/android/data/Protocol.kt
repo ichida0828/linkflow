@@ -88,7 +88,20 @@ object Protocol {
         val pairToken: String,
         val certFingerprint: String,
         val relayUrl: String? = null,
+        /** PC が中継で待機していて、同じ Wi-Fi でなくても中継経由でペアリングできる */
+        val relayPair: Boolean = false,
     )
+
+    /** 直接のペアリングを短い待ち時間で切り上げて、すぐ中継に回れるようにするか */
+    fun canPairViaRelay(payload: PairingPayload): Boolean =
+        payload.relayPair && normalizeHttpUrl(payload.relayUrl) != null
+
+    /**
+     * 直接のペアリングがすべて失敗したあと、中継を試すか。
+     * PC が「だめ」と答えた（401 / 409）ときは、中継でも結果は同じなので試さない。
+     */
+    fun shouldTryRelayPairing(payload: PairingPayload, directRejectedByPc: Boolean): Boolean =
+        !directRejectedByPc && canPairViaRelay(payload)
 
     data class PairRequest(
         val pairToken: String,
@@ -826,6 +839,7 @@ object Protocol {
             pairToken = pairToken,
             certFingerprint = fingerprint,
             relayUrl = relayUrl,
+            relayPair = json.optBoolean("relayPair", false),
         )
     }
 

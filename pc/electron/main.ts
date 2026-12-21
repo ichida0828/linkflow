@@ -67,6 +67,8 @@ import {
   toPublicPairedDevice
 } from './security';
 import { LinkFlowServer } from './server';
+import { canUsePairingRelay, PairingRelayManager } from './pairingRelay';
+import { RelayTunnelClient } from './relayTunnel';
 import { formatTimestampPrefix, TransferManager } from './transfer';
 import {
   APP_USER_MODEL_ID,
@@ -156,6 +158,8 @@ class LinkFlowAppController {
   private security!: SecurityManager;
   private transfer!: TransferManager;
   private server!: LinkFlowServer;
+  /** QR ペアリング中だけ動く、中継経由のペアリング待機 */
+  private readonly pairingRelay = new PairingRelayManager((o) => new RelayTunnelClient(o));
   private discovery!: DiscoveryManager;
   private edgeDrop!: EdgeDropWindowManager;
   private laserPointer!: LaserPointerWindowManager;
@@ -347,6 +351,8 @@ class LinkFlowAppController {
       pcScreenStreamer: this.pcScreenStreamer,
       callbacks: {
         onPaired: (device) => {
+          // ペアリングできたので、中継の待機は不要
+          this.pairingRelay.stop();
           this.syncSessionsFromPaired();
           this.syncRelayConnection();
           void this.discovery.knockDevice(device.deviceId, this.server.listeningPort);
@@ -624,6 +630,7 @@ class LinkFlowAppController {
     this.scrcpyManager?.shutdown();
     void this.remoteControl?.shutdown();
     this.discovery?.stop();
+    this.pairingRelay.stop();
     void this.server?.stop();
     this.edgeDrop?.destroy();
     this.laserPointer?.destroy();
@@ -1547,6 +1554,7 @@ class LinkFlowAppController {
       const settings = this.security.getSettings();
       const trimmedRelayUrl = settings.relayUrl.trim();
 
+      const relayPair = canUsePairingRelay(settings);
       const payload: PairingQrPayload = {
         v: PROTOCOL_VERSION,
         pcId: identity.pcId,
@@ -1555,8 +1563,21 @@ class LinkFlowAppController {
         port: this.server.listeningPort,
         pairToken: token,
         certFingerprint: identity.certFingerprint,
-        ...(trimmedRelayUrl && isValidHttpUrl(trimmedRelayUrl) ? { relayUrl: trimmedRelayUrl } : {})
+        ...(trimmedRelayUrl && isValidHttpUrl(trimmedRelayUrl) ? { relayUrl: trimmedRelayUrl } : {}),
+        ...(relayPair ? { relayPair: true } : {})
       };
+
+      if (relayPair) {
+        this.pairingRelay.start({
+          relayUrl: trimmedRelayUrl,
+          pairToken: token,
+          expiresAt,
+          localPcPort: () => this.server.listeningPort,
+          pcCertFingerprint: () => identity.certFingerprint
+        });
+      } else {
+        this.pairingRelay.stop();
+      }
 
       const uri = encodePairingUri(payload);
       const qrDataUrl = await QRCode.toDataURL(uri, {

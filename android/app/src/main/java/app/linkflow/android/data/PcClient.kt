@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +53,12 @@ internal fun nextReconnectBackoffMs(currentMs: Long): Long = when {
 
 /** 中継接続中に発表モードの laser_move を合算する時間（ms）。送信側の間隔（約 16ms）と同じ */
 private const val RELAY_LASER_MERGE_MS = 16L
+
+/** 中継に回れるペアリングで、直接の接続を待つ時間（すぐ中継に回すため短くする） */
+private const val DIRECT_PAIR_CONNECT_TIMEOUT_MS = 3_000L
+
+/** 中継でのペアリング全体（接続待ち・やり取り）の上限 */
+private const val RELAY_PAIR_TOTAL_TIMEOUT_MS = 20_000L
 
 class PcClient(
     private val authStore: AuthStore,
@@ -200,10 +207,24 @@ class PcClient(
     /**
      * ペアリング URI から得た情報を使って PC の /api/pair を実行する。
      */
-    suspend fun pair(payload: Protocol.PairingPayload): Result<Protocol.PairResponse> =
+    suspend fun pair(
+        payload: Protocol.PairingPayload,
+        /** 直接がだめで、暗号化した中継に回る直前に呼ぶ（画面の表示用） */
+        onRelayFallback: () -> Unit = {},
+    ): Result<Protocol.PairResponse> =
         withContext(Dispatchers.IO) {
             val identity = tlsIdentityProvider()
-            val client = getPinnedClient(payload.certFingerprint)
+            val canRelay = Protocol.canPairViaRelay(payload)
+            val client = getPinnedClient(payload.certFingerprint).let { base ->
+                // 中継に回れるなら、直接の接続待ちを短くして待たせない
+                if (canRelay) {
+                    base.newBuilder()
+                        .connectTimeout(DIRECT_PAIR_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .build()
+                } else {
+                    base
+                }
+            }
             val requestBodyJson = Protocol.PairRequest(
                 pairToken = payload.pairToken,
                 deviceId = authStore.getOrCreateDeviceId(),
@@ -275,8 +296,101 @@ class PcClient(
                 }
             }
 
-            Result.failure(lastError ?: IOException("PC に接続できませんでした"))
+            // ここに来るのは、PC が「だめ」と答えずに、どのホストにも届かなかったとき
+            if (Protocol.shouldTryRelayPairing(payload, directRejectedByPc = false)) {
+                onRelayFallback()
+                return@withContext pairViaRelay(payload, requestBodyJson)
+            }
+
+            // PC までは届いたが失敗した（500 など）ときは、その理由をそのまま見せる
+            val reachedPc = lastError?.message?.startsWith("ペアリング失敗") == true
+            Result.failure(
+                if (reachedPc) lastError!!
+                else IOException("PC に届きませんでした。同じ Wi-Fi につなぐか、PC の LinkFlow を最新にしてください。"),
+            )
         }
+
+    /**
+     * 暗号化した中継経由でペアリングする（同じ Wi-Fi でないとき）。
+     * 部屋と鍵は authToken の代わりに pairToken から作る。ペアリング用の接続は利用資格が要らない。
+     */
+    private suspend fun pairViaRelay(
+        payload: Protocol.PairingPayload,
+        requestBodyJson: String,
+    ): Result<Protocol.PairResponse> {
+        val relayUrl = payload.relayUrl ?: return Result.failure(IOException("中継サーバー URL がありません"))
+        val relay = RelayClient(
+            relayUrl = relayUrl,
+            authToken = payload.pairToken,
+            tlsIdentityProvider = tlsIdentityProvider,
+            localPortProvider = localServerPortProvider,
+            onWsJsonReceived = {},
+            sharedRelayHttpClient = sharedRelayHttpClient,
+            purpose = RelayClient.PURPOSE_PAIR,
+        )
+        val outcome = runCatching {
+            coroutineScope {
+                val connection = launch { relay.connectAndWait() }
+                try {
+                    val connected = withTimeoutOrNull(RELAY_PAIR_TOTAL_TIMEOUT_MS) {
+                        while (!relay.isPeerOnline()) {
+                            if (connection.isCompleted) return@withTimeoutOrNull false
+                            delay(100)
+                        }
+                        true
+                    } ?: false
+                    if (!connected) {
+                        throw IOException("クラウド中継で PC に届きませんでした。PC のペアリング画面を開いたままか確かめてください。")
+                    }
+                    val resp = relay.sendHttpRequest(
+                        method = "POST",
+                        path = "/api/pair",
+                        headers = mapOf("Content-Type" to "application/json"),
+                        contentLength = requestBodyJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                        bodyStreamProvider = { requestBodyJson.toByteArray(Charsets.UTF_8).inputStream() },
+                        timeoutMs = RELAY_PAIR_TOTAL_TIMEOUT_MS,
+                    )
+                    val body = String(resp.body, Charsets.UTF_8)
+                    when {
+                        resp.status == 401 ->
+                            throw UnauthorizedPairException("ペアリングトークンが無効または期限切れです")
+                        resp.status == 409 -> {
+                            val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                            throw PairRejectedException(msg ?: "この PC ではこれ以上ペアリングできません (409)")
+                        }
+                        resp.status !in 200..299 -> throw IOException("ペアリング失敗 (${resp.status})")
+                    }
+                    Protocol.PairResponse.fromJson(JSONObject(body))
+                } finally {
+                    relay.close()
+                    connection.cancel()
+                }
+            }
+        }
+        val pairRes = outcome.getOrElse { return Result.failure(it) }
+        authStore.savePairing(
+            pcId = pairRes.pcId,
+            pcName = pairRes.pcName,
+            authToken = pairRes.authToken,
+            pcCertFingerprint = payload.certFingerprint,
+            hosts = payload.hosts,
+            pcPort = payload.port,
+            relayUrl = pairRes.relayUrl ?: payload.relayUrl,
+        )
+        resetDiscoveryCaches()
+        _activePcId.value = authStore.activePcId
+        onActivePcChanged()
+        recordHistory(
+            direction = Direction.OUTGOING,
+            kindLabel = "ペアリング",
+            title = pairRes.pcName,
+            detail = "クラウド中継でペアリングしました",
+            success = true,
+        )
+        reconnectNow()
+        return Result.success(pairRes)
+    }
 
     fun start() {
         if (connectionLoopJob?.isActive == true) return
