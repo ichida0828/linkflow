@@ -1,57 +1,44 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { LinkFlowStateSnapshot } from '../electron/types';
 import { AdbStatusChip } from './AdbStatusChip';
-import { ClipboardNotifyPanel } from './ClipboardNotifyPanel';
 import { ConnectionChip } from './ConnectionChip';
 import { FEATURES } from './edition';
-import { getNavItems, type PageKey } from './navigation';
+import {
+  getNavItems,
+  isPageLockedWhenUnpaired,
+  navLabel,
+  PAGE_TITLES,
+  type PageKey,
+  type SettingsKey
+} from './navigation';
 import { Onboarding } from './Onboarding';
 import { PhoneMirrorPanel } from './PhoneMirrorPanel';
-import { PhotoTray } from './PhotoTray';
-import { SettingsPanel, SETTINGS_TITLES, type SettingsKey } from './SettingsPanel';
+import { ReceivePanel } from './ReceivePanel';
+import { SettingsPanel } from './SettingsPanel';
 import { TransferPanel } from './TransferPanel';
 import { Icon } from './ui/Icon';
 import { ToastProvider, useToast } from './ui/Toast';
 
 const NAV_ITEMS = getNavItems(FEATURES);
 
-const PAGE_TITLES: Record<PageKey, string> = {
-  transfer: '送信',
-  photos: '写真',
-  clipboard: 'クリップボードと通知',
-  phone: 'スマホ操作',
-  settings: '設定'
-};
-
 const AppShell: React.FC = () => {
   const { say } = useToast();
   const [state, setState] = useState<LinkFlowStateSnapshot | null>(null);
-  const [page, setPage] = useState<PageKey>('transfer');
-  const [settingsSub, setSettingsSub] = useState<SettingsKey | null>(null);
+  const [page, setPage] = useState<PageKey>('send');
+  const [settingsKey, setSettingsKey] = useState<SettingsKey>('devices');
+  /** 端末を追加するために「送る」ページへ QR を出している */
+  const [addingDevice, setAddingDevice] = useState(false);
   const [knocking, setKnocking] = useState(false);
   const [adbRefreshing, setAdbRefreshing] = useState(false);
   const [openPopover, setOpenPopover] = useState<'none' | 'conn' | 'adb'>('none');
-  const [photoReloadTick, setPhotoReloadTick] = useState(0);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const deviceCountRef = useRef<number | null>(null);
 
   useEffect(() => {
     let mounted = true;
     void window.linkflow.getState().then((initial) => {
       if (!mounted) return;
       setState(initial);
-      if (!initial.settings.onboardingShown) {
-        if (initial.pairedDevice) {
-          // 既存の利用者（ペアリング済み）にはガイドを出さず、表示済みにだけする
-          void window.linkflow.updateSettings({ onboardingShown: true });
-        } else {
-          // 未ペアリングならガイドを先に見せる（ペアリング画面への移動は閉じた後）
-          setOnboardingOpen(true);
-        }
-      } else if (!initial.pairedDevice) {
-        // 未ペアリングなら最初にペアリング画面を開く
-        setPage('settings');
-        setSettingsSub('pair');
-      }
     });
     const unsubscribe = window.linkflow.onStateUpdated((snapshot) => {
       setState(snapshot);
@@ -62,6 +49,29 @@ const AppShell: React.FC = () => {
     };
   }, []);
 
+  // 端末が増えたら（ペアリングできたら）QR の画面を閉じる
+  const deviceCount = state?.devices.length ?? null;
+  useEffect(() => {
+    const prev = deviceCountRef.current;
+    deviceCountRef.current = deviceCount;
+    if (prev !== null && deviceCount !== null && deviceCount > prev) {
+      setAddingDevice(false);
+    }
+  }, [deviceCount]);
+
+  const goPage = (next: PageKey) => {
+    setPage(next);
+    setOpenPopover('none');
+    if (next !== 'send') setAddingDevice(false);
+  };
+
+  const goSettings = (key: SettingsKey) => {
+    setPage('settings');
+    setSettingsKey(key);
+    setAddingDevice(false);
+    setOpenPopover('none');
+  };
+
   const closeOnboarding = (toPairing: boolean) => {
     setOnboardingOpen(false);
     void window.linkflow
@@ -70,15 +80,9 @@ const AppShell: React.FC = () => {
       .catch(() => undefined);
     if (toPairing) {
       setOpenPopover('none');
-      setPage('settings');
-      setSettingsSub('pair');
+      setPage('send');
+      setAddingDevice(true);
     }
-  };
-
-  const goPage = (next: PageKey) => {
-    setPage(next);
-    setSettingsSub(null);
-    setOpenPopover('none');
   };
 
   const toggleConn = useCallback(() => {
@@ -140,130 +144,111 @@ const AppShell: React.FC = () => {
     return <div className="boot">LinkFlow を起動しています...</div>;
   }
 
-  const title = page === 'settings' && settingsSub ? SETTINGS_TITLES[settingsSub] : PAGE_TITLES[page];
-  const inSub = page === 'settings' && settingsSub !== null;
-  const privacy = state.settings.privacyMode;
+  const paired = state.pairedDevice !== null && state.pairedDevice !== undefined;
+  // 未ペアリングのときは「受け取る」「操作する」へ入れない（古い状態が残っていても「送る」へ戻す）
+  const current: PageKey =
+    !paired && isPageLockedWhenUnpaired(page) ? 'send' : !FEATURES.phoneControlTab && page === 'control' ? 'send' : page;
   const notifCount = state.notifications.length;
 
   return (
     <div className="app-shell">
       <nav className="nav" aria-label="画面の切り替え">
         {NAV_ITEMS.map((item) => {
-          const active = page === item.key;
-          const badge = item.key === 'clipboard' && notifCount > 0 && !active;
+          const active = current === item.key;
+          const locked = !paired && isPageLockedWhenUnpaired(item.key);
+          const label = navLabel(item, { paired, badge: notifCount });
+          const badge = item.key === 'receive' && notifCount > 0 && !locked;
           return (
             <button
               key={item.key}
               type="button"
               className={`nav-btn${active ? ' active' : ''}`}
-              aria-label={item.label}
-              title={item.label}
+              aria-label={label}
+              title={label}
               aria-current={active ? 'page' : undefined}
+              disabled={locked}
               onClick={() => goPage(item.key)}
             >
-              <Icon name={item.icon} size={22} strokeWidth={1.9} />
-              {badge && <span className="nav-badge">{notifCount > 99 ? '99+' : notifCount}</span>}
+              <Icon name={item.icon} size={26} strokeWidth={2} />
+              {badge && (
+                <span className="nav-badge" aria-hidden="true">
+                  {notifCount > 99 ? '99+' : notifCount}
+                </span>
+              )}
             </button>
           );
         })}
         <div className="nav-spacer" />
         <button
           type="button"
-          className={`nav-btn${page === 'settings' ? ' active' : ''}`}
-          aria-label="設定"
-          title="設定"
-          aria-current={page === 'settings' ? 'page' : undefined}
+          className={`nav-btn${current === 'settings' ? ' active' : ''}`}
+          aria-label={PAGE_TITLES.settings}
+          title={PAGE_TITLES.settings}
+          aria-current={current === 'settings' ? 'page' : undefined}
           onClick={() => goPage('settings')}
         >
-          <Icon name="gear" size={22} strokeWidth={1.9} />
+          <Icon name="gear" size={26} strokeWidth={2} />
         </button>
       </nav>
 
       <main className="main-col">
         <header className="page-head">
-          {inSub && (
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="設定の一覧へ戻る"
-              onClick={() => setSettingsSub(null)}
-            >
-              <Icon name="back" />
-            </button>
-          )}
-          <h1 className="page-title">{title}</h1>
-          {page === 'photos' && (
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="写真を再読み込み"
-              title="再読み込み"
-              onClick={() => setPhotoReloadTick((n) => n + 1)}
-            >
-              <Icon name="reload" />
-            </button>
-          )}
-          {page === 'clipboard' && (
-            <button
-              type="button"
-              className={`pill-btn${privacy ? ' on' : ''}`}
-              aria-pressed={privacy}
-              title="通知の本文と認証コードを隠します"
-              onClick={() => void handleTogglePrivacy()}
-            >
-              <Icon name="privacy" size={16} />
-              プライバシーモード
-            </button>
-          )}
-          {FEATURES.betaFeatures && (
-            <AdbStatusChip
-              status={state.scrcpyStatus}
-              open={openPopover === 'adb'}
-              refreshing={adbRefreshing}
-              onToggle={toggleAdb}
-              onRefresh={() => void handleRefreshAdb()}
-              onOpenAdbSettings={() => {
-                setOpenPopover('none');
-                setPage('settings');
-                setSettingsSub('adb');
-              }}
+          <h1 className="page-title">{PAGE_TITLES[current]}</h1>
+          <div className="page-head-chips">
+            {FEATURES.betaFeatures && paired && (
+              <AdbStatusChip
+                status={state.scrcpyStatus}
+                open={openPopover === 'adb'}
+                refreshing={adbRefreshing}
+                onToggle={toggleAdb}
+                onRefresh={() => void handleRefreshAdb()}
+                onOpenAdbSettings={() => goSettings('control')}
+              />
+            )}
+            <ConnectionChip
+              state={state}
+              open={openPopover === 'conn'}
+              knocking={knocking}
+              onToggle={toggleConn}
+              onReconnect={() => void handleReconnect()}
+              onSelectDevice={(deviceId) => void handleSelectDevice(deviceId)}
+              onOpenConnSettings={() => goSettings('devices')}
             />
-          )}
-          <ConnectionChip
-            state={state}
-            open={openPopover === 'conn'}
-            knocking={knocking}
-            onToggle={toggleConn}
-            onReconnect={() => void handleReconnect()}
-            onSelectDevice={(deviceId) => void handleSelectDevice(deviceId)}
-            onOpenConnSettings={() => {
-              setOpenPopover('none');
-              setPage('settings');
-              setSettingsSub('conn');
-            }}
-          />
+          </div>
         </header>
 
         <div className="page-body">
-          {page === 'transfer' && <TransferPanel state={state} />}
-          {page === 'photos' && <PhotoTray state={state} reloadSignal={photoReloadTick} />}
-          {page === 'clipboard' && <ClipboardNotifyPanel state={state} />}
-          {FEATURES.phoneControlTab && page === 'phone' && <PhoneMirrorPanel state={state} />}
-          {page === 'settings' && (
+          {current === 'send' && (
+            <TransferPanel
+              state={state}
+              addingDevice={addingDevice}
+              onStateChange={setState}
+              onCancelAdding={() => setAddingDevice(false)}
+            />
+          )}
+          {current === 'receive' && (
+            <ReceivePanel state={state} onTogglePrivacy={() => void handleTogglePrivacy()} />
+          )}
+          {FEATURES.phoneControlTab && current === 'control' && <PhoneMirrorPanel state={state} />}
+          {current === 'settings' && (
             <SettingsPanel
               state={state}
-              sub={settingsSub}
-              onSubChange={setSettingsSub}
+              section={settingsKey}
+              onSectionChange={setSettingsKey}
               onStateChange={(next) => setState(next)}
               onSettingsUpdated={(next) => setState((prev) => (prev ? { ...prev, settings: next } : prev))}
               onOpenOnboarding={() => setOnboardingOpen(true)}
+              onAddDevice={() => {
+                setPage('send');
+                setAddingDevice(true);
+              }}
             />
           )}
         </div>
       </main>
       {onboardingOpen && (
         <Onboarding
-          paired={state.pairedDevice !== null && state.pairedDevice !== undefined}
+          paired={paired}
           onClose={() => closeOnboarding(false)}
           onOpenPairing={() => closeOnboarding(true)}
         />

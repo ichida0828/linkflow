@@ -11,8 +11,11 @@ import { EDITION_FILE_NAME, resolveEdition } from '../electron/editionRuntime';
 import {
   BETA_SETTINGS_KEYS,
   getNavItems,
-  getSettingsLayout,
-  isSettingsKeyAvailable
+  getSettingsKeys,
+  isPageLockedWhenUnpaired,
+  isSettingsKeyAvailable,
+  navLabel,
+  PAGE_TITLES
 } from '../src/navigation';
 
 describe('版の分け方: 版の判定', () => {
@@ -83,44 +86,58 @@ describe('版の分け方: 機能の有無', () => {
 });
 
 describe('版の分け方: タブと設定の表示切り替え', () => {
-  it('Git 版のタブは今と同じ（送信・写真・クリップボードと通知・スマホ操作）', () => {
+  it('Git 版のタブは 送る・受け取る・操作する（設定は下に別置き）', () => {
     expect(getNavItems(getEditionFeatures('git')).map((i) => [i.key, i.label, i.icon])).toEqual([
-      ['transfer', '送信', 'send'],
-      ['photos', '写真', 'photos'],
-      ['clipboard', 'クリップボードと通知', 'clip'],
-      ['phone', 'スマホ操作', 'phone']
+      ['send', '送る', 'send'],
+      ['receive', '受け取る', 'recv'],
+      ['control', '操作する', 'touch']
     ]);
+    expect(PAGE_TITLES.settings).toBe('設定');
   });
 
-  it('Store 版のタブは 送信・写真・クリップボードと通知 に「スマホ操作」が無く、設定は別に出る', () => {
+  it('Store 版のタブは 送る・受け取る だけで「操作する」が無い', () => {
     const labels = getNavItems(getEditionFeatures('store')).map((i) => i.label);
-    expect(labels).toEqual(['送信', '写真', 'クリップボードと通知']);
-    expect(labels).not.toContain('スマホ操作');
+    expect(labels).toEqual(['送る', '受け取る']);
+    expect(labels).not.toContain('操作する');
   });
 
-  it('Git 版の設定の並びは今と同じ', () => {
-    expect(getSettingsLayout(getEditionFeatures('git'))).toEqual([
-      { title: '接続', keys: ['pair', 'conn'] },
-      { title: 'ファイル・写真', keys: ['folder', 'metered', 'apk'] },
-      { title: 'クリップボード・通知', keys: ['clip'] },
-      { title: 'スマホ操作', keys: ['cursor', 'mirror', 'adb', 'power'] },
-      { title: 'デスクトップ', keys: ['edge', 'key', 'start'] }
+  it('未ペアリングでは「受け取る」「操作する」が使えず、名前に理由が付く', () => {
+    const items = getNavItems(getEditionFeatures('git'));
+    const byKey = Object.fromEntries(items.map((i) => [i.key, i]));
+    expect(isPageLockedWhenUnpaired('send')).toBe(false);
+    expect(isPageLockedWhenUnpaired('receive')).toBe(true);
+    expect(isPageLockedWhenUnpaired('control')).toBe(true);
+    expect(isPageLockedWhenUnpaired('settings')).toBe(false);
+    expect(navLabel(byKey.receive, { paired: false })).toBe('受け取る（スマホとつなぐと使えます）');
+    expect(navLabel(byKey.control, { paired: false })).toBe('操作する（スマホとつなぐと使えます）');
+    expect(navLabel(byKey.send, { paired: false })).toBe('送る');
+  });
+
+  it('「受け取る」には新着の件数が名前に付く（件数 0 なら付けない）', () => {
+    const receive = getNavItems(getEditionFeatures('git')).find((i) => i.key === 'receive')!;
+    expect(navLabel(receive, { paired: true, badge: 6 })).toBe('受け取る（新着 6 件）');
+    expect(navLabel(receive, { paired: true, badge: 0 })).toBe('受け取る');
+  });
+
+  it('Git 版の設定の項目は 端末・送受信・通知・すぐ送る・操作・アプリ', () => {
+    expect(getSettingsKeys(getEditionFeatures('git'))).toEqual([
+      'devices',
+      'transfer',
+      'notify',
+      'quick',
+      'control',
+      'app'
     ]);
   });
 
-  it('Store 版の設定には β版の項目（APK の自動インストール・シームレスカーソル・画面ミラー・ワイヤレス ADB）が無い', () => {
-    const store = getSettingsLayout(getEditionFeatures('store'));
-    const allKeys = store.flatMap((g) => g.keys);
-    for (const beta of ['apk', 'cursor', 'mirror', 'adb'] as const) {
-      expect(allKeys).not.toContain(beta);
-      expect(BETA_SETTINGS_KEYS).toContain(beta);
+  it('Store 版の設定には β版の項目「操作」が無い', () => {
+    const keys = getSettingsKeys(getEditionFeatures('store'));
+    expect(keys).toEqual(['devices', 'transfer', 'notify', 'quick', 'app']);
+    for (const beta of BETA_SETTINGS_KEYS) {
+      expect(keys).not.toContain(beta);
       expect(isSettingsKeyAvailable(beta, getEditionFeatures('store'))).toBe(false);
       expect(isSettingsKeyAvailable(beta, getEditionFeatures('git'))).toBe(true);
     }
-    // β版でない項目は残る（リモート電源操作もここに残る）
-    expect(allKeys).toEqual(['pair', 'conn', 'folder', 'metered', 'clip', 'power', 'edge', 'key', 'start']);
-    expect(store.find((g) => g.keys.includes('power'))?.title).toBe('リモート操作');
-    // 空のグループは出さない
-    expect(store.every((g) => g.keys.length > 0)).toBe(true);
+    expect(BETA_SETTINGS_KEYS).toEqual(['control']);
   });
 });

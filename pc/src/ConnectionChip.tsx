@@ -4,7 +4,7 @@ import type { LinkFlowStateSnapshot } from '../electron/types';
 import { BatteryIcon } from './ui/Icon';
 import { describeConnection } from './ui/format';
 
-function describeRelayStatus(
+export function describeRelayStatus(
   relayState: RelayConnectionState,
   relayError: string | null,
   p2pActive = false
@@ -66,6 +66,11 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onToggle]);
 
+  const paired = !!state.pairedDevice;
+  const chipLabel = !paired
+    ? '未ペアリング'
+    : [targetName, route.short, battery ? `電池 ${battery.batteryLevel}%` : null].filter(Boolean).join('・');
+
   return (
     <>
       <button
@@ -73,14 +78,19 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
         className="chip"
         onClick={onToggle}
         aria-expanded={open}
-        aria-label={`接続状態: ${route.short}。クリックで詳細`}
+        aria-haspopup="dialog"
+        aria-label={`${chipLabel}（押すと接続の詳細）`}
+        title={chipLabel}
       >
-        <span
-          className="chip-dot"
-          style={{ background: route.color, boxShadow: `0 0 0 4px ${route.soft}` }}
-        />
-        {multiDevice && <span className="chip-name">{targetName}</span>}
-        <span>{route.short}</span>
+        <span className="chip-dot" style={{ background: paired ? route.color : 'var(--r-none)' }} />
+        {paired ? (
+          <>
+            <span className="chip-name">{targetName}</span>
+            <span className={connected ? undefined : 'chip-off'}>{route.short}</span>
+          </>
+        ) : (
+          <span>未ペアリング</span>
+        )}
         {metered && <span className="pill warn xs">従量</span>}
         {battery && (
           <>
@@ -106,13 +116,15 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span
                 className="status-dot"
-                style={{ background: route.color, boxShadow: `0 0 0 5px ${route.soft}` }}
+                style={{ background: route.color }}
               />
               <span style={{ fontWeight: 700, fontSize: 16 }}>
                 {connected
                   ? `${route.short} で接続中`
                   : route.key === 'connecting'
                     ? '接続しています…'
+                    : !paired
+                    ? 'スマホとまだつながっていません'
                     : '未接続（再接続を待っています）'}
               </span>
             </div>
@@ -132,7 +144,7 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
                     >
                       <span
                         className="chip-dot"
-                        style={{ background: deviceRoute.color, boxShadow: `0 0 0 3px ${deviceRoute.soft}` }}
+                        style={{ background: deviceRoute.color }}
                       />
                       <span className="device-switch-name ellipsis">{device.deviceName}</span>
                       <span className="muted small">{deviceRoute.short}</span>
@@ -181,7 +193,7 @@ export const ConnectionChip: React.FC<ConnectionChipProps> = ({
                 {knocking ? '探索中...' : '再接続'}
               </button>
               <button type="button" className="btn" onClick={onOpenConnSettings}>
-                接続の設定
+                端末の設定
               </button>
             </div>
           </div>

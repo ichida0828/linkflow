@@ -38,6 +38,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -99,6 +104,9 @@ private enum class PendingPowerAction(
 }
 
 private const val TOUCHPAD_MOVE_SLOP_PX = 12f
+
+/** タッチパッドの枠・区切り線の色（設計書の #33343a） */
+private val PadLineColor = Color(0xFF33343A)
 private const val MIRROR_TAP_SLOP_PX = 28f
 private const val DOUBLE_TAP_WINDOW_MS = 320L
 private const val DOUBLE_TAP_DISTANCE_PX = 48f
@@ -120,23 +128,9 @@ private val keyDefs = listOf(
     KeyDef(LinkFlowIcons.Escape, "Esc", "Esc（取り消し）", "escape"),
     KeyDef(Icons.Default.ContentCopy, "コピー", "コピー（Ctrl+C）", "copy"),
     KeyDef(Icons.Default.ContentPaste, "貼り付け", "貼り付け（Ctrl+V）", "paste"),
-    KeyDef(LinkFlowIcons.AltTab, "Alt+Tab", "Alt+Tab（ウィンドウ切替）", "alt_tab"),
+    KeyDef(LinkFlowIcons.AltTab, "Alt+Tab", "アプリ切替（Alt+Tab）", "alt_tab"),
 )
 
-/** タッチパッドの背景に敷く細かい点（モックの radial-gradient 相当） */
-private fun Modifier.dotGrid(color: Color): Modifier = drawBehind {
-    val step = 18.dp.toPx()
-    val radius = 0.7.dp.toPx()
-    var y = step / 2f
-    while (y < size.height) {
-        var x = step / 2f
-        while (x < size.width) {
-            drawCircle(color = color, radius = radius, center = Offset(x, y))
-            x += step
-        }
-        y += step
-    }
-}
 
 @Composable
 fun RemoteControlScreen(
@@ -153,6 +147,8 @@ fun RemoteControlScreen(
     val extra = LinkFlowTheme.extra
 
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    // パッドの下の切り替え（キー / 文字 / 音楽 / 電源）
+    var padSubTab by rememberSaveable { mutableIntStateOf(0) }
     // ポインタ感度は設定画面で変更し AuthStore に保存される。ここでは読むだけ
     val sensitivity = remember { authStore.pointerSensitivity }
     var textInput by remember { mutableStateOf("") }
@@ -243,25 +239,19 @@ fun RemoteControlScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState, enabled = !isPointerBusy)
-            .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 80.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 切替が 3 つになり横に並べると幅が足りないため、タイトルの下に全幅で置く
-        Text(
-            text = "リモコン",
-            fontSize = 26.sp,
-            lineHeight = 29.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        LfSegmented(
-            segments = listOf(
-                LfSegment("パッド", LinkFlowIcons.Pad),
-                LfSegment("ミラー", LinkFlowIcons.Mirror),
-                LfSegment("発表", LinkFlowIcons.Present),
+        PageTitle(text = "操作する")
+        // パッド / 画面 / 発表（今のリモコン・PC 画面ミラー・発表モード）
+        LfIconSegmented(
+            items = listOf(
+                LinkFlowIcons.Pad to "パッド",
+                LinkFlowIcons.Mirror to "画面",
+                LinkFlowIcons.Present to "発表",
             ),
             selectedIndex = selectedSubTab,
             onSelect = { selectedSubTab = it },
-            modifier = Modifier.fillMaxWidth(),
         )
 
         if (!isPaired) {
@@ -321,14 +311,13 @@ fun RemoteControlScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(270.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .height(260.dp)
+                .clip(RoundedCornerShape(22.dp))
                 .background(extra.pad)
-                .dotGrid(extra.padMute.copy(alpha = 0.2f))
                 .border(
-                    width = 2.dp,
-                    color = if (isDragLocked) extra.dragBorder else Color.Transparent,
-                    shape = RoundedCornerShape(20.dp),
+                    width = if (isDragLocked) 2.dp else 1.dp,
+                    color = if (isDragLocked) extra.dragBorder else PadLineColor,
+                    shape = RoundedCornerShape(22.dp),
                 ),
         ) {
             Box(
@@ -487,8 +476,19 @@ fun RemoteControlScreen(
                             )
                         }
                     }
-                    Text(text = "1本指: 移動・タップで左クリック", color = extra.padMute, fontSize = 13.sp)
-                    Text(text = "2本指: スクロール・タップで右クリック", color = extra.padMute, fontSize = 13.sp)
+                    Icon(
+                        Icons.Outlined.TouchApp,
+                        contentDescription = null,
+                        tint = extra.padMute,
+                        modifier = Modifier.size(44.dp),
+                    )
+                    Text(
+                        text = "1本指：移動・タップで左クリック",
+                        color = extra.padMute,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                    Text(text = "2本指：スクロール・タップで右クリック", color = extra.padMute, fontSize = 13.sp)
                 }
             }
 
@@ -497,12 +497,12 @@ fun RemoteControlScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(extra.padLine),
+                    .background(PadLineColor),
             )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .height(64.dp),
             ) {
                 PadClickButton(
                     icon = LinkFlowIcons.MouseLeft,
@@ -517,7 +517,7 @@ fun RemoteControlScreen(
                     modifier = Modifier
                         .width(1.dp)
                         .fillMaxHeight()
-                        .background(extra.padLine),
+                        .background(PadLineColor),
                 )
                 PadClickButton(
                     icon = LinkFlowIcons.MouseRight,
@@ -533,13 +533,15 @@ fun RemoteControlScreen(
         // ダブルクリック・ドラッグ固定
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             LfButton(
                 onClick = {
                     if (isDragLocked) isDragLocked = false
                     sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left", doubleClick = true))
                 },
+                height = 52.dp,
+                radius = 15.dp,
                 modifier = Modifier.weight(1f),
             ) {
                 LfButtonIcon(LinkFlowIcons.DoubleClick)
@@ -551,6 +553,8 @@ fun RemoteControlScreen(
                         isDragLocked = false
                         sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = false))
                     },
+                    height = 52.dp,
+                    radius = 15.dp,
                     container = extra.dragSoft,
                     content = extra.dragInk,
                     border = extra.dragBorder,
@@ -569,6 +573,8 @@ fun RemoteControlScreen(
                         isDragLocked = true
                         sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = true))
                     },
+                    height = 52.dp,
+                    radius = 15.dp,
                     container = extra.surface2,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -578,129 +584,146 @@ fun RemoteControlScreen(
             }
         }
 
-        // キー 3×2（アイコン＋文字）
-        keyDefs.chunked(3).forEach { rowKeys ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                rowKeys.forEach { k ->
-                    LfButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
-                        height = 42.dp,
-                        description = k.description,
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+        // キー / 文字 / 音楽 / 電源 の切り替え（アイコンだけ）
+        LfIconSegmented(
+            items = listOf(
+                Icons.Outlined.Keyboard to "キー",
+                Icons.Outlined.TextFields to "文字",
+                Icons.Outlined.MusicNote to "音楽",
+                Icons.Outlined.PowerSettingsNew to "電源",
+            ),
+            selectedIndex = padSubTab,
+            onSelect = { padSubTab = it },
+        )
+
+        when (padSubTab) {
+            0 -> {
+                // キー 3×2（Enter・1 字消す・Esc・コピー・貼り付け・アプリ切替）
+                keyDefs.chunked(3).forEach { rowKeys ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        LfButtonIcon(k.icon, size = 17.dp)
-                        LfButtonLabel(k.label, size = 13, weight = FontWeight.Medium)
+                        rowKeys.forEach { k ->
+                            LfButton(
+                                onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
+                                height = 52.dp,
+                                radius = 15.dp,
+                                description = k.description,
+                                horizontalPadding = 0.dp,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (k.key == "escape") {
+                                    LfButtonLabel("Esc", size = 15)
+                                } else {
+                                    LfButtonIcon(k.icon, size = 22.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 矢印キー
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    listOf(
+                        Triple(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "左キー", "left"),
+                        Triple(Icons.Default.KeyboardArrowUp, "上キー", "up"),
+                        Triple(Icons.Default.KeyboardArrowDown, "下キー", "down"),
+                        Triple(Icons.AutoMirrored.Filled.KeyboardArrowRight, "右キー", "right"),
+                    ).forEach { (icon, desc, key) ->
+                        LfButton(
+                            onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(key)) },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            description = desc,
+                            horizontalPadding = 0.dp,
+                            modifier = Modifier.weight(1f),
+                        ) { LfButtonIcon(icon, size = 22.dp) }
                     }
                 }
             }
-        }
 
-        // 矢印キー
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(
-                Triple(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "左キー", "left"),
-                Triple(Icons.Default.KeyboardArrowUp, "上キー", "up"),
-                Triple(Icons.Default.KeyboardArrowDown, "下キー", "down"),
-                Triple(Icons.AutoMirrored.Filled.KeyboardArrowRight, "右キー", "right"),
-            ).forEach { (icon, desc, key) ->
-                LfButton(
-                    onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(key)) },
-                    height = 42.dp,
-                    container = extra.priSoft,
-                    content = extra.priText,
-                    border = null,
-                    description = desc,
-                    modifier = Modifier.weight(1f),
-                ) { LfButtonIcon(icon) }
+            1 -> {
+                // 日本語テキスト送信欄
+                PcTextSendRow(
+                    textInput = textInput,
+                    onTextInputChange = { textInput = it },
+                    isSendingText = isSendingText,
+                    onSend = { sendText() },
+                    fieldHeight = 52.dp,
+                )
             }
-        }
 
-        // 日本語テキスト送信欄
-        PcTextSendRow(
-            textInput = textInput,
-            onTextInputChange = { textInput = it },
-            isSendingText = isSendingText,
-            onSend = { sendText() },
-            fieldHeight = 46.dp,
-        )
-
-        // メディア・音量（アイコンのみ 1 列）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val media = listOf(
-                Triple(Icons.Default.SkipPrevious, "前の曲", "prev"),
-                Triple(LinkFlowIcons.PlayPause, "再生・一時停止", "play_pause"),
-                Triple(Icons.Default.SkipNext, "次の曲", "next"),
-                Triple(Icons.AutoMirrored.Filled.VolumeDown, "音量を下げる", "vol_down"),
-                Triple(Icons.AutoMirrored.Filled.VolumeOff, "消音", "vol_mute"),
-                Triple(Icons.AutoMirrored.Filled.VolumeUp, "音量を上げる", "vol_up"),
-            )
-            media.forEach { (icon, desc, cmd) ->
-                val primary = cmd == "play_pause"
-                LfButton(
-                    onClick = { sendCommand(Protocol.RemoteInputCommand.Media(cmd)) },
-                    height = 44.dp,
-                    container = if (primary) MaterialTheme.colorScheme.primary else extra.surface2,
-                    content = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    border = null,
-                    description = desc,
-                    horizontalPadding = 0.dp,
-                    modifier = Modifier.weight(1f),
-                ) { LfButtonIcon(icon) }
-            }
-        }
-
-        // PC 電源操作（スクロール先。確認ダイアログ付き）
-        Column(
-            modifier = Modifier.padding(top = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "PC 電源操作",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = extra.mute,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LfButton(
-                    onClick = { pendingPowerAction = PendingPowerAction.LOCK },
-                    height = 48.dp,
-                    radius = 14.dp,
-                    modifier = Modifier.weight(1f),
+            2 -> {
+                // メディア・音量（アイコンのみ 1 列）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    LfButtonIcon(Icons.Default.Lock)
-                    LfButtonLabel("PC をロック", size = 15)
-                }
-                LfButton(
-                    onClick = { pendingPowerAction = PendingPowerAction.SLEEP },
-                    height = 48.dp,
-                    radius = 14.dp,
-                    container = extra.sleepButton,
-                    content = Color.White,
-                    border = null,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    LfButtonIcon(LinkFlowIcons.Moon)
-                    LfButtonLabel("スリープ", size = 15)
+                    val media = listOf(
+                        Triple(Icons.Default.SkipPrevious, "前の曲", "prev"),
+                        Triple(LinkFlowIcons.PlayPause, "再生・一時停止", "play_pause"),
+                        Triple(Icons.Default.SkipNext, "次の曲", "next"),
+                        Triple(Icons.AutoMirrored.Filled.VolumeDown, "音量を下げる", "vol_down"),
+                        Triple(Icons.AutoMirrored.Filled.VolumeOff, "消音", "vol_mute"),
+                        Triple(Icons.AutoMirrored.Filled.VolumeUp, "音量を上げる", "vol_up"),
+                    )
+                    media.forEach { (icon, desc, cmd) ->
+                        val primary = cmd == "play_pause"
+                        LfButton(
+                            onClick = { sendCommand(Protocol.RemoteInputCommand.Media(cmd)) },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            container = if (primary) MaterialTheme.colorScheme.primary else extra.surface2,
+                            content = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            border = null,
+                            description = desc,
+                            horizontalPadding = 0.dp,
+                            modifier = Modifier.weight(1f),
+                        ) { LfButtonIcon(icon) }
+                    }
                 }
             }
-            Text(
-                text = "どちらも実行前に確認が出ます",
-                fontSize = 12.sp,
-                color = extra.mute,
-            )
+
+            else -> {
+                // PC 電源操作（確認ダイアログ付き）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LfButton(
+                            onClick = { pendingPowerAction = PendingPowerAction.LOCK },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            LfButtonIcon(Icons.Default.Lock)
+                            LfButtonLabel("PC をロック", size = 15)
+                        }
+                        LfButton(
+                            onClick = { pendingPowerAction = PendingPowerAction.SLEEP },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            container = extra.sleepButton,
+                            content = Color.White,
+                            border = null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            LfButtonIcon(LinkFlowIcons.Moon)
+                            LfButtonLabel("スリープ", size = 15)
+                        }
+                    }
+                    Text(
+                        text = "どちらも実行前に確認が出ます",
+                        fontSize = 12.sp,
+                        color = extra.mute,
+                    )
+                }
+            }
         }
     }
 
@@ -741,15 +764,16 @@ private fun PadClickButton(
         onClick = onClick,
         color = Color.Transparent,
         contentColor = extra.padInk,
-        modifier = modifier.fillMaxHeight(),
+        modifier = modifier
+            .fillMaxHeight()
+            .semantics { contentDescription = label },
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-            Text(text = label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Icon(icon, contentDescription = null, modifier = Modifier.size(26.dp))
         }
     }
 }

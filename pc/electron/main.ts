@@ -69,6 +69,7 @@ import {
 import { LinkFlowServer } from './server';
 import { canUsePairingRelay, PairingRelayManager } from './pairingRelay';
 import { RelayTunnelClient } from './relayTunnel';
+import { isRunnableFile } from './runnableFile';
 import { formatTimestampPrefix, TransferManager } from './transfer';
 import {
   APP_USER_MODEL_ID,
@@ -1826,6 +1827,28 @@ class LinkFlowAppController {
       if (targetPath && fs.existsSync(targetPath)) {
         shell.showItemInFolder(targetPath);
       }
+    });
+
+    // 受信したファイルそのものを開く（履歴・最新スキャンに載っているパスだけ。任意のパスは実行しない）
+    ipcMain.handle('linkflow:open-received-file', async (_event, targetPath: string) => {
+      if (!targetPath || !fs.existsSync(targetPath)) return false;
+      const known =
+        this.history.some((r) => r.direction === 'receive' && r.savedPath === targetPath) ||
+        this.latestScanResult?.savedPath === targetPath;
+      if (!known) return false;
+      // スマホから届いた実行できる形式は、開くと動いてしまうので、フォルダで場所を示すだけにする
+      if (isRunnableFile(targetPath)) {
+        shell.showItemInFolder(targetPath);
+        return true;
+      }
+      return (await shell.openPath(targetPath)) === '';
+    });
+
+    // 受信したファイルの保存先フォルダを開く
+    ipcMain.handle('linkflow:open-downloads-folder', async () => {
+      const dir = this.security.getSettings().downloadsDir;
+      fs.mkdirSync(dir, { recursive: true });
+      return (await shell.openPath(dir)) === '';
     });
 
     ipcMain.handle('linkflow:trigger-knock', async () => {

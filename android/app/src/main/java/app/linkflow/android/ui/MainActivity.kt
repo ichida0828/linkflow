@@ -14,37 +14,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material3.Icon
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,13 +38,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.data.ClipboardHelper
 import app.linkflow.android.ui.theme.LinkFlowTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -195,9 +181,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val PAGE_PHOTOS = 0
-private const val PAGE_REMOTE = 1
-private const val PAGE_SETTINGS = 2
+/** 画面の下に出すお知らせ（1 つだけ）。成功は数秒で自動的に消える */
+private data class ActiveNotice(
+    val id: Long,
+    val text: String,
+    val tone: NoticeTone,
+    val subText: String? = null,
+    val action: NoticeAction? = null,
+)
+
+private enum class NoticeAction { OPEN_CLOUD }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -207,8 +200,6 @@ private fun LinkFlowMainScreen(
     onConsumeShareNotice: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
 
     val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_IMAGES
@@ -223,25 +214,15 @@ private fun LinkFlowMainScreen(
     }
     var isPaired by remember { mutableStateOf(app.authStore.isPaired()) }
     var showPairingScreen by remember { mutableStateOf(false) }
-    // 初回の使い方ガイド。ペアリング済みで未設定なら（既存利用者のアップデート）出さずに表示済みにする
-    var showOnboarding by remember {
-        mutableStateOf(
-            if (app.authStore.onboardingShown) {
-                false
-            } else if (app.authStore.isPaired()) {
-                app.authStore.onboardingShown = true
-                false
-            } else {
-                true
-            },
-        )
-    }
+    // 使い方ガイドは設定の「ガイド」から開いたときだけ出す（起動時に自動では出さない）
+    var showGuide by remember { mutableStateOf(false) }
+    var showConnection by rememberSaveable { mutableStateOf(false) }
 
-    // ペアリング画面を開いて戻っても同じページ・シート状態に戻れるよう、早期 return より前で保持する
-    var page by rememberSaveable { mutableIntStateOf(PAGE_PHOTOS) }
-    val pagerState = rememberPagerState(initialPage = page) { 3 }
-    var sheetExpanded by rememberSaveable { mutableStateOf(false) }
+    // ペアリング画面を開いて戻っても同じページに戻れるよう、早期 return より前で保持する
+    var page by rememberSaveable { mutableIntStateOf(MainPage.SEND.ordinal) }
+    val pagerState = rememberPagerState(initialPage = page) { MainPage.entries.size }
     var settingsResetSignal by remember { mutableIntStateOf(0) }
+    var settingsExternalSub by remember { mutableStateOf<String?>(null) }
     // タッチパッド・ミラー操作中、写真の長押しドラッグ中は左右スワイプでのページ移動を止める
     var isPointerBusy by remember { mutableStateOf(false) }
     var isPhotoDragging by remember { mutableStateOf(false) }
@@ -249,6 +230,22 @@ private fun LinkFlowMainScreen(
     val connectionState by app.pcClient.connectionState.collectAsState()
     val networkSnapshot by app.networkMonitor.snapshot.collectAsState()
     val history by app.pcClient.history.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    // お知らせ（失敗・完了・外出先の案内）
+    var notice by remember { mutableStateOf<ActiveNotice?>(null) }
+    var noticeSeq by remember { mutableStateOf(0L) }
+    val postNotice: (String, NoticeTone) -> Unit = { text, tone ->
+        noticeSeq++
+        notice = ActiveNotice(noticeSeq, text, tone)
+    }
+    LaunchedEffect(notice?.id) {
+        val n = notice ?: return@LaunchedEffect
+        if (n.tone == NoticeTone.SUCCESS) {
+            delay(4000)
+            if (notice?.id == n.id) notice = null
+        }
+    }
 
     val mediaPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -262,9 +259,9 @@ private fun LinkFlowMainScreen(
         results[mediaPermission]?.let { hasMediaPermission = it }
     }
 
-    // ガイドを閉じた後に権限を要求する
-    LaunchedEffect(showOnboarding) {
-        if (showOnboarding) return@LaunchedEffect
+    // ペアリングが済んでから権限を要求する（はじめての画面でいきなり聞かない）
+    LaunchedEffect(isPaired) {
+        if (!isPaired) return@LaunchedEffect
         val needed = buildList {
             if (!hasMediaPermission) add(mediaPermission)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -279,12 +276,30 @@ private fun LinkFlowMainScreen(
         }
     }
 
+    // 共有で受けた結果のお知らせ
     LaunchedEffect(shareNotice) {
         if (shareNotice != null) {
-            scope.launch {
-                snackbarHostState.showSnackbar(shareNotice)
-                onConsumeShareNotice()
-            }
+            val failed = shareNotice.contains("失敗") || shareNotice.contains("できません") ||
+                shareNotice.contains("送れませんでした")
+            postNotice(shareNotice, if (failed) NoticeTone.ERROR else NoticeTone.SUCCESS)
+            onConsumeShareNotice()
+        }
+    }
+
+    // 外出先の資格がないとき（公開版）、クリックできるお知らせを出す
+    val cloudRequired = shouldShowCloudRequiredNotice(BuildConfig.BILLING_ENABLED, connectionState.lastError)
+    LaunchedEffect(cloudRequired) {
+        if (cloudRequired) {
+            noticeSeq++
+            notice = ActiveNotice(
+                id = noticeSeq,
+                text = "外出先は定期購入が要ります",
+                tone = NoticeTone.WARNING,
+                subText = "同一 Wi-Fi・テザリングは使えます",
+                action = NoticeAction.OPEN_CLOUD,
+            )
+        } else if (notice?.action == NoticeAction.OPEN_CLOUD) {
+            notice = null
         }
     }
 
@@ -293,23 +308,20 @@ private fun LinkFlowMainScreen(
         snapshotFlow { pagerState.settledPage }.collect { page = it }
     }
 
-    if (showOnboarding) {
+    if (showGuide) {
         OnboardingScreen(
             isPaired = isPaired,
-            onClose = {
-                app.authStore.onboardingShown = true
-                showOnboarding = false
-            },
+            onClose = { showGuide = false },
             onOpenPairing = {
-                app.authStore.onboardingShown = true
-                showOnboarding = false
+                showGuide = false
                 showPairingScreen = true
             },
         )
         return
     }
 
-    if (showPairingScreen) {
+    // 未ペアリング：はじめて開いたときの「PC とつなぐ」。ペアリング済みで開いたときは戻れる
+    if (!isPaired || showPairingScreen) {
         PairingScreen(
             pcClient = app.pcClient,
             onPairedSuccess = {
@@ -317,66 +329,54 @@ private fun LinkFlowMainScreen(
                 showPairingScreen = false
                 app.syncForegroundServiceState()
             },
-            onBack = { showPairingScreen = false },
+            onBack = if (isPaired) ({ showPairingScreen = false }) else null,
         )
         return
     }
 
-    val navItems = listOf(
-        "写真" to Icons.Outlined.PhotoLibrary,
-        "リモコン" to Icons.Outlined.TouchApp,
-        "設定" to Icons.Outlined.Settings,
-    )
-    val extra = LinkFlowTheme.extra
+    if (showConnection) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+        ) { innerPadding ->
+            Box(Modifier.fillMaxSize().padding(innerPadding)) {
+                ConnectionScreen(
+                    pcClient = app.pcClient,
+                    isPaired = isPaired,
+                    connectionState = connectionState,
+                    networkSnapshot = networkSnapshot,
+                    savedPcName = app.authStore.pcName,
+                    onBack = { showConnection = false },
+                    onOpenPairing = {
+                        showConnection = false
+                        showPairingScreen = true
+                    },
+                )
+            }
+        }
+        return
+    }
+
+    val routeKind = routeKindOf(isPaired, connectionState.status, connectionState.transport)
+    val currentPage = MainPage.fromIndex(pagerState.currentPage)
 
     Scaffold(
         modifier = Modifier.imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            // 標準の NavigationBar は高さ 80dp 固定のため、実機確認の要望に合わせて細い自前のバーにする
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .navigationBarsPadding()
-                    .height(52.dp)
-                    .selectableGroup(),
-            ) {
-                navItems.forEachIndexed { index, (label, icon) ->
-                    val selected = pagerState.currentPage == index
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .selectable(
-                                selected = selected,
-                                role = Role.Tab,
-                                onClick = {
-                                    if (index == PAGE_SETTINGS) {
-                                        settingsResetSignal++
-                                    }
-                                    scope.launch { pagerState.animateScrollToPage(index) }
-                                },
-                            )
-                            .semantics { contentDescription = label },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 60.dp, height = 32.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (selected) extra.priSoft else Color.Transparent),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                icon,
-                                contentDescription = null,
-                                tint = if (selected) extra.priText else extra.mute,
-                            )
-                        }
-                    }
-                }
+            Column(Modifier.navigationBarsPadding()) {
+                ConnectionChipBar(
+                    kind = routeKind,
+                    peerName = connectionState.pcName?.takeIf { it.isNotBlank() } ?: app.authStore.pcName ?: "PC",
+                    onOpenConnection = { showConnection = true },
+                    onReconnect = { app.pcClient.reconnectNow() },
+                )
+                MainNavBar(
+                    selected = currentPage,
+                    onSelect = { target ->
+                        if (target == MainPage.SETTINGS) settingsResetSignal++
+                        scope.launch { pagerState.animateScrollToPage(target.ordinal) }
+                    },
+                )
             }
         },
     ) { innerPadding ->
@@ -387,21 +387,26 @@ private fun LinkFlowMainScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = !isPointerBusy && !isPhotoDragging && !sheetExpanded,
+                userScrollEnabled = pageSwipeEnabled(isPointerBusy, isPhotoDragging),
                 modifier = Modifier.fillMaxSize(),
             ) { index ->
-                when (index) {
-                    PAGE_PHOTOS -> GallerySwipeScreen(
+                when (MainPage.fromIndex(index)) {
+                    MainPage.SEND -> SendScreen(
                         hasMediaPermission = hasMediaPermission,
                         isPaired = isPaired,
                         mediaRepository = app.mediaRepository,
                         pcClient = app.pcClient,
+                        tracker = app.photoSendTracker,
                         onRequestMediaPermission = { mediaPermLauncher.launch(mediaPermission) },
-                        onOpenPairing = { showPairingScreen = true },
+                        onNotice = postNotice,
                         onDraggingChange = { isPhotoDragging = it },
-                        backEnabled = !sheetExpanded,
                     )
-                    PAGE_REMOTE -> RemoteControlScreen(
+                    MainPage.RECEIVE -> ReceiveScreen(
+                        receiveLog = app.receiveLog,
+                        clipboardHelper = app.clipboardHelper,
+                        onNotice = postNotice,
+                    )
+                    MainPage.CONTROL -> RemoteControlScreen(
                         isPaired = isPaired,
                         pcClient = app.pcClient,
                         pcScreenViewerClient = app.pcScreenViewerClient,
@@ -410,7 +415,7 @@ private fun LinkFlowMainScreen(
                         onOpenPairing = { showPairingScreen = true },
                         onPointerBusyChange = { isPointerBusy = it },
                     )
-                    else -> SettingsScreen(
+                    MainPage.SETTINGS -> SettingsScreen(
                         authStore = app.authStore,
                         pcClient = app.pcClient,
                         billing = app.billing,
@@ -420,22 +425,40 @@ private fun LinkFlowMainScreen(
                         onServiceToggle = { app.syncForegroundServiceState() },
                         onOpenPairing = { showPairingScreen = true },
                         onPairingCleared = { isPaired = false },
-                        onOpenOnboarding = { showOnboarding = true },
-                        backEnabled = !sheetExpanded,
+                        onOpenOnboarding = { showGuide = true },
                         resetSignal = settingsResetSignal,
+                        externalSub = settingsExternalSub,
+                        onExternalSubConsumed = { settingsExternalSub = null },
                     )
                 }
             }
 
-            QuickSheet(
-                expanded = sheetExpanded,
-                onExpandedChange = { sheetExpanded = it },
-                isPaired = isPaired,
-                connectionState = connectionState,
-                networkSnapshot = networkSnapshot,
-                pcClient = app.pcClient,
-                onOpenPairing = { showPairingScreen = true },
-            )
+            // 下のお知らせ（チップの上）
+            notice?.let { n ->
+                BottomNotice(
+                    text = if (n.tone == NoticeTone.ERROR) "⚠ ${n.text}" else if (n.action != null) "☁ ${n.text}" else n.text,
+                    icon = when (n.tone) {
+                        NoticeTone.ERROR -> Icons.Outlined.ErrorOutline
+                        NoticeTone.WARNING -> Icons.Outlined.Cloud
+                        NoticeTone.SUCCESS -> Icons.Outlined.CheckCircle
+                    },
+                    tone = n.tone,
+                    subText = n.subText,
+                    onClick = if (n.action == NoticeAction.OPEN_CLOUD) {
+                        {
+                            notice = null
+                            settingsExternalSub = SettingsSub.CLOUD_PLAY.name
+                            scope.launch { pagerState.animateScrollToPage(MainPage.SETTINGS.ordinal) }
+                        }
+                    } else {
+                        null
+                    },
+                    onDismiss = { notice = null },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
         }
     }
 }

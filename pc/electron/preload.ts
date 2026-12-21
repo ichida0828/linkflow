@@ -131,6 +131,11 @@ const api: LinkFlowBridgeApi = {
   openSavedPath: (targetPath: string) =>
     invoke('linkflow:open-saved-path', targetPath) as Promise<void>,
 
+  openReceivedFile: (targetPath: string) =>
+    invoke('linkflow:open-received-file', targetPath) as Promise<boolean>,
+
+  openDownloadsFolder: () => invoke('linkflow:open-downloads-folder') as Promise<boolean>,
+
   triggerKnock: () =>
     invoke('linkflow:trigger-knock') as Promise<ConnectionState>,
 

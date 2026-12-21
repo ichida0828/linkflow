@@ -56,13 +56,18 @@ const PhotoTile = memo<PhotoTileProps>(({ photo, isSaving, isSaved, onSelect, on
   </button>
 ));
 
+/** 帯（1 行）に出す枚数。畳んでいるときはこの枚数だけ並べる */
+export const PHOTO_STRIP_COUNT = 7;
+
 interface PhotoTrayProps {
   state: LinkFlowStateSnapshot;
-  /** ヘッダーの再読み込みボタンが押されるたびに増える合図 */
+  /** 再読み込みボタンが押されるたびに増える合図 */
   reloadSignal: number;
+  /** true なら取得した写真をすべて並べ、false なら 1 行（7 枚）だけ */
+  expanded: boolean;
 }
 
-export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => {
+export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal, expanded }) => {
   const { say } = useToast();
   const [photos, setPhotos] = useState<PhotoTrayItem[]>([]);
   const [isMetered, setIsMetered] = useState(state.connection.isMetered);
@@ -116,7 +121,7 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
     }
   }, [state.pairedDevice?.deviceId, state.connection.androidReachable, isManualBlocked, syncMode]);
 
-  // ヘッダーの再読み込みボタン（手動のみモードでも押せば読み込む）
+  // 再読み込みボタン（手動のみモードでも押せば読み込む）
   useEffect(() => {
     if (reloadSignal === lastSignalRef.current) return;
     lastSignalRef.current = reloadSignal;
@@ -203,7 +208,7 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
   if (!state.pairedDevice) {
     return (
       <div className="banner info">
-        Android 端末とペアリングすると、スマホの最新写真サムネイルが表示されます。
+        スマホとつなぐと、スマホの最近の写真がここに並びます。
       </div>
     );
   }
@@ -245,11 +250,11 @@ export const PhotoTray: React.FC<PhotoTrayProps> = ({ state, reloadSignal }) => 
             ? '写真一覧を取得中...'
             : isManualBlocked
               ? '自動同期は止まっています。「手動で読み込む」で取得できます。'
-              : '表示できる写真がありません。右上の再読み込みをお試しください。'}
+              : '表示できる写真がありません。再読み込みをお試しください。'}
         </div>
       ) : (
         <div className="photo-grid">
-          {photos.map((photo) => {
+          {(expanded ? photos : photos.slice(0, PHOTO_STRIP_COUNT)).map((photo) => {
             const isSaving = savingIds.has(photo.id);
             const isSaved = !isSaving && savedIds.has(photo.id);
             return (
