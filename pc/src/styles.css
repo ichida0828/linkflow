@@ -1277,6 +1277,36 @@ a {
   display: block;
 }
 
+/* 期限切れの QR は読み取れないよう薄くぼかし、上に「期限切れ」を重ねる */
+.qr-box {
+  position: relative;
+}
+
+.qr-box.expired img {
+  opacity: 0.12;
+  filter: blur(2px);
+}
+
+.qr-expired-cover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.qr-expired-label {
+  font-weight: 700;
+  font-size: 15px;
+  color: #b42318;
+}
+
+.qr-expired-note {
+  color: var(--err-text);
+}
+
 .fold-head {
   display: flex;
   align-items: center;

@@ -340,7 +340,7 @@ class PcClient(
                         true
                     } ?: false
                     if (!connected) {
-                        throw IOException("クラウド中継で PC に届きませんでした。PC のペアリング画面を開いたままか確かめてください。")
+                        throw IOException("クラウド中継で PC に届きませんでした。PC の QR が期限切れ（5 分）になっていないか確かめて、PC で新しい QR を出してから読み取ってください。")
                     }
                     val resp = relay.sendHttpRequest(
                         method = "POST",

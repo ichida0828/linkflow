@@ -32,6 +32,20 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
     }
   };
 
+  // QR の期限（5 分）が切れたら、期限切れだと分かる表示に切り替える
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    setExpired(false);
+    if (!pairing) return;
+    const remaining = pairing.expiresAt - Date.now();
+    if (remaining <= 0) {
+      setExpired(true);
+      return;
+    }
+    const timer = setTimeout(() => setExpired(true), remaining);
+    return () => clearTimeout(timer);
+  }, [pairing]);
+
   useEffect(() => {
     if (!state.pairedDevice && !pairing) {
       void handleGenerate();
@@ -175,14 +189,41 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
       {pairing && (
         <Card>
           <div style={{ display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div className="qr-box">
-              <img src={pairing.qrDataUrl} alt="LinkFlow ペアリング QR コード" />
+            <div className={expired ? 'qr-box expired' : 'qr-box'}>
+              <img
+                src={pairing.qrDataUrl}
+                alt={expired ? '期限切れのペアリング QR コード' : 'LinkFlow ペアリング QR コード'}
+              />
+              {expired && (
+                <div className="qr-expired-cover">
+                  <span className="qr-expired-label">期限切れ</span>
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    disabled={loading}
+                    onClick={() => void handleGenerate()}
+                  >
+                    {loading ? '生成中...' : '新しい QR を出す'}
+                  </button>
+                </div>
+              )}
             </div>
             <div style={{ flex: 1, minWidth: 240, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontWeight: 600 }}>スマホの LinkFlow でこの QR を読み取ってください</div>
-              <div className="text-13 muted">
-                5 分間・1 回限り有効（{formatClock(pairing.expiresAt)} まで）
-              </div>
+              {expired ? (
+                <>
+                  <div style={{ fontWeight: 600 }}>この QR は期限が切れました</div>
+                  <div className="text-13 qr-expired-note" role="status">
+                    {formatClock(pairing.expiresAt)} で期限が切れたため、読み取ってもペアリングできません。「新しい QR を出す」を押してください。
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ fontWeight: 600 }}>スマホの LinkFlow でこの QR を読み取ってください</div>
+                  <div className="text-13 muted">
+                    5 分間・1 回限り有効（{formatClock(pairing.expiresAt)} まで）
+                  </div>
+                </>
+              )}
               <div className="kv">
                 <span>接続候補</span>
                 <span className="mono">{pairing.hosts.join(', ')}</span>
@@ -194,9 +235,9 @@ export const PairingPanel: React.FC<PairingPanelProps> = ({ state, onStateChange
               <div className="input-row">
                 <label>
                   <span className="sr-only">手動貼り付け用 URI</span>
-                  <input className="input sm mono" value={pairing.uri} readOnly />
+                  <input className="input sm mono" value={pairing.uri} readOnly disabled={expired} />
                 </label>
-                <button type="button" className="btn sm" onClick={() => void handleCopyUri()}>
+                <button type="button" className="btn sm" disabled={expired} onClick={() => void handleCopyUri()}>
                   URI をコピー
                 </button>
               </div>
