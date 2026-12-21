@@ -1,6 +1,8 @@
 package app.linkflow.android.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -24,8 +26,10 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
@@ -409,8 +413,19 @@ class PcClientTest {
         }
     }
 
+    /** 仮の Android の回線を Wi-Fi にする */
+    private fun useWifiNetwork() {
+        val cm = RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager::class.java)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+    }
+
     /** 直結でつながった状態を作る。healthy=false にすると /api/health が応答しなくなる */
     private suspend fun connectDirect(healthy: AtomicBoolean, healthCalls: AtomicInteger) {
+        // Robolectric の回線は既定でモバイル回線で、家庭内 LAN の判定はテストを動かす PC のネットワークに左右される。
+        // そのままだと「モバイル回線なので直結を試さず中継へ」の判定に当たり、PC の環境しだいで落ちるので、Wi-Fi に固定する
+        useWifiNetwork()
         mockServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
                 request.path == "/ws" && healthy.get() -> MockResponse().withWebSocketUpgrade(
