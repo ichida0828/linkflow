@@ -40,33 +40,18 @@ export const METERED_LABELS: Record<MeteredSyncMode, string> = {
   manual_only: '手動のみ'
 };
 
-/* ---------- 接続と診断 ---------- */
-export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
-  const settings = state.settings;
-  const [relayUrlInput, setRelayUrlInput] = useState(settings.relayUrl);
+/* ---------- 接続の診断 ---------- */
+export const DiagnosticsView: React.FC = () => {
   const [diagRunning, setDiagRunning] = useState(false);
   const [diagResult, setDiagResult] = useState<ConnectionDiagnosticsResult | null>(null);
   const { say } = useToast();
-
-  useEffect(() => {
-    setRelayUrlInput(settings.relayUrl);
-  }, [settings.relayUrl]);
-
-  const handleSaveRelayUrl = () => {
-    const trimmed = relayUrlInput.trim();
-    if (trimmed && !/^https?:\/\/\S+$/i.test(trimmed)) {
-      say('中継サーバー URL は http:// または https:// から始まる形式で入力してください');
-      return;
-    }
-    void patch({ relayUrl: trimmed });
-  };
 
   const handleRunDiagnostics = async () => {
     setDiagRunning(true);
     try {
       setDiagResult(await window.linkflow.runConnectionDiagnostics());
     } catch (e) {
-      say(e instanceof Error ? e.message : '接続診断に失敗しました');
+      say(e instanceof Error ? e.message : '接続診断に失敗しました', 'err');
     } finally {
       setDiagRunning(false);
     }
@@ -75,25 +60,9 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
   return (
     <div className="stack-14">
       <SetCard>
-        <ToggleItem
-          label="外出先の自動接続（クラウド中継）"
-          desc="同じ Wi-Fi にいないときも、E2E 暗号化したクラウド中継で自動的にスマートフォンとつなぎます。"
-          checked={settings.relayEnabled}
-          onChange={(v) => void patch({ relayEnabled: v })}
-        />
-        <FieldItem
-          label="中継サーバー URL（既定設定済み・自前サーバー可）"
-          desc="既定の共有中継サーバー（Cloudflare Workers・E2E 暗号化）が設定済みです。自前サーバーを使う場合のみ書き換えてください。"
-          value={relayUrlInput}
-          onChange={setRelayUrlInput}
-          placeholder="https://linkflow-relay.linkflow.workers.dev"
-          disabled={!settings.relayEnabled}
-          buttonLabel="保存"
-          onSubmit={handleSaveRelayUrl}
-        />
         <ActionItem
           label="接続診断"
-          desc="LAN・テザリング・クラウド中継・PC の待ち受け・スマートフォンへの到達性を、まとめて調べます。"
+          desc="LAN・テザリング・クラウド中継・PC の待ち受け・スマホへの到達性を、まとめて調べます。"
           buttonLabel={diagRunning ? '診断中...' : diagResult ? 'もう一度実行' : '接続診断を実行'}
           primary
           disabled={diagRunning}
@@ -103,7 +72,7 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
 
       {diagResult && (
         <>
-          <div className="text-13 muted" style={{ paddingLeft: 4 }}>
+          <div className="text-13 muted" style={{ paddingLeft: 4 }} role="status">
             {diagResult.summary}（{formatClock(diagResult.testedAt)}）
           </div>
           <div className="list">
@@ -120,6 +89,108 @@ export const ConnDetail: React.FC<DetailProps> = ({ state, patch }) => {
         </>
       )}
     </div>
+  );
+};
+
+/* ---------- 中継サーバー URL（端末の「詳しい情報」に置く） ---------- */
+export const RelayUrlItem: React.FC<DetailProps> = ({ state, patch }) => {
+  const settings = state.settings;
+  const [relayUrlInput, setRelayUrlInput] = useState(settings.relayUrl);
+  const { say } = useToast();
+
+  useEffect(() => {
+    setRelayUrlInput(settings.relayUrl);
+  }, [settings.relayUrl]);
+
+  const handleSaveRelayUrl = () => {
+    const trimmed = relayUrlInput.trim();
+    if (trimmed && !/^https?:\/\/\S+$/i.test(trimmed)) {
+      say('中継サーバー URL は http:// または https:// から始まる形式で入力してください', 'warn');
+      return;
+    }
+    void patch({ relayUrl: trimmed });
+  };
+
+  return (
+    <FieldItem
+      label="中継サーバー URL（既定設定済み・自前サーバー可）"
+      desc="既定の共有中継サーバー（Cloudflare Workers・E2E 暗号化）が設定済みです。自前サーバーを使う場合のみ書き換えてください。"
+      value={relayUrlInput}
+      onChange={setRelayUrlInput}
+      placeholder="https://linkflow-relay.linkflow.workers.dev"
+      disabled={!settings.relayEnabled}
+      buttonLabel="保存"
+      onSubmit={handleSaveRelayUrl}
+    />
+  );
+};
+
+/* ---------- スマホへ送る（URL・文字） ---------- */
+export const SendToPhoneDetail: React.FC<DetailProps> = ({ state }) => {
+  const { say } = useToast();
+  const paired = !!state.pairedDevice;
+  const [urlInput, setUrlInput] = useState('');
+  const [textInput, setTextInput] = useState('');
+  const [busy, setBusy] = useState<'url' | 'text' | null>(null);
+
+  const handleSendUrl = async () => {
+    if (!urlInput.trim()) return;
+    setBusy('url');
+    try {
+      const rec = await window.linkflow.sendUrl(urlInput);
+      if (rec.status === 'success') {
+        say('スマホのブラウザで開きました');
+        setUrlInput('');
+      } else {
+        say(rec.detail ?? 'URL 送信に失敗しました', 'err');
+      }
+    } catch (err) {
+      say(err instanceof Error ? err.message : 'URL 送信に失敗しました', 'err');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSendText = async () => {
+    if (!textInput.trim()) return;
+    setBusy('text');
+    try {
+      await window.linkflow.sendClipboardText(textInput);
+      setTextInput('');
+      say('スマホのクリップボードへ送信しました');
+    } catch (err) {
+      say(err instanceof Error ? err.message : 'クリップボード送信に失敗しました', 'err');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <SetCard>
+      <FieldItem
+        label="URL をスマホで開く"
+        desc="http:// または https:// の URL を、スマホのブラウザで開きます。"
+        value={urlInput}
+        onChange={setUrlInput}
+        placeholder="https://"
+        buttonLabel={busy === 'url' ? '送信中...' : 'スマホで開く'}
+        primary
+        disabled={!paired}
+        buttonDisabled={busy !== null || !urlInput.trim()}
+        onSubmit={() => void handleSendUrl()}
+      />
+      <FieldItem
+        label="文字をスマホのクリップボードへ送る"
+        desc="ここに入れた文字を、スマホのクリップボードへ入れます。"
+        value={textInput}
+        onChange={setTextInput}
+        placeholder="スマホへ送る文字"
+        buttonLabel={busy === 'text' ? '送信中...' : '送る'}
+        disabled={!paired}
+        buttonDisabled={busy !== null || !textInput.trim()}
+        onSubmit={() => void handleSendText()}
+      />
+    </SetCard>
   );
 };
 
@@ -372,7 +443,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
     try {
       await task();
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setBusy(false);
     }
@@ -381,7 +452,7 @@ export const AdbDetail: React.FC<DetailProps> = ({ state }) => {
   const handleConnect = () => {
     const addr = addressInput.trim();
     if (!addr) {
-      say('接続先の IP:ポート（例: 192.168.1.101:5555）を入力してください');
+      say('接続先の IP:ポート（例: 192.168.1.101:5555）を入力してください', 'warn');
       return;
     }
     void run(async () => {

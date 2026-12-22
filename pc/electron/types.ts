@@ -297,6 +297,10 @@ export interface LinkFlowBridgeApi {
   fetchPhotoFullAndCopy(photo: PhotoItem): Promise<{ savedPath: string; copied: boolean }>;
   startPhotoDrag(photo: PhotoItem): Promise<void>;
   openSavedPath(targetPath: string): Promise<void>;
+  /** 受信したファイルを開く（履歴・最新スキャンにあるパスだけ） */
+  openReceivedFile(targetPath: string): Promise<boolean>;
+  /** 受信ファイルの保存先フォルダを開く */
+  openDownloadsFolder(): Promise<boolean>;
   triggerKnock(): Promise<ConnectionState>;
   edgeDropSetExpanded(expanded: boolean): Promise<void>;
   getDropFilePaths(files: File[]): string[];

@@ -20,7 +20,11 @@ import java.io.InputStream
 /**
  * PC から受信した写真・ファイル・APK を保存し、受信通知や APK インストール画面を起動するレシーバ。
  */
-class FileReceiver(private val context: Context) {
+class FileReceiver(
+    private val context: Context,
+    /** 保存できたときの知らせ（「受け取る」画面の一覧に足すのに使う） */
+    private val onSaved: (name: String, location: String, mimeType: String, kind: Protocol.TransferKind) -> Unit = { _, _, _, _ -> },
+) {
 
     companion object {
         const val TRANSFER_CHANNEL_ID = "linkflow_transfer"
@@ -74,6 +78,8 @@ class FileReceiver(private val context: Context) {
             Protocol.TransferKind.FILE -> saveDownloadFile(safeName, resolvedMime, inputStream)
             Protocol.TransferKind.APK -> saveAndPromptApkInstall(safeName, inputStream)
         }
+
+        runCatching { onSaved(safeName, savedPath, resolvedMime, kind) }
 
         return Protocol.UploadResponse(
             ok = true,

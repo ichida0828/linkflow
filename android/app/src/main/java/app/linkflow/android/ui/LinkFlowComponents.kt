@@ -157,6 +157,7 @@ internal fun LfSegmented(
     segmentHeight: Dp = 38.dp,
     outerRadius: Dp = 14.dp,
     innerRadius: Dp = 10.dp,
+    selectedColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val extra = LinkFlowTheme.extra
     Row(
@@ -172,7 +173,7 @@ internal fun LfSegmented(
                 onClick = { onSelect(index) },
                 shape = RoundedCornerShape(innerRadius),
                 color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                contentColor = if (selected) MaterialTheme.colorScheme.onSurface else extra.mute,
+                contentColor = if (selected) selectedColor else extra.mute,
                 modifier = Modifier
                     .weight(1f)
                     .height(segmentHeight)

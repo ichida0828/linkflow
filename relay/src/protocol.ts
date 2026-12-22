@@ -17,6 +17,15 @@ export const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 
 export type RelayRole = 'pc' | 'android';
 
+/** 部屋の用途。'pair' は QR の合言葉で入る、ペアリング専用の短い部屋 */
+export type RelayPurpose = 'session' | 'pair';
+
+/** ペアリング用の部屋を開いておける時間（QR の合言葉は 5 分。時計のずれ分を足す） */
+export const PAIR_ROOM_LIFETIME_MS = 6 * 60 * 1000;
+
+/** ペアリング用の部屋で中継できる合計バイト数（登録のやり取りは数 KB なので十分小さく） */
+export const PAIR_ROOM_MAX_BYTES = 256 * 1024;
+
 export interface RelayStatusMessage {
   relay: 'status';
   peerOnline: boolean;
@@ -28,6 +37,7 @@ export type WsParamValidationResult =
       roomId: string;
       role: RelayRole;
       authProof: string;
+      purpose: RelayPurpose;
     }
   | {
       ok: false;
@@ -97,6 +107,16 @@ export function validateWsParams(
     };
   }
 
+  const purposeParam = url.searchParams.get('purpose');
+  if (purposeParam !== null && purposeParam !== 'pair') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid purpose parameter',
+    };
+  }
+  const purpose: RelayPurpose = purposeParam === 'pair' ? 'pair' : 'session';
+
   const authProof = extractBearerAuthProof(authorizationHeader);
   if (!authProof) {
     return {
@@ -111,7 +131,13 @@ export function validateWsParams(
     roomId,
     role,
     authProof,
+    purpose,
   };
+}
+
+/** Durable Object の名前。ペアリング用の部屋は通常の部屋と混ざらないよう別の名前にする */
+export function roomObjectName(roomId: string, purpose: RelayPurpose): string {
+  return purpose === 'pair' ? `pair:${roomId}` : roomId;
 }
 
 /** 相手在室通知テキスト JSON を生成する */

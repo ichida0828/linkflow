@@ -13,10 +13,13 @@ import {
 } from './entitlement';
 import {
   MAX_PAYLOAD_BYTES,
+  PAIR_ROOM_LIFETIME_MS,
+  PAIR_ROOM_MAX_BYTES,
   formatRelayStatus,
   peerRoleOf,
   sha256Hex,
   validateWsParams,
+  type RelayPurpose,
   type RelayRole,
 } from './protocol';
 
@@ -27,6 +30,10 @@ export interface RelayEnv extends EntitlementEnv, FeedbackEnv {
 interface SocketAttachment {
   role: RelayRole;
   authHash: string;
+  /** 'pair' はペアリング専用の短い部屋（省略時は通常の部屋） */
+  purpose?: RelayPurpose;
+  /** ペアリング用の部屋で、このソケットから中継した合計バイト数 */
+  bytes?: number;
   replaced?: boolean;
   closed?: boolean;
 }
@@ -67,10 +74,24 @@ export class RelayRoom extends DurableObject<RelayEnv> {
       return jsonError(426, 'Upgrade: websocket required');
     }
 
-    // 利用資格の確認（off のときは何も触らない）
-    const denied = await this.checkEntitlement(request, validated.role);
-    if (denied) {
-      return denied;
+    if (validated.purpose === 'pair') {
+      // ペアリング用の部屋は資格を問わない代わりに、最初の接続から一定時間で閉じる
+      const now = Date.now();
+      const expiresAt = await this.ctx.storage.get<number>('pairExpiresAt');
+      if (expiresAt !== undefined && now > expiresAt) {
+        return jsonError(410, 'pair room expired');
+      }
+      if (expiresAt === undefined) {
+        const next = now + PAIR_ROOM_LIFETIME_MS;
+        await this.ctx.storage.put('pairExpiresAt', next);
+        await this.ctx.storage.setAlarm(next);
+      }
+    } else {
+      // 利用資格の確認（off のときは何も触らない）
+      const denied = await this.checkEntitlement(request, validated.role);
+      if (denied) {
+        return denied;
+      }
     }
 
     const authHash = await sha256Hex(validated.authProof);
@@ -113,6 +134,7 @@ export class RelayRoom extends DurableObject<RelayEnv> {
     server.serializeAttachment({
       role: validated.role,
       authHash,
+      ...(validated.purpose === 'pair' ? { purpose: 'pair' as const, bytes: 0 } : {}),
     } satisfies SocketAttachment);
 
     const peerRole = peerRoleOf(validated.role);
@@ -161,6 +183,25 @@ export class RelayRoom extends DurableObject<RelayEnv> {
       return;
     }
 
+    if (att.purpose === 'pair') {
+      // ペアリング用の部屋は、無料の中継として使われないよう量を絞る
+      const bytes = (att.bytes ?? 0) + message.byteLength;
+      if (bytes > PAIR_ROOM_MAX_BYTES) {
+        try {
+          ws.close(1008, 'pair room limit');
+        } catch {
+          // 無視
+        }
+        await this.handleDisconnect(ws);
+        return;
+      }
+      try {
+        ws.serializeAttachment({ ...att, bytes });
+      } catch {
+        // 無視
+      }
+    }
+
     const peerRole = peerRoleOf(att.role);
     const peers = this.getActiveSockets(peerRole);
     if (peers.length === 0) {
@@ -175,6 +216,26 @@ export class RelayRoom extends DurableObject<RelayEnv> {
         // 相手側が既に切断されていた場合は後続の close/error で処理される
       }
     }
+  }
+
+  /** ペアリング用の部屋の期限。残っている接続を閉じて、部屋の記録を消す */
+  async alarm(): Promise<void> {
+    for (const ws of this.getActiveSockets()) {
+      const att = this.readAttachment(ws);
+      if (att) {
+        try {
+          ws.serializeAttachment({ ...att, closed: true });
+        } catch {
+          // 無視
+        }
+      }
+      try {
+        ws.close(1000, 'pair room expired');
+      } catch {
+        // 無視
+      }
+    }
+    await this.ctx.storage.deleteAll();
   }
 
   async webSocketClose(

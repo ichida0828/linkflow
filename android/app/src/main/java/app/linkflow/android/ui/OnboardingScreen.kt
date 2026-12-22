@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TouchApp
@@ -134,9 +135,10 @@ internal fun OnboardingScreen(
             } else {
                 GuidePage(icon = null, title = "画面の紹介") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TabGuideRow(Icons.Outlined.PhotoLibrary, "写真", "写真やファイルを選んで PC へ送れます。書類のスキャンもできます。")
-                        TabGuideRow(Icons.Outlined.TouchApp, "リモコン", "スマホを PC のタッチパッドやキーボードにできます。PC の画面のミラー表示もあります。")
-                        TabGuideRow(Icons.Outlined.Settings, "設定", "接続やクリップボード同期、通知の設定ができます。このガイドもここから開けます。")
+                        TabGuideRow(Icons.Outlined.PhotoLibrary, "送る", "写真やファイルを選んで PC へ送れます。書類のスキャンもできます。")
+                        TabGuideRow(Icons.Outlined.Download, "受け取る", "PC でコピーした文字や、PC から届いたファイルを見て開けます。")
+                        TabGuideRow(Icons.Outlined.TouchApp, "操作する", "スマホを PC のタッチパッドやキーボードにできます。PC の画面のミラー表示や発表モードもあります。")
+                        TabGuideRow(Icons.Outlined.Settings, "設定", "接続先や通知などの設定ができます。このガイドもここから開けます。")
                     }
                 }
             }

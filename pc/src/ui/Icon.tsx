@@ -33,7 +33,15 @@ export type IconName =
   | 'apk'
   | 'chevron'
   | 'check'
-  | 'alert';
+  | 'alert'
+  | 'recv'
+  | 'touch'
+  | 'trash'
+  | 'swap'
+  | 'plus'
+  | 'cloud'
+  | 'external'
+  | 'chevronDown';
 
 const PATHS: Record<IconName, string[]> = {
   send: ['M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4', 'M12 3v12', 'M7 8l5-5 5 5'],
@@ -103,6 +111,17 @@ const PATHS: Record<IconName, string[]> = {
   ],
   chevron: ['M9 6l6 6-6 6'],
   check: ['M5 12l5 5L20 7'],
+  recv: ['M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4', 'M12 3v12', 'M7 10l5 5 5-5'],
+  touch: [
+    'M9 12V5a2 2 0 1 1 4 0v6',
+    'M13 11a2 2 0 0 1 4 0v1a2 2 0 0 1 3 1.7V16a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.7-2.3L4.5 15a1.8 1.8 0 0 1 2.7-2.3L9 14.5'
+  ],
+  trash: ['M4 7h16', 'M10 11v6', 'M14 11v6', 'M6 7l1 13h10l1-13', 'M9 7V4h6v3'],
+  swap: ['M7 7h13', 'M16 3l4 4-4 4', 'M17 17H4', 'M8 13l-4 4 4 4'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  cloud: ['M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.1 9.1 4.5 4.5 0 0 0 7 18z'],
+  external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'],
+  chevronDown: ['M6 9l6 6 6-6'],
   alert: ['M12 9v4', 'M12 17h.01', 'M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z']
 };
 
@@ -148,8 +167,8 @@ export const BatteryIcon: React.FC<{ size?: number }> = ({ size = 18 }) => (
     aria-hidden="true"
     focusable="false"
   >
-    <rect x="2" y="7" width="17" height="10" rx="2" />
-    <path d="M22 11v2" />
-    <rect x="4.5" y="9.5" width="9" height="5" rx="0.6" fill="currentColor" stroke="none" />
+    <path d="M3 8h15v8H3z" />
+    <path d="M21 11v2" />
+    <path d="M5.5 10.5h8v3h-8z" />
   </svg>
 );

@@ -14,14 +14,14 @@ interface Card {
   desc?: string;
 }
 
-/** 4 枚目の画面紹介。画面名とアイコンは App.tsx の NAV_ITEMS と同じ（Store 版では「スマホ操作」を出さない）。 */
+/** 4 枚目の画面紹介。画面名とアイコンは左のナビと同じ（Store 版では「操作する」を出さない）。 */
 const SCREENS: ReadonlyArray<{ icon: IconName; label: string; desc: string }> = [
-  { icon: 'send', label: '送信', desc: 'ファイルや URL をスマホへ' },
-  { icon: 'photos', label: '写真', desc: 'スマホの最近の写真' },
-  { icon: 'clip', label: 'クリップボードと通知', desc: '履歴と通知への返信' },
+  { icon: 'send', label: '送る', desc: 'ファイルをスマホへ。送った履歴も見られます' },
+  { icon: 'recv', label: '受け取る', desc: 'スマホの写真・通知・コピーした文字・届いたファイル' },
   ...(FEATURES.phoneControlTab
-    ? [{ icon: 'phone' as IconName, label: 'スマホ操作', desc: 'カーソル移動や画面ミラー' }]
-    : [])
+    ? [{ icon: 'touch' as IconName, label: '操作する', desc: 'カーソル移動や画面ミラー' }]
+    : []),
+  { icon: 'gear', label: '設定', desc: '端末・送受信・通知など' }
 ];
 
 const CARDS: ReadonlyArray<Card> = [
@@ -33,7 +33,7 @@ const CARDS: ReadonlyArray<Card> = [
   {
     icon: 'device',
     title: 'スマホとつなぐ',
-    desc: 'スマホに LinkFlow を入れて、ペアリング画面に出る QR コードを読み取ります。'
+    desc: 'スマホに LinkFlow を入れて、「送る」の画面に出る QR コードを読み取ります。'
   },
   {
     icon: 'wifi',

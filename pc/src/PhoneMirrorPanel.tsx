@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import type { LinkFlowStateSnapshot } from '../electron/types';
 import { Icon } from './ui/Icon';
 import { hotkeyParts } from './ui/format';
@@ -14,7 +14,6 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const { say } = useToast();
   const { status: scrcpyStatus, setStatus: setScrcpyStatus, busy: scrcpyBusy, setBusy: setScrcpyBusy } =
     useScrcpyStatus(state);
-  const [togglingFind, setTogglingFind] = useState(false);
 
   const cursor = state.seamlessCursor;
   const sideLabel = cursor.side === 'left' ? '左端' : '右端';
@@ -30,7 +29,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       setScrcpyStatus(await window.linkflow.launchScrcpy());
       say('scrcpy 画面ミラーリングを起動しました');
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
       await refreshAfterError();
     } finally {
       setScrcpyBusy(false);
@@ -43,7 +42,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       setScrcpyStatus(await window.linkflow.stopScrcpy());
       say('scrcpy 画面ミラーリングを終了しました');
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setScrcpyBusy(false);
     }
@@ -53,9 +52,9 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     setScrcpyBusy(true);
     try {
       setScrcpyStatus(await window.linkflow.launchScrcpyCursor());
-      say(`シームレスカーソルの待機を始めました（PC の${sideLabel}を越えるとスマートフォンへ移動します）`);
+      say(`シームレスカーソルの待機を始めました（PC の${sideLabel}を越えるとスマホへ移動します）`);
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
       await refreshAfterError();
     } finally {
       setScrcpyBusy(false);
@@ -68,7 +67,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       setScrcpyStatus(await window.linkflow.stopScrcpyCursor());
       say('シームレスカーソルの待機を止めました');
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
+      say(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setScrcpyBusy(false);
     }
@@ -78,19 +77,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     try {
       await window.linkflow.toggleSeamlessCursor();
     } catch (err) {
-      say(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleToggleFindPhone = async () => {
-    setTogglingFind(true);
-    try {
-      const active = await window.linkflow.toggleFindPhone();
-      say(active ? 'スマホを鳴らしています' : 'スマホの鳴動を止めました');
-    } catch (e) {
-      say(e instanceof Error ? e.message : 'スマホの鳴動操作に失敗しました');
-    } finally {
-      setTogglingFind(false);
+      say(err instanceof Error ? err.message : String(err), 'err');
     }
   };
 
@@ -109,10 +96,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
       : `PC の${sideLabel}を越えると`;
 
   if (cursor.active) {
-    curState = 'スマートフォンを操作中';
+    curState = 'スマホを操作中';
     curTone = 'ok';
     curIconClass = ' ok';
-    curDesc = 'マウスとキーボードの入力はスマートフォンへ送られています。反対の端か Esc で PC に戻ります。';
+    curDesc = 'マウスとキーボードの入力はスマホへ送られています。反対の端か Esc で PC に戻ります。';
     mainLabel = 'PC に戻す';
     mainAction = () => void handleEnterCursorNow();
     subLabel = '待機を停止';
@@ -122,9 +109,9 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     curIconClass = ' pri';
     curDesc =
       cursor.triggerMode === 'hotkey_only'
-        ? 'ホットキーのみの設定のため、画面端では移りません。キーでスマートフォンへ切り替えます。'
-        : `${edgeText}スマートフォンを操作できます。反対の端か Esc で PC に戻ります。`;
-    mainLabel = '今すぐスマートフォンへ';
+        ? 'ホットキーのみの設定のため、画面端では移りません。キーでスマホへ切り替えます。'
+        : `${edgeText}スマホを操作できます。反対の端か Esc で PC に戻ります。`;
+    mainLabel = '今すぐスマホへ';
     mainAction = () => void handleEnterCursorNow();
     subLabel = '待機を停止';
   } else {
@@ -133,10 +120,10 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
     curIconClass = '';
     curDesc =
       cursor.triggerMode === 'hotkey_only'
-        ? '待機を始めると、ホットキーでスマートフォンへ切り替えられます。'
+        ? '待機を始めると、ホットキーでスマホへ切り替えられます。'
         : cursor.triggerMode === 'edge_dwell'
-          ? `待機を始めると、PC の${sideLabel}で 400ms 止めたカーソルがスマートフォンへ移ります。`
-          : `待機を始めると、PC の${sideLabel}を越えたカーソルがスマートフォンへ移ります。`;
+          ? `待機を始めると、PC の${sideLabel}で 400ms 止めたカーソルがスマホへ移ります。`
+          : `待機を始めると、PC の${sideLabel}を越えたカーソルがスマホへ移ります。`;
     mainLabel = scrcpyBusy ? '準備中...' : '待機を開始';
     mainAction = () => void handleStartSeamlessStandby();
     mainDisabled = scrcpyBusy || !scrcpyStatus.installed;
@@ -145,8 +132,8 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
   const errorText = cursor.lastError ?? scrcpyStatus.lastError;
 
   return (
-    <div className="grid-2">
-      <Card className={`span-all cursor-card`}>
+    <div className="stack" style={{ gap: 18 }}>
+      <Card className="cursor-card">
         <span className={`cursor-card-icon${curIconClass}`}>
           <Icon name="cursor" size={26} strokeWidth={1.9} />
         </span>
@@ -197,12 +184,12 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
         right={<Pill tone={scrcpyStatus.running ? 'ok' : 'mute'}>{scrcpyStatus.running ? 'ミラー中' : '停止中'}</Pill>}
       >
         <div className="text-13 muted">
-          スマートフォンの画面を PC の別ウィンドウに映して、マウスとキーボードで操作します（同一 Wi-Fi / テザリング / USB 接続時のみ利用可能）。
+          スマホの画面を PC の別ウィンドウに映して、マウスとキーボードで操作します。※ 同一 Wi-Fi / テザリング / USB 接続時のみ利用可能です。
         </div>
         {scrcpyStatus.running ? (
           <button
             type="button"
-            className="btn lg"
+            className="btn lg block"
             disabled={scrcpyBusy}
             onClick={() => void handleStopScrcpy()}
           >
@@ -212,7 +199,7 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
         ) : (
           <button
             type="button"
-            className="btn pri lg"
+            className="btn pri lg block"
             disabled={scrcpyBusy || !scrcpyStatus.installed}
             onClick={() => void handleLaunchScrcpy()}
           >
@@ -222,31 +209,19 @@ export const PhoneMirrorPanel: React.FC<PhoneMirrorPanelProps> = ({ state }) => 
         )}
         {!scrcpyStatus.installed && (
           <div className="muted small">
-            scrcpy が見つかりません。設定の「画面ミラー（scrcpy・β版）」で場所を指定できます。
+            scrcpy が見つかりません。設定の「操作」で場所を指定できます。
           </div>
         )}
       </Card>
 
-      <Card title="スマホ">
-        <button
-          type="button"
-          className={`btn lg${state.findPhoneActive ? ' danger' : ''}`}
-          disabled={!state.pairedDevice || togglingFind}
-          onClick={() => void handleToggleFindPhone()}
-        >
-          <Icon name="bell" />
-          {togglingFind ? '送信中...' : state.findPhoneActive ? '鳴動を止める' : 'スマホを鳴らして探す'}
-        </button>
-      </Card>
-
       {errorText && (
-        <div className="banner err span-all" role="alert">
+        <div className="banner err" role="alert">
           <Icon name="alert" />
           {errorText}
         </div>
       )}
       {scrcpyStatus.guideMessage && (
-        <div className="banner info span-all">
+        <div className="banner info">
           <div>
             <div style={{ fontWeight: 600, color: 'var(--ink)' }}>β版機能利用のための設定ガイド</div>
             <div>{scrcpyStatus.guideMessage}</div>

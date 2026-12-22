@@ -63,9 +63,11 @@ export const AdbStatusChip: React.FC<AdbStatusChipProps> = ({
         className="chip"
         onClick={onToggle}
         aria-expanded={open}
-        aria-label={`ADB 接続状況: ${chipLabel}。クリックで詳細`}
+        aria-haspopup="dialog"
+        aria-label={`${chipLabel}（押すと ADB の詳細）`}
+        title={chipLabel}
       >
-        <span className="chip-dot" style={{ background: color, boxShadow: `0 0 0 4px ${soft}` }} />
+        <span className="chip-dot" style={{ background: color }} />
         <span>{chipLabel}</span>
       </button>
 

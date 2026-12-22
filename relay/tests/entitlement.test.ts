@@ -143,6 +143,8 @@ class FakeState {
     get: async (k: string) => this.map.get(k),
     put: async (k: string, v: unknown) => { this.map.set(k, v); },
     delete: async (k: string) => this.map.delete(k),
+    setAlarm: async (_t: number) => {},
+    deleteAll: async () => { this.map.clear(); },
   };
   setWebSocketAutoResponse() {}
   acceptWebSocket(ws: FakeWs, tags: string[] = []) { ws.tags.push(...tags); this.socks.push(ws); }
@@ -389,6 +391,22 @@ describe('mode ごとの 402 / 通過と PC の入室', () => {
     expect(s.state.map.get('entitlement')).toBeUndefined();
     expect((await worker.fetch(wsReq('android', codeHeader()), s.env)).status).toBe(101);
     expect(s.state.map.get('entitlement')).toMatchObject({ kind: 'code', expiresAt: null });
+  });
+
+  it('enforce: ペアリング用の部屋（purpose=pair）は資格なしで両方入れ、通常の部屋とは別の部屋になる', async () => {
+    const s = setup(await codeEnv('enforce'));
+    const names: string[] = [];
+    const ns = s.env.RELAY_ROOM as unknown as { idFromName: (n: string) => unknown };
+    const orig = ns.idFromName;
+    ns.idFromName = (n: string) => { names.push(n); return orig(n); };
+    const pairReq = (role: 'pc' | 'android') =>
+      new Request(`https://relay.example/ws?room=${ROOM}&role=${role}&purpose=pair`, {
+        headers: { Authorization: `Bearer ${PROOF}`, Upgrade: 'websocket' },
+      });
+    expect((await worker.fetch(pairReq('pc'), s.env)).status).toBe(101);
+    expect((await worker.fetch(pairReq('android'), s.env)).status).toBe(101);
+    expect(names).toEqual([`pair:${ROOM}`, `pair:${ROOM}`]);
+    expect(s.state.map.get('entitlement')).toBeUndefined();
   });
 
   it('enforce: PC は資格のない部屋に入れず、android が資格付きで入った後は入れる', async () => {

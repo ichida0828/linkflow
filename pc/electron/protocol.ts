@@ -27,6 +27,8 @@ export interface PairingQrPayload {
   pairToken: string;
   certFingerprint: string;
   relayUrl?: string;
+  /** true のとき、PC が中継経由のペアリング待機をしている（スマホは直接つなげなければ中継へ） */
+  relayPair?: boolean;
 }
 
 /** POST /api/pair リクエストボディ */
@@ -824,7 +826,8 @@ export function decodePairingUri(uri: string): PairingQrPayload {
     port: obj.port,
     pairToken: obj.pairToken.toLowerCase(),
     certFingerprint: obj.certFingerprint,
-    ...(relayUrl ? { relayUrl } : {})
+    ...(relayUrl ? { relayUrl } : {}),
+    ...(relayUrl && obj.relayPair === true ? { relayPair: true } : {})
   };
 }
 

@@ -3,10 +3,13 @@ package app.linkflow.android.data
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,12 +30,14 @@ import okio.BufferedSink
 import okio.source
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 /**
  * PC 側サーバー（ポート 51820）へのペアリング、WebSocket 自動再接続、REST 送受信を担うクライアント。
@@ -52,6 +57,44 @@ internal fun nextReconnectBackoffMs(currentMs: Long): Long = when {
 
 /** 中継接続中に発表モードの laser_move を合算する時間（ms）。P2P で直接つながっている間は合算しない */
 private const val RELAY_LASER_MERGE_MS = 16L
+
+/** 中継に回れるペアリングで、直接の接続を待つ時間（すぐ中継に回すため短くする） */
+private const val DIRECT_PAIR_CONNECT_TIMEOUT_MS = 3_000L
+
+/**
+ * 送信するデータを読んだ分だけ進み具合を知らせる入力。
+ * 読むたびに [job] が取り消されていないか確かめ、取り消されていれば読むのをやめる（1 枚だけの送信中止に使う）。
+ */
+internal class ProgressInputStream(
+    delegate: InputStream,
+    private val total: Long,
+    private val job: Job?,
+    private val onProgress: ((sent: Long, total: Long) -> Unit)?,
+) : FilterInputStream(delegate) {
+    private var sent = 0L
+
+    override fun read(): Int {
+        job?.ensureActive()
+        val value = super.read()
+        if (value >= 0) advance(1L)
+        return value
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        job?.ensureActive()
+        val n = super.read(b, off, len)
+        if (n > 0) advance(n.toLong())
+        return n
+    }
+
+    private fun advance(n: Long) {
+        sent += n
+        onProgress?.invoke(sent, total)
+    }
+}
+
+/** 中継でのペアリング全体（接続待ち・やり取り）の上限 */
+private const val RELAY_PAIR_TOTAL_TIMEOUT_MS = 20_000L
 
 class PcClient(
     private val authStore: AuthStore,
@@ -200,10 +243,24 @@ class PcClient(
     /**
      * ペアリング URI から得た情報を使って PC の /api/pair を実行する。
      */
-    suspend fun pair(payload: Protocol.PairingPayload): Result<Protocol.PairResponse> =
+    suspend fun pair(
+        payload: Protocol.PairingPayload,
+        /** 直接がだめで、暗号化した中継に回る直前に呼ぶ（画面の表示用） */
+        onRelayFallback: () -> Unit = {},
+    ): Result<Protocol.PairResponse> =
         withContext(Dispatchers.IO) {
             val identity = tlsIdentityProvider()
-            val client = getPinnedClient(payload.certFingerprint)
+            val canRelay = Protocol.canPairViaRelay(payload)
+            val client = getPinnedClient(payload.certFingerprint).let { base ->
+                // 中継に回れるなら、直接の接続待ちを短くして待たせない
+                if (canRelay) {
+                    base.newBuilder()
+                        .connectTimeout(DIRECT_PAIR_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .build()
+                } else {
+                    base
+                }
+            }
             val requestBodyJson = Protocol.PairRequest(
                 pairToken = payload.pairToken,
                 deviceId = authStore.getOrCreateDeviceId(),
@@ -275,8 +332,101 @@ class PcClient(
                 }
             }
 
-            Result.failure(lastError ?: IOException("PC に接続できませんでした"))
+            // ここに来るのは、PC が「だめ」と答えずに、どのホストにも届かなかったとき
+            if (Protocol.shouldTryRelayPairing(payload, directRejectedByPc = false)) {
+                onRelayFallback()
+                return@withContext pairViaRelay(payload, requestBodyJson)
+            }
+
+            // PC までは届いたが失敗した（500 など）ときは、その理由をそのまま見せる
+            val reachedPc = lastError?.message?.startsWith("ペアリング失敗") == true
+            Result.failure(
+                if (reachedPc) lastError!!
+                else IOException("PC に届きませんでした。同じ Wi-Fi につなぐか、PC の LinkFlow を最新にしてください。"),
+            )
         }
+
+    /**
+     * 暗号化した中継経由でペアリングする（同じ Wi-Fi でないとき）。
+     * 部屋と鍵は authToken の代わりに pairToken から作る。ペアリング用の接続は利用資格が要らない。
+     */
+    private suspend fun pairViaRelay(
+        payload: Protocol.PairingPayload,
+        requestBodyJson: String,
+    ): Result<Protocol.PairResponse> {
+        val relayUrl = payload.relayUrl ?: return Result.failure(IOException("中継サーバー URL がありません"))
+        val relay = RelayClient(
+            relayUrl = relayUrl,
+            authToken = payload.pairToken,
+            tlsIdentityProvider = tlsIdentityProvider,
+            localPortProvider = localServerPortProvider,
+            onWsJsonReceived = {},
+            sharedRelayHttpClient = sharedRelayHttpClient,
+            purpose = RelayClient.PURPOSE_PAIR,
+        )
+        val outcome = runCatching {
+            coroutineScope {
+                val connection = launch { relay.connectAndWait() }
+                try {
+                    val connected = withTimeoutOrNull(RELAY_PAIR_TOTAL_TIMEOUT_MS) {
+                        while (!relay.isPeerOnline()) {
+                            if (connection.isCompleted) return@withTimeoutOrNull false
+                            delay(100)
+                        }
+                        true
+                    } ?: false
+                    if (!connected) {
+                        throw IOException("クラウド中継で PC に届きませんでした。PC の QR が期限切れ（5 分）になっていないか確かめて、PC で新しい QR を出してから読み取ってください。")
+                    }
+                    val resp = relay.sendHttpRequest(
+                        method = "POST",
+                        path = "/api/pair",
+                        headers = mapOf("Content-Type" to "application/json"),
+                        contentLength = requestBodyJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                        bodyStreamProvider = { requestBodyJson.toByteArray(Charsets.UTF_8).inputStream() },
+                        timeoutMs = RELAY_PAIR_TOTAL_TIMEOUT_MS,
+                    )
+                    val body = String(resp.body, Charsets.UTF_8)
+                    when {
+                        resp.status == 401 ->
+                            throw UnauthorizedPairException("ペアリングトークンが無効または期限切れです")
+                        resp.status == 409 -> {
+                            val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                            throw PairRejectedException(msg ?: "この PC ではこれ以上ペアリングできません (409)")
+                        }
+                        resp.status !in 200..299 -> throw IOException("ペアリング失敗 (${resp.status})")
+                    }
+                    Protocol.PairResponse.fromJson(JSONObject(body))
+                } finally {
+                    relay.close()
+                    connection.cancel()
+                }
+            }
+        }
+        val pairRes = outcome.getOrElse { return Result.failure(it) }
+        authStore.savePairing(
+            pcId = pairRes.pcId,
+            pcName = pairRes.pcName,
+            authToken = pairRes.authToken,
+            pcCertFingerprint = payload.certFingerprint,
+            hosts = payload.hosts,
+            pcPort = payload.port,
+            relayUrl = pairRes.relayUrl ?: payload.relayUrl,
+        )
+        resetDiscoveryCaches()
+        _activePcId.value = authStore.activePcId
+        onActivePcChanged()
+        recordHistory(
+            direction = Direction.OUTGOING,
+            kindLabel = "ペアリング",
+            title = pairRes.pcName,
+            detail = "クラウド中継でペアリングしました",
+            success = true,
+        )
+        reconnectNow()
+        return Result.success(pairRes)
+    }
 
     fun start() {
         if (connectionLoopJob?.isActive == true) return
@@ -1022,8 +1172,15 @@ class PcClient(
         kind: Protocol.TransferKind,
         size: Long,
         scanRequestId: String? = null,
+        /** 送った分の進み具合（送った量, 全体の量）。全体が分からないときは total が -1 */
+        onProgress: ((sent: Long, total: Long) -> Unit)? = null,
         streamProvider: () -> InputStream?,
     ): Result<Protocol.UploadResponse> = withContext(Dispatchers.IO) {
+        // 呼び出し側の Job を取り消すと、通信中の送信も止まる（写真 1 枚だけの中止に使う）
+        val uploadJob = coroutineContext[Job]
+        val trackedStreamProvider: () -> InputStream? = {
+            streamProvider()?.let { ProgressInputStream(it, size, uploadJob, onProgress) }
+        }
         val token = authStore.authToken
             ?: return@withContext Result.failure(IllegalStateException("PC とペアリングされていません"))
         val fingerprint = authStore.pcCertFingerprint
@@ -1053,11 +1210,13 @@ class PcClient(
                 path = "/api/upload",
                 headers = headers,
                 contentLength = size,
-                bodyStreamProvider = streamProvider,
+                bodyStreamProvider = trackedStreamProvider,
                 failurePrefix = "送信失敗",
             ).mapCatching { body ->
                 Protocol.UploadResponse.fromJson(JSONObject(body))
             }
+            // 取り消されたときは失敗として記録せず、そのまま中断する
+            coroutineContext.ensureActive()
             if (res.isSuccess) {
                 recordHistory(
                     direction = Direction.OUTGOING,
@@ -1092,7 +1251,7 @@ class PcClient(
                 override fun contentType() = octetMediaType
                 override fun contentLength(): Long = if (size >= 0L) size else -1L
                 override fun writeTo(sink: BufferedSink) {
-                    val input = streamProvider()
+                    val input = trackedStreamProvider()
                         ?: throw IOException("送信ファイルのストリームを開けませんでした")
                     input.use { stream ->
                         sink.writeAll(stream.source())
@@ -1116,8 +1275,13 @@ class PcClient(
                 .post(requestBody)
                 .build()
 
+            val call = client.newCall(req)
+            @OptIn(InternalCoroutinesApi::class)
+            val cancelHandle = uploadJob?.invokeOnCompletion(onCancelling = true) { cause ->
+                if (cause != null) call.cancel()
+            }
             val attempt = runCatching {
-                client.newCall(req).execute().use { resp ->
+                call.execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (resp.code == 401) {
                         throw UnauthorizedPairException("認証エラー (401)")
@@ -1128,6 +1292,9 @@ class PcClient(
                     Protocol.UploadResponse.fromJson(JSONObject(body))
                 }
             }
+            cancelHandle?.dispose()
+            // 取り消されたときは失敗として記録せず、そのまま中断する
+            coroutineContext.ensureActive()
 
             if (attempt.isSuccess) {
                 val res = attempt.getOrThrow()

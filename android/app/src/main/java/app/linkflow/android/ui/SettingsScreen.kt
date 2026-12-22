@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
@@ -41,8 +42,15 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.outlined.AssignmentTurnedIn
-import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -109,19 +117,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class SettingsSub(val title: String) {
-    ADDR("PC アドレス"),
-    CLOUD("外出先の通信"),
-    METERED("モバイル回線時の同期"),
-    HIST("送受信履歴"),
-    SYNC("クリップボード・常駐"),
-    NOTIF("通知ミラーリング"),
-    REMOTE("リモコン"),
-    PHONE("PC からのスマホ操作（β版）"),
-    PAIR("端末・ペアリング情報"),
-    FEEDBACK("ご意見を送る"),
-}
-
 @Composable
 fun SettingsScreen(
     authStore: AuthStore,
@@ -137,6 +132,9 @@ fun SettingsScreen(
     onOpenOnboarding: () -> Unit = {},
     backEnabled: Boolean = true,
     resetSignal: Int = 0,
+    /** 外から開いてほしい詳細（お知らせの「外出先」など）。開いたら [onExternalSubConsumed] で知らせる */
+    externalSub: String? = null,
+    onExternalSubConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val extra = LinkFlowTheme.extra
@@ -147,6 +145,12 @@ fun SettingsScreen(
         if (resetSignal != lastResetSignal) {
             lastResetSignal = resetSignal
             subName = null
+        }
+    }
+    LaunchedEffect(externalSub) {
+        if (externalSub != null) {
+            subName = externalSub
+            onExternalSubConsumed()
         }
     }
     val sub = subName?.let { n -> SettingsSub.entries.firstOrNull { it.name == n } }
@@ -188,8 +192,8 @@ fun SettingsScreen(
         relayUrl = authStore.relayUrl
     }
 
-    // 詳細画面では戻るボタンで一覧へ戻る（クイックシートが開いている間はシート側を優先）
-    BackHandler(enabled = sub != null && backEnabled) { subName = null }
+    // 詳細画面では戻るボタンで一覧へ戻る
+    BackHandler(enabled = sub != null && sub != SettingsSub.CLOUD_PLAY && backEnabled) { subName = null }
 
     DisposableEffect(context) {
         val owner = context as? LifecycleOwner
@@ -204,164 +208,159 @@ fun SettingsScreen(
         }
     }
 
+    // 外出先（公開版）は、戻る・見出しまで自分で持つ別の画面
+    if (sub == SettingsSub.CLOUD_PLAY) {
+        CloudAccessPages(
+            authStore = authStore,
+            pcClient = pcClient,
+            billing = billing,
+            onBack = { subName = null },
+        )
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 80.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (sub == null) {
             // ===== 一覧 =====
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "設定",
-                    fontSize = 30.sp,
-                    lineHeight = 33.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "${deviceName.ifBlank { "この端末" }} ⇄ ${if (isPaired) (authStore.pcName ?: "PC") else "未ペアリング"}",
-                    fontSize = 14.sp,
-                    color = extra.mute,
-                )
-            }
+            PageTitle(text = "設定")
 
-            val filterSummary = if (notificationMirrorEnabled) {
-                if (notificationFilterMode == AuthStore.FILTER_MODE_ALLOWLIST) {
-                    "オン・選んだアプリ ${allowedPackages.size} 件"
-                } else {
-                    "オン・すべてのアプリ"
+            val notifValue = notificationRowValue(notificationMirrorEnabled, hasNotificationAccess)
+            val cloudValue = cloudRowValue(billingState.status, authStore.freeCode != null)
+
+            @Composable
+            fun primaryRow(item: SettingsSub) {
+                val icon = when (item) {
+                    SettingsSub.DEVICE -> Icons.Outlined.Link
+                    SettingsSub.TRANSFER -> Icons.Outlined.Folder
+                    SettingsSub.NOTIF -> Icons.Outlined.Notifications
+                    SettingsSub.OPERATE -> Icons.Outlined.TouchApp
+                    SettingsSub.PHONE -> Icons.Outlined.PhoneAndroid
+                    SettingsSub.CLOUD_PLAY -> Icons.Outlined.Cloud
+                    SettingsSub.APP -> Icons.Outlined.Settings
+                    SettingsSub.GUIDE -> Icons.AutoMirrored.Outlined.HelpOutline
+                    SettingsSub.FEEDBACK -> Icons.Outlined.Email
                 }
-            } else {
-                "オフ"
+                val value = when (item) {
+                    SettingsSub.DEVICE -> deviceCountLabel(pairedPcs.size)
+                    SettingsSub.NOTIF -> notifValue.text
+                    SettingsSub.OPERATE -> pointerSensitivityLabel(pointerSensitivity)
+                    SettingsSub.PHONE -> "β"
+                    SettingsSub.CLOUD_PLAY -> cloudValue
+                    else -> null
+                }
+                val warn = item == SettingsSub.NOTIF && notifValue.needsPermission
+                ListRow(
+                    icon = icon,
+                    label = item.title,
+                    value = value,
+                    valueIcon = if (warn) Icons.Outlined.WarningAmber else null,
+                    valueColor = if (warn) extra.warnText else extra.mute,
+                    iconBackground = if (warn) extra.warnSoft else extra.priSoft,
+                    iconTint = if (warn) extra.warnText else extra.priText,
+                    onClick = {
+                        if (item == SettingsSub.GUIDE) onOpenOnboarding() else subName = item.name
+                    },
+                )
             }
 
-            val relaySummary = if (!relayEnabled) {
-                "中継オフ"
-            } else if (relayUrl.isBlank()) {
-                "中継 URL 未設定"
-            } else {
-                "中継オン"
-            }
-
-            val cloudSummary = when {
-                BuildConfig.BILLING_ENABLED && billingState.status == SubscriptionBilling.Status.ACTIVE -> "定期購入中"
-                authStore.freeCode != null -> "無料コード入力済み"
-                else -> "未設定（同じ Wi-Fi・テザリングは無料）"
-            }
-
-            SettingsGroup(
-                title = "接続",
-                rows = listOf(
-                    SettingsRow(
-                        Icons.Outlined.DesktopWindows,
-                        SettingsSub.ADDR.title,
-                        "手動 IP ${manualIp.ifBlank { "なし" }}・$relaySummary",
-                    ) { subName = SettingsSub.ADDR.name },
-                    SettingsRow(
-                        Icons.Default.Cloud,
-                        SettingsSub.CLOUD.title,
-                        cloudSummary,
-                    ) { subName = SettingsSub.CLOUD.name },
-                    SettingsRow(
-                        Icons.Default.SignalCellularAlt,
-                        SettingsSub.METERED.title,
-                        meteredSyncMode.label,
-                    ) { subName = SettingsSub.METERED.name },
-                    SettingsRow(
-                        Icons.Default.SwapVert,
-                        SettingsSub.HIST.title,
-                        if (history.isEmpty()) "履歴なし" else "直近 ${history.size} 件",
-                    ) { subName = SettingsSub.HIST.name },
-                ),
+            ListCard(
+                rows = primarySettingsList(BuildConfig.BETA_FEATURES, BuildConfig.BILLING_ENABLED)
+                    .map { item -> @Composable { primaryRow(item) } },
             )
-            SettingsGroup(
-                title = "連携",
-                rows = listOf(
-                    SettingsRow(
-                        Icons.Outlined.AssignmentTurnedIn,
-                        SettingsSub.SYNC.title,
-                        (if (clipboardSyncEnabled) "クリップボード同期オン" else "クリップボード同期オフ") +
-                            "・" + (if (serviceEnabled) "常駐オン" else "常駐オフ"),
-                    ) { subName = SettingsSub.SYNC.name },
-                    SettingsRow(
-                        Icons.Default.Notifications,
-                        SettingsSub.NOTIF.title,
-                        filterSummary,
-                    ) { subName = SettingsSub.NOTIF.name },
-                    SettingsRow(
-                        Icons.Default.TouchApp,
-                        SettingsSub.REMOTE.title,
-                        "ポインタ感度 ${String.format(Locale.US, "%.1f", pointerSensitivity)}x",
-                    ) { subName = SettingsSub.REMOTE.name },
-                    // β 版の機能（ADB が要る）は git 版だけ。play 版では出さない
-                    SettingsRow(
-                        Icons.Default.PhoneAndroid,
-                        SettingsSub.PHONE.title,
-                        "ワイヤレスデバッグで接続（β版機能）",
-                    ) { subName = SettingsSub.PHONE.name },
-                ).filter { BuildConfig.BETA_FEATURES || it.label != SettingsSub.PHONE.title },
-            )
-            SettingsGroup(
-                title = "端末",
-                rows = listOf(
-                    SettingsRow(
-                        Icons.Default.Link,
-                        SettingsSub.PAIR.title,
-                        when {
-                            !isPaired -> "未ペアリング"
-                            pairedPcs.size >= 2 -> "${pairedPcs.size} 台ペアリング済み（接続中: ${authStore.pcName ?: "PC"}）"
-                            else -> "${authStore.pcName ?: "PC"} とペアリング済み"
-                        },
-                    ) { subName = SettingsSub.PAIR.name },
-                    SettingsRow(
-                        Icons.AutoMirrored.Filled.HelpOutline,
-                        "使い方ガイド",
-                        "LinkFlow の使い方をもう一度見る",
-                    ) { onOpenOnboarding() },
-                    SettingsRow(
-                        Icons.Default.Email,
-                        SettingsSub.FEEDBACK.title,
-                        context.getString(R.string.feedback_row_summary),
-                    ) { subName = SettingsSub.FEEDBACK.name },
-                ),
+            ListCard(
+                rows = secondarySettingsList().map { item -> @Composable { primaryRow(item) } },
             )
         } else {
             // ===== 詳細 =====
-            Row(
-                modifier = Modifier
-                    .height(44.dp)
-                    .padding(end = 4.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .semantics { role = Role.Button }
-                    .clickable { subName = null }
-                    .padding(start = 0.dp, end = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = null,
-                    tint = extra.priText,
-                    modifier = Modifier.size(24.dp),
-                )
-                Text(
-                    text = "設定",
-                    color = extra.priText,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                )
-            }
-            Text(
-                text = sub.title,
-                fontSize = 24.sp,
-                lineHeight = 28.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            SubHeader(title = sub.title, onBack = { subName = null })
 
             when (sub) {
-                SettingsSub.ADDR -> {
-                    LfCard {
+                SettingsSub.DEVICE -> {
+                    // ペアリング済みの PC（同時につなぐのは選んだ 1 台だけ）
+                    if (pairedPcs.isNotEmpty()) {
+                        SectionLabel("ペアリング済みの PC（同時につなぐのは選んだ 1 台だけ）")
+                        LfCard(radius = 22.dp) {
+                            Column {
+                                pairedPcs.forEachIndexed { index, pc ->
+                                    if (index > 0) RowDivider()
+                                    val isActive = pc.pcId == activePcId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 56.dp)
+                                            .padding(start = 16.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isActive) extra.ok else extra.off),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = pc.pcName.ifBlank { "PC" },
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (isActive) "接続先" else "待機中",
+                                                fontSize = 12.sp,
+                                                color = extra.mute,
+                                            )
+                                        }
+                                        if (!isActive) {
+                                            LfButton(
+                                                onClick = { pcClient.switchActivePc(pc.pcId) },
+                                                height = 48.dp,
+                                                horizontalPadding = 12.dp,
+                                                description = "${pc.pcName.ifBlank { "PC" }} に切り替える",
+                                            ) { LfButtonLabel("切り替え", size = 13) }
+                                        }
+                                        LfButton(
+                                            onClick = { unpairTarget = pc },
+                                            height = 48.dp,
+                                            container = Color.Transparent,
+                                            content = extra.danger,
+                                            border = null,
+                                            horizontalPadding = 12.dp,
+                                            description = "${pc.pcName.ifBlank { "PC" }} のペアリングを解除",
+                                        ) { LfButtonLabel("解除", size = 13) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    LfButton(
+                        onClick = onOpenPairing,
+                        height = 52.dp,
+                        radius = 16.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        LfButtonIcon(Icons.Default.Add)
+                        LfButtonLabel(if (isPaired) "端末を追加（QR ペアリング）" else "ペアリングする", size = 15)
+                    }
+                    if (isPaired && pairedPcs.size >= 2) {
+                        LfButton(
+                            onClick = { showUnpairDialog = true },
+                            height = 52.dp,
+                            radius = 16.dp,
+                            content = extra.danger,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { LfButtonLabel("すべてのペアリングを解除", size = 15) }
+                    }
+
+                    // PC アドレス・外出先の自動接続（クラウド中継）
+                    SectionLabel("PC アドレス")
+                    LfCard(radius = 22.dp) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -420,7 +419,7 @@ fun SettingsScreen(
                                     savedMessage = "設定を保存しました"
                                     pcClient.reconnectNow()
                                 },
-                                height = 46.dp,
+                                height = 48.dp,
                                 container = MaterialTheme.colorScheme.primary,
                                 content = MaterialTheme.colorScheme.onPrimary,
                                 border = null,
@@ -435,98 +434,100 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
 
-                SettingsSub.CLOUD -> {
-                    LfCard {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "Wi-Fi の外から PC につなぐ「外出先の通信」には、定期購入か無料コードが必要です。" +
-                                    "同じ Wi-Fi・テザリングでの接続はこれまでどおり無料です。",
-                                fontSize = 13.sp,
-                                color = extra.mute,
-                            )
-                            if (BuildConfig.BILLING_ENABLED) {
-                                Text(text = "定期購入: ${billingState.status.label}", fontWeight = FontWeight.Medium)
-                                billingState.priceText?.let {
-                                    Text(text = it, fontSize = 13.sp, color = extra.mute)
-                                }
-                                if (billingState.status == SubscriptionBilling.Status.ACTIVE) {
-                                    LfButton(
-                                        onClick = {
-                                            billing.manageSubscriptionUrl()?.let { url ->
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        height = 46.dp,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { LfButtonLabel("購入の管理（Google Play）") }
-                                } else {
-                                    LfButton(
-                                        onClick = { (context as? Activity)?.let { billing.launchPurchase(it) } },
-                                        enabled = billingState.canPurchase &&
-                                            billingState.status != SubscriptionBilling.Status.PENDING,
-                                        height = 46.dp,
-                                        container = MaterialTheme.colorScheme.primary,
-                                        content = MaterialTheme.colorScheme.onPrimary,
-                                        border = null,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { LfButtonLabel("定期購入する") }
-                                }
-                                billingState.message?.let {
-                                    Text(text = it, fontSize = 13.sp, color = extra.mute)
+                    // 端末・ペアリング情報
+                    SectionLabel("端末・ペアリング情報")
+                    val infoRows = buildList {
+                        add("端末 ID" to authStore.getOrCreateDeviceId())
+                        add("自端末 TLS 指紋" to "${deviceFingerprint.take(16)}...")
+                        if (isPaired) {
+                            add("ペアリング先 PC" to (authStore.pcName ?: "-"))
+                            add("PC TLS 指紋" to "${authStore.pcCertFingerprint?.take(16) ?: "-"}...")
+                        } else {
+                            add("状態" to "未ペアリング")
+                        }
+                    }
+                    LfCard(radius = 22.dp) {
+                        Column {
+                            infoRows.forEachIndexed { index, (label, value) ->
+                                if (index > 0) RowDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(text = label, fontSize = 14.sp)
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        text = value,
+                                        fontSize = 13.sp,
+                                        color = extra.mute,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(2f, fill = false),
+                                    )
                                 }
                             }
                         }
                     }
-                    LfCard {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            LabeledField(
-                                label = "無料コード",
-                                value = freeCode,
-                                placeholder = "XXXX-XXXX-XXXX-XXXX",
-                                onValueChange = {
-                                    freeCode = it
-                                    cloudMessage = null
-                                },
-                            )
-                            Text(
-                                text = "コードは、最初に使ったこのスマホにだけ結び付きます。",
-                                fontSize = 13.sp,
-                                color = extra.mute,
-                            )
-                            LfButton(
-                                onClick = {
-                                    authStore.freeCode = freeCode
-                                    freeCode = authStore.freeCode.orEmpty()
-                                    cloudMessage = if (freeCode.isEmpty()) "無料コードを消しました" else "無料コードを保存しました"
-                                    // 資格が変わったので、中継へつなぎ直す
-                                    pcClient.onEntitlementChanged()
-                                },
-                                height = 46.dp,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { LfButtonLabel("無料コードを保存") }
-                            cloudMessage?.let {
-                                Text(text = it, fontSize = 13.sp, color = extra.priText)
+
+                    // Git 版: 外出先の通信（無料コードの任意入力）をここに残す
+                    if (deviceDetailHasFreeCode(BuildConfig.BILLING_ENABLED)) {
+                        SectionLabel(SettingsSubCloudTitle)
+                        LfCard(radius = 22.dp) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = cloudAccessDescription(BuildConfig.BILLING_ENABLED),
+                                    fontSize = 13.sp,
+                                    color = extra.mute,
+                                )
+                                LabeledField(
+                                    label = "無料コード",
+                                    value = freeCode,
+                                    placeholder = "XXXX-XXXX-XXXX-XXXX",
+                                    onValueChange = {
+                                        freeCode = it
+                                        cloudMessage = null
+                                    },
+                                )
+                                Text(
+                                    text = "コードは、最初に使ったこのスマホにだけ結び付きます。",
+                                    fontSize = 13.sp,
+                                    color = extra.mute,
+                                )
+                                LfButton(
+                                    onClick = {
+                                        authStore.freeCode = freeCode
+                                        freeCode = authStore.freeCode.orEmpty()
+                                        cloudMessage = if (freeCode.isEmpty()) "無料コードを消しました" else "無料コードを保存しました"
+                                        // 資格が変わったので、中継へつなぎ直す
+                                        pcClient.onEntitlementChanged()
+                                    },
+                                    height = 48.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { LfButtonLabel("無料コードを保存") }
+                                cloudMessage?.let {
+                                    Text(text = it, fontSize = 13.sp, color = extra.priText)
+                                }
                             }
                         }
                     }
                 }
 
-                SettingsSub.METERED -> {
-                    LfCard {
+                SettingsSub.TRANSFER -> {
+                    // 以前は接続シートにあった「URL を PC のブラウザで開く」
+                    SectionLabel("URL を PC のブラウザで開く")
+                    UrlSendCard(pcClient = pcClient)
+
+                    SectionLabel("モバイル回線時の同期")
+                    LfCard(radius = 22.dp) {
                         Column(modifier = Modifier.selectableGroup()) {
                             AuthStore.MeteredSyncMode.entries.forEachIndexed { index, mode ->
                                 if (index > 0) RowDivider()
@@ -563,41 +564,13 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
 
-                SettingsSub.HIST -> {
+                    SectionLabel("送受信履歴")
                     HistoryList(history)
                 }
 
-                SettingsSub.SYNC -> {
-                    LfCard {
-                        Column {
-                            SwitchRow(
-                                label = "バックグラウンド常駐サービス",
-                                description = "PC からのファイル・APK 受信や自動接続を常時待機します",
-                                checked = serviceEnabled,
-                                onCheckedChange = { checked ->
-                                    serviceEnabled = checked
-                                    authStore.serviceEnabled = checked
-                                    onServiceToggle(checked)
-                                },
-                            )
-                            RowDivider()
-                            SwitchRow(
-                                label = "ユニバーサルクリップボード同期",
-                                description = "PC とスマホ間でテキスト・画像を自動同期し、アプリ復帰時にも変化を送信します",
-                                checked = clipboardSyncEnabled,
-                                onCheckedChange = { checked ->
-                                    clipboardSyncEnabled = checked
-                                    authStore.clipboardSyncEnabled = checked
-                                },
-                            )
-                        }
-                    }
-                }
-
                 SettingsSub.NOTIF -> {
-                    LfCard {
+                    LfCard(radius = 22.dp) {
                         Column {
                             Row(
                                 modifier = Modifier
@@ -611,7 +584,7 @@ fun SettingsScreen(
                                     Text(
                                         text = if (hasNotificationAccess) "許可済み" else "未許可（通知の転送には許可が必要です）",
                                         fontSize = 13.sp,
-                                        color = if (hasNotificationAccess) extra.okText else MaterialTheme.colorScheme.error,
+                                        color = if (hasNotificationAccess) extra.okText else extra.warnText,
                                     )
                                 }
                                 LfButton(
@@ -624,7 +597,7 @@ fun SettingsScreen(
                                             )
                                         }
                                     },
-                                    height = 40.dp,
+                                    height = 48.dp,
                                     container = Color.Transparent,
                                     horizontalPadding = 14.dp,
                                 ) { LfButtonLabel("権限設定を開く", size = 13) }
@@ -654,7 +627,7 @@ fun SettingsScreen(
                                         authStore.notificationFilterMode = value
                                     },
                                     modifier = Modifier.fillMaxWidth(),
-                                    segmentHeight = 38.dp,
+                                    segmentHeight = 44.dp,
                                     outerRadius = 12.dp,
                                     innerRadius = 9.dp,
                                 )
@@ -671,10 +644,22 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    // クリップボード同期（以前の「クリップボード・常駐」の前半）
+                    LfCard(radius = 22.dp) {
+                        SwitchRow(
+                            label = "ユニバーサルクリップボード同期",
+                            description = "PC とスマホ間でテキスト・画像を自動同期し、アプリ復帰時にも変化を送信します",
+                            checked = clipboardSyncEnabled,
+                            onCheckedChange = { checked ->
+                                clipboardSyncEnabled = checked
+                                authStore.clipboardSyncEnabled = checked
+                            },
+                        )
+                    }
                 }
 
-                SettingsSub.REMOTE -> {
-                    LfCard {
+                SettingsSub.OPERATE -> {
+                    LfCard(radius = 22.dp) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -700,17 +685,17 @@ fun SettingsScreen(
                                     .semantics { stateDescription = "${String.format(Locale.US, "%.1f", pointerSensitivity)} 倍" },
                             )
                             Text(
-                                text = "${String.format(Locale.US, "%.1f", pointerSensitivity)}x",
+                                text = pointerSensitivityLabel(pointerSensitivity),
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
-                                modifier = Modifier.width(40.dp),
+                                modifier = Modifier.width(44.dp),
                             )
                         }
                     }
                 }
 
                 SettingsSub.PHONE -> {
-                    LfCard {
+                    LfCard(radius = 22.dp) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -746,7 +731,7 @@ fun SettingsScreen(
                                         }
                                     }
                                 },
-                                height = 40.dp,
+                                height = 48.dp,
                                 container = Color.Transparent,
                                 horizontalPadding = 14.dp,
                             ) { LfButtonLabel("開発者オプション", size = 13) }
@@ -754,117 +739,33 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingsSub.APP -> {
+                    LfCard(radius = 22.dp) {
+                        SwitchRow(
+                            label = "バックグラウンド常駐サービス",
+                            description = "PC からのファイル・APK 受信や自動接続を常時待機します",
+                            checked = serviceEnabled,
+                            onCheckedChange = { checked ->
+                                serviceEnabled = checked
+                                authStore.serviceEnabled = checked
+                                onServiceToggle(checked)
+                            },
+                        )
+                    }
+                    Text(
+                        text = "LinkFlow ${BuildConfig.VERSION_NAME}",
+                        fontSize = 12.sp,
+                        color = extra.mute,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+
                 SettingsSub.FEEDBACK -> {
                     FeedbackForm(authStore = authStore, pcClient = pcClient)
                 }
 
-                SettingsSub.PAIR -> {
-                    val infoRows = buildList {
-                        add("端末 ID" to authStore.getOrCreateDeviceId())
-                        add("自端末 TLS 指紋" to "${deviceFingerprint.take(16)}...")
-                        if (isPaired) {
-                            add("ペアリング先 PC" to (authStore.pcName ?: "-"))
-                            add("PC TLS 指紋" to "${authStore.pcCertFingerprint?.take(16) ?: "-"}...")
-                        } else {
-                            add("状態" to "未ペアリング")
-                        }
-                    }
-                    LfCard {
-                        Column {
-                            infoRows.forEachIndexed { index, (label, value) ->
-                                if (index > 0) RowDivider()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Text(text = label, fontSize = 14.sp)
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        text = value,
-                                        fontSize = 13.sp,
-                                        color = extra.mute,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(2f, fill = false),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (pairedPcs.isNotEmpty()) {
-                        Text(
-                            text = "ペアリング済みの PC（同時につなぐのは選んだ 1 台だけ）",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = extra.mute,
-                            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-                        )
-                        LfCard {
-                            Column {
-                                pairedPcs.forEachIndexed { index, pc ->
-                                    if (index > 0) RowDivider()
-                                    val isActive = pc.pcId == activePcId
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 56.dp)
-                                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = pc.pcName.ifBlank { "PC" },
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = if (isActive) "接続先" else "待機中",
-                                                fontSize = 12.sp,
-                                                color = extra.mute,
-                                            )
-                                        }
-                                        if (!isActive) {
-                                            LfButton(
-                                                onClick = { pcClient.switchActivePc(pc.pcId) },
-                                                height = 36.dp,
-                                                horizontalPadding = 12.dp,
-                                            ) { LfButtonLabel("切り替え", size = 13) }
-                                        }
-                                        LfButton(
-                                            onClick = { unpairTarget = pc },
-                                            height = 36.dp,
-                                            container = Color.Transparent,
-                                            content = extra.danger,
-                                            horizontalPadding = 12.dp,
-                                        ) { LfButtonLabel("解除", size = 13) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    LfButton(
-                        onClick = onOpenPairing,
-                        height = 52.dp,
-                        radius = 16.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { LfButtonLabel(if (isPaired) "PC を追加・再ペアリング" else "ペアリングする", size = 15) }
-                    if (isPaired && pairedPcs.size >= 2) {
-                        LfButton(
-                            onClick = { showUnpairDialog = true },
-                            height = 52.dp,
-                            radius = 16.dp,
-                            content = extra.danger,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { LfButtonLabel("すべてのペアリングを解除", size = 15) }
-                    }
-                }
+                // 外出先（公開版）は上で別の画面として開く。ガイドは一覧から直接開く
+                SettingsSub.CLOUD_PLAY, SettingsSub.GUIDE -> Unit
             }
         }
     }
@@ -926,73 +827,17 @@ fun SettingsScreen(
     }
 }
 
-private class SettingsRow(
-    val icon: ImageVector,
-    val label: String,
-    val summary: String,
-    val onClick: () -> Unit,
-)
+private const val SettingsSubCloudTitle = "外出先の通信"
 
 @Composable
-private fun SettingsGroup(title: String, rows: List<SettingsRow>) {
-    val extra = LinkFlowTheme.extra
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = title,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = extra.mute,
-            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-        )
-        LfCard {
-            Column {
-                rows.forEachIndexed { index, row ->
-                    if (index > 0) RowDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 60.dp)
-                            .semantics { role = Role.Button }
-                            .clickable(onClick = row.onClick)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(extra.priSoft),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = row.icon,
-                                contentDescription = null,
-                                tint = extra.priText,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = row.label, fontWeight = FontWeight.Medium)
-                            Text(
-                                text = row.summary,
-                                fontSize = 13.sp,
-                                color = extra.mute,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = extra.mute,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = LinkFlowTheme.extra.mute,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+    )
 }
 
 @Composable

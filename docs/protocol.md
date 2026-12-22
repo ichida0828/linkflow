@@ -32,10 +32,12 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
   "port": 51820,
   "pairToken": "<32byte hex, 5分有効・1回限り>",
   "certFingerprint": "<64hex>",
-  "relayUrl": "https://linkflow-relay.example.workers.dev"
+  "relayUrl": "https://linkflow-relay.example.workers.dev",
+  "relayPair": true
 }
 ```
 ※ `relayUrl` は任意。PC 側に中継サーバー URL が設定されている場合に含まれ、Android は読み取り時に自動保存する。
+※ `relayPair` は任意。PC が中継でペアリングの待機をしているときだけ `true`（下の「中継でのペアリング」）。
 
 ### ペアリング実行手順
 1. Android は `hosts` の各候補に対し `POST https://<host>:51820/api/pair` を試行する（TLS は `certFingerprint` と完全一致検証）。
@@ -60,6 +62,15 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
    ```
    ※ 旧バージョンとの後方互換のため、`tailscaleIp` / `pcTailscaleIp` フィールドが含まれていても双方は無視できる。
 5. `pairToken` 不正・期限切れ・使用済みの場合は `401 Unauthorized` を返す。
+
+### 中継でのペアリング（同じ Wi-Fi でないとき）
+最初の 1 回も、PC とスマホが同じ Wi-Fi でなくてよい。QR の `pairToken` を、10 章の `authToken` の代わりに信頼の起点として使う。
+1. PC は QR を作るとき、中継が使える設定なら、`pairToken` から 10.1 と同じ導出で `roomId` / `authProof` / 鍵を作り、`/ws?room=<roomId>&role=pc&purpose=pair` で待機する（QR に `relayPair: true` を入れる）。待機は、新しい QR を作った・`pairToken` が消費された・期限が切れた・アプリを終了したときに閉じる。
+2. Android はまず `hosts` へ直接 `POST /api/pair` を試す（`relayPair` があるときは接続待ちを短くする）。全部届かず、`relayPair: true` かつ `relayUrl` があれば、同じ導出で `role=android&purpose=pair` の部屋に入る。
+3. 10.3 の E2E ハンドシェイクのあと、10.4 の HTTP トンネルで同じ `POST /api/pair` を送る。PC は自分の HTTPS サーバーで受けるので、検証・台数制限・応答は直接のときと同じ。トンネル経由のときは相手の IP が 127.0.0.1 になるため、`lastLanIp` は保存しない。
+4. 成功したら、発行された `authToken` で通常の接続（同じ Wi-Fi・テザリング・中継）に移り、ペアリング用の部屋は閉じる。
+
+安全性は直接のときと同じ。QR（または文字のコード）を持つ人だけが登録でき、`pairToken` は 5 分・1 回限り。中継には `pairToken` そのものを送らない。中継を使わない設定の PC、`relayPair` を知らない古い PC では、今までどおり同じ Wi-Fi が必要。
 
 ## 4. 3段階自動接続フロー（対称接続）
 
@@ -399,7 +410,8 @@ Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボ�
 
 ### 10.2 中継サーバー WebSocket エンドポイント（`linkflow/relay/`）
 - `GET /health`: `200 OK` JSON `{"ok":true,"service":"linkflow-relay","version":1}`（PC 側の接続診断で使用）
-- `GET /ws?room=<roomId>&role=pc|android`
+- `GET /ws?room=<roomId>&role=pc|android[&purpose=pair]`
+  - `purpose=pair` はペアリング用の部屋（3 章「中継でのペアリング」）。通常の部屋とは別の Durable Object になり、利用資格を問わない代わりに、最初の接続から 6 分で全員を閉じ（それ以降は `410`）、1 接続あたり合計 256 KiB を超えたら `1008` で切る。`pair` 以外の値は `400`。
   - ヘッダ `Authorization: Bearer <authProof>` 必須（クエリには含めない）。`roomId`・`authProof` は `^[0-9a-f]{64}$` 検証。
   - ルーム乗っ取り防止: Durable Object (`RelayRoom`) が初回接続の `authProof` の SHA-256 ハッシュを保持し、ルームがアクティブな間に異なる `authProof` で接続しようとした場合は `403 Forbidden` を返す（全クライアント切断で解放）。同一 `role` の新規接続時は旧ソケットを `1000` (`replaced`) で閉じる。
   - 無料枠節約（WebSocket Hibernation API）: `setWebSocketAutoResponse('ping', 'pong')` により 30 秒ごとの `'ping'` に対し Durable Object を起床させず `'pong'` を返却する。

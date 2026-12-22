@@ -67,6 +67,9 @@ import {
   toPublicPairedDevice
 } from './security';
 import { LinkFlowServer } from './server';
+import { canUsePairingRelay, PairingRelayManager } from './pairingRelay';
+import { RelayTunnelClient } from './relayTunnel';
+import { isRunnableFile } from './runnableFile';
 import { formatTimestampPrefix, TransferManager } from './transfer';
 import {
   APP_USER_MODEL_ID,
@@ -156,6 +159,8 @@ class LinkFlowAppController {
   private security!: SecurityManager;
   private transfer!: TransferManager;
   private server!: LinkFlowServer;
+  /** QR ペアリング中だけ動く、中継経由のペアリング待機 */
+  private readonly pairingRelay = new PairingRelayManager((o) => new RelayTunnelClient(o));
   private discovery!: DiscoveryManager;
   private edgeDrop!: EdgeDropWindowManager;
   private laserPointer!: LaserPointerWindowManager;
@@ -347,6 +352,8 @@ class LinkFlowAppController {
       pcScreenStreamer: this.pcScreenStreamer,
       callbacks: {
         onPaired: (device) => {
+          // ペアリングできたので、中継の待機は不要。ただし成功の返事が中継を通ってスマホへ戻るまでは待つ
+          this.pairingRelay.stopSoon();
           this.syncSessionsFromPaired();
           this.syncRelayConnection();
           void this.discovery.knockDevice(device.deviceId, this.server.listeningPort);
@@ -624,6 +631,7 @@ class LinkFlowAppController {
     this.scrcpyManager?.shutdown();
     void this.remoteControl?.shutdown();
     this.discovery?.stop();
+    this.pairingRelay.stop();
     void this.server?.stop();
     this.edgeDrop?.destroy();
     this.laserPointer?.destroy();
@@ -1547,6 +1555,7 @@ class LinkFlowAppController {
       const settings = this.security.getSettings();
       const trimmedRelayUrl = settings.relayUrl.trim();
 
+      const relayPair = canUsePairingRelay(settings);
       const payload: PairingQrPayload = {
         v: PROTOCOL_VERSION,
         pcId: identity.pcId,
@@ -1555,8 +1564,21 @@ class LinkFlowAppController {
         port: this.server.listeningPort,
         pairToken: token,
         certFingerprint: identity.certFingerprint,
-        ...(trimmedRelayUrl && isValidHttpUrl(trimmedRelayUrl) ? { relayUrl: trimmedRelayUrl } : {})
+        ...(trimmedRelayUrl && isValidHttpUrl(trimmedRelayUrl) ? { relayUrl: trimmedRelayUrl } : {}),
+        ...(relayPair ? { relayPair: true } : {})
       };
+
+      if (relayPair) {
+        this.pairingRelay.start({
+          relayUrl: trimmedRelayUrl,
+          pairToken: token,
+          expiresAt,
+          localPcPort: () => this.server.listeningPort,
+          pcCertFingerprint: () => identity.certFingerprint
+        });
+      } else {
+        this.pairingRelay.stop();
+      }
 
       const uri = encodePairingUri(payload);
       const qrDataUrl = await QRCode.toDataURL(uri, {
@@ -1805,6 +1827,28 @@ class LinkFlowAppController {
       if (targetPath && fs.existsSync(targetPath)) {
         shell.showItemInFolder(targetPath);
       }
+    });
+
+    // 受信したファイルそのものを開く（履歴・最新スキャンに載っているパスだけ。任意のパスは実行しない）
+    ipcMain.handle('linkflow:open-received-file', async (_event, targetPath: string) => {
+      if (!targetPath || !fs.existsSync(targetPath)) return false;
+      const known =
+        this.history.some((r) => r.direction === 'receive' && r.savedPath === targetPath) ||
+        this.latestScanResult?.savedPath === targetPath;
+      if (!known) return false;
+      // スマホから届いた実行できる形式は、開くと動いてしまうので、フォルダで場所を示すだけにする
+      if (isRunnableFile(targetPath)) {
+        shell.showItemInFolder(targetPath);
+        return true;
+      }
+      return (await shell.openPath(targetPath)) === '';
+    });
+
+    // 受信したファイルの保存先フォルダを開く
+    ipcMain.handle('linkflow:open-downloads-folder', async () => {
+      const dir = this.security.getSettings().downloadsDir;
+      fs.mkdirSync(dir, { recursive: true });
+      return (await shell.openPath(dir)) === '';
     });
 
     ipcMain.handle('linkflow:trigger-knock', async () => {

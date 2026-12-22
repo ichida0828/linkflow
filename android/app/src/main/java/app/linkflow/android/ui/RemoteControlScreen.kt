@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,17 +32,22 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,9 +67,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -74,6 +81,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,6 +107,9 @@ private enum class PendingPowerAction(
 }
 
 private const val TOUCHPAD_MOVE_SLOP_PX = 12f
+
+/** タッチパッドの枠・区切り線の色（設計書の #33343a） */
+private val PadLineColor = Color(0xFF33343A)
 private const val MIRROR_TAP_SLOP_PX = 28f
 private const val DOUBLE_TAP_WINDOW_MS = 320L
 private const val DOUBLE_TAP_DISTANCE_PX = 48f
@@ -109,34 +120,19 @@ private const val SCROLL_SEND_THRESHOLD = 24
 
 private class KeyDef(
     val icon: ImageVector,
-    val label: String,
     val description: String,
     val key: String,
 )
 
 private val keyDefs = listOf(
-    KeyDef(LinkFlowIcons.Enter, "Enter", "Enter（決定・改行）", "enter"),
-    KeyDef(Icons.AutoMirrored.Filled.Backspace, "BS", "BackSpace（1文字消す）", "backspace"),
-    KeyDef(LinkFlowIcons.Escape, "Esc", "Esc（取り消し）", "escape"),
-    KeyDef(Icons.Default.ContentCopy, "コピー", "コピー（Ctrl+C）", "copy"),
-    KeyDef(Icons.Default.ContentPaste, "貼り付け", "貼り付け（Ctrl+V）", "paste"),
-    KeyDef(LinkFlowIcons.AltTab, "Alt+Tab", "Alt+Tab（ウィンドウ切替）", "alt_tab"),
+    KeyDef(LinkFlowIcons.Escape, "Esc（取り消し）", "escape"),
+    KeyDef(Icons.AutoMirrored.Filled.Backspace, "BackSpace（1文字消す）", "backspace"),
+    KeyDef(LinkFlowIcons.Enter, "Enter（決定・改行）", "enter"),
+    KeyDef(Icons.Default.ContentCopy, "コピー（Ctrl+C）", "copy"),
+    KeyDef(Icons.Default.ContentPaste, "貼り付け（Ctrl+V）", "paste"),
+    KeyDef(LinkFlowIcons.AltTab, "アプリ切替（Alt+Tab）", "alt_tab"),
 )
 
-/** タッチパッドの背景に敷く細かい点（モックの radial-gradient 相当） */
-private fun Modifier.dotGrid(color: Color): Modifier = drawBehind {
-    val step = 18.dp.toPx()
-    val radius = 0.7.dp.toPx()
-    var y = step / 2f
-    while (y < size.height) {
-        var x = step / 2f
-        while (x < size.width) {
-            drawCircle(color = color, radius = radius, center = Offset(x, y))
-            x += step
-        }
-        y += step
-    }
-}
 
 @Composable
 fun RemoteControlScreen(
@@ -153,6 +149,8 @@ fun RemoteControlScreen(
     val extra = LinkFlowTheme.extra
 
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    // パッドの下の切り替え（キー / 文字 / 音楽 / 電源）
+    var padSubTab by rememberSaveable { mutableIntStateOf(0) }
     // ポインタ感度は設定画面で変更し AuthStore に保存される。ここでは読むだけ
     val sensitivity = remember { authStore.pointerSensitivity }
     var textInput by remember { mutableStateOf("") }
@@ -243,25 +241,19 @@ fun RemoteControlScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState, enabled = !isPointerBusy)
-            .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 80.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 切替が 3 つになり横に並べると幅が足りないため、タイトルの下に全幅で置く
-        Text(
-            text = "リモコン",
-            fontSize = 26.sp,
-            lineHeight = 29.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        LfSegmented(
-            segments = listOf(
-                LfSegment("パッド", LinkFlowIcons.Pad),
-                LfSegment("ミラー", LinkFlowIcons.Mirror),
-                LfSegment("発表", LinkFlowIcons.Present),
+        PageTitle(text = "操作する")
+        // パッド / 画面 / 発表（今のリモコン・PC 画面ミラー・発表モード）
+        LfIconSegmented(
+            items = listOf(
+                LinkFlowIcons.Pad to "パッド",
+                LinkFlowIcons.Mirror to "画面",
+                LinkFlowIcons.Present to "発表",
             ),
             selectedIndex = selectedSubTab,
             onSelect = { selectedSubTab = it },
-            modifier = Modifier.fillMaxWidth(),
         )
 
         if (!isPaired) {
@@ -311,7 +303,6 @@ fun RemoteControlScreen(
                 onSendText = { sendText() },
                 onSendCommand = { cmd -> sendCommand(cmd) },
                 onPointerInteractionChanged = { busy -> isPointerBusy = busy },
-                onOpenPairing = onOpenPairing,
             )
             return@Column
         }
@@ -321,14 +312,13 @@ fun RemoteControlScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(270.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .height(260.dp)
+                .clip(RoundedCornerShape(22.dp))
                 .background(extra.pad)
-                .dotGrid(extra.padMute.copy(alpha = 0.2f))
                 .border(
-                    width = 2.dp,
-                    color = if (isDragLocked) extra.dragBorder else Color.Transparent,
-                    shape = RoundedCornerShape(20.dp),
+                    width = if (isDragLocked) 2.dp else 1.dp,
+                    color = if (isDragLocked) extra.dragBorder else PadLineColor,
+                    shape = RoundedCornerShape(22.dp),
                 ),
         ) {
             Box(
@@ -487,8 +477,19 @@ fun RemoteControlScreen(
                             )
                         }
                     }
-                    Text(text = "1本指: 移動・タップで左クリック", color = extra.padMute, fontSize = 13.sp)
-                    Text(text = "2本指: スクロール・タップで右クリック", color = extra.padMute, fontSize = 13.sp)
+                    Icon(
+                        Icons.Outlined.TouchApp,
+                        contentDescription = null,
+                        tint = extra.padMute,
+                        modifier = Modifier.size(44.dp),
+                    )
+                    Text(
+                        text = "1本指：移動・タップで左クリック",
+                        color = extra.padMute,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                    Text(text = "2本指：スクロール・タップで右クリック", color = extra.padMute, fontSize = 13.sp)
                 }
             }
 
@@ -497,12 +498,12 @@ fun RemoteControlScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(extra.padLine),
+                    .background(PadLineColor),
             )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .height(64.dp),
             ) {
                 PadClickButton(
                     icon = LinkFlowIcons.MouseLeft,
@@ -517,7 +518,7 @@ fun RemoteControlScreen(
                     modifier = Modifier
                         .width(1.dp)
                         .fillMaxHeight()
-                        .background(extra.padLine),
+                        .background(PadLineColor),
                 )
                 PadClickButton(
                     icon = LinkFlowIcons.MouseRight,
@@ -533,13 +534,15 @@ fun RemoteControlScreen(
         // ダブルクリック・ドラッグ固定
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             LfButton(
                 onClick = {
                     if (isDragLocked) isDragLocked = false
                     sendCommand(Protocol.RemoteInputCommand.MouseClick(button = "left", doubleClick = true))
                 },
+                height = 52.dp,
+                radius = 15.dp,
                 modifier = Modifier.weight(1f),
             ) {
                 LfButtonIcon(LinkFlowIcons.DoubleClick)
@@ -551,6 +554,8 @@ fun RemoteControlScreen(
                         isDragLocked = false
                         sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = false))
                     },
+                    height = 52.dp,
+                    radius = 15.dp,
                     container = extra.dragSoft,
                     content = extra.dragInk,
                     border = extra.dragBorder,
@@ -569,6 +574,8 @@ fun RemoteControlScreen(
                         isDragLocked = true
                         sendCommand(Protocol.RemoteInputCommand.MouseButton(button = "left", down = true))
                     },
+                    height = 52.dp,
+                    radius = 15.dp,
                     container = extra.surface2,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -578,129 +585,137 @@ fun RemoteControlScreen(
             }
         }
 
-        // キー 3×2（アイコン＋文字）
-        keyDefs.chunked(3).forEach { rowKeys ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                rowKeys.forEach { k ->
-                    LfButton(
-                        onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
-                        height = 42.dp,
-                        description = k.description,
-                        horizontalPadding = 4.dp,
-                        modifier = Modifier.weight(1f),
+        // キー / 文字 / 音楽 / 電源 の切り替え（アイコンだけ）
+        LfIconSegmented(
+            items = listOf(
+                Icons.Outlined.Keyboard to "キー",
+                Icons.Outlined.TextFields to "文字",
+                Icons.Outlined.MusicNote to "音楽",
+                Icons.Outlined.PowerSettingsNew to "電源",
+            ),
+            selectedIndex = padSubTab,
+            onSelect = { padSubTab = it },
+        )
+
+        when (padSubTab) {
+            0 -> {
+                // キー 3×2（Esc・1 字消す・Enter・コピー・貼り付け・アプリ切替）
+                keyDefs.chunked(3).forEach { rowKeys ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        LfButtonIcon(k.icon, size = 17.dp)
-                        LfButtonLabel(k.label, size = 13, weight = FontWeight.Medium)
+                        rowKeys.forEach { k ->
+                            KeyButton(
+                                key = k,
+                                onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                // 矢印キー
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    listOf(
+                        Triple(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "左キー", "left"),
+                        Triple(Icons.Default.KeyboardArrowUp, "上キー", "up"),
+                        Triple(Icons.Default.KeyboardArrowDown, "下キー", "down"),
+                        Triple(Icons.AutoMirrored.Filled.KeyboardArrowRight, "右キー", "right"),
+                    ).forEach { (icon, desc, key) ->
+                        LfButton(
+                            onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(key)) },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            description = desc,
+                            horizontalPadding = 0.dp,
+                            modifier = Modifier.weight(1f),
+                        ) { LfButtonIcon(icon, size = 22.dp) }
                     }
                 }
             }
-        }
 
-        // 矢印キー
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(
-                Triple(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "左キー", "left"),
-                Triple(Icons.Default.KeyboardArrowUp, "上キー", "up"),
-                Triple(Icons.Default.KeyboardArrowDown, "下キー", "down"),
-                Triple(Icons.AutoMirrored.Filled.KeyboardArrowRight, "右キー", "right"),
-            ).forEach { (icon, desc, key) ->
-                LfButton(
-                    onClick = { sendCommand(Protocol.RemoteInputCommand.KeyPress(key)) },
-                    height = 42.dp,
-                    container = extra.priSoft,
-                    content = extra.priText,
-                    border = null,
-                    description = desc,
-                    modifier = Modifier.weight(1f),
-                ) { LfButtonIcon(icon) }
+            1 -> {
+                // 日本語テキスト送信欄
+                PcTextSendRow(
+                    textInput = textInput,
+                    onTextInputChange = { textInput = it },
+                    isSendingText = isSendingText,
+                    onSend = { sendText() },
+                    fieldHeight = 52.dp,
+                )
             }
-        }
 
-        // 日本語テキスト送信欄
-        PcTextSendRow(
-            textInput = textInput,
-            onTextInputChange = { textInput = it },
-            isSendingText = isSendingText,
-            onSend = { sendText() },
-            fieldHeight = 46.dp,
-        )
-
-        // メディア・音量（アイコンのみ 1 列）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val media = listOf(
-                Triple(Icons.Default.SkipPrevious, "前の曲", "prev"),
-                Triple(LinkFlowIcons.PlayPause, "再生・一時停止", "play_pause"),
-                Triple(Icons.Default.SkipNext, "次の曲", "next"),
-                Triple(Icons.AutoMirrored.Filled.VolumeDown, "音量を下げる", "vol_down"),
-                Triple(Icons.AutoMirrored.Filled.VolumeOff, "消音", "vol_mute"),
-                Triple(Icons.AutoMirrored.Filled.VolumeUp, "音量を上げる", "vol_up"),
-            )
-            media.forEach { (icon, desc, cmd) ->
-                val primary = cmd == "play_pause"
-                LfButton(
-                    onClick = { sendCommand(Protocol.RemoteInputCommand.Media(cmd)) },
-                    height = 44.dp,
-                    container = if (primary) MaterialTheme.colorScheme.primary else extra.surface2,
-                    content = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    border = null,
-                    description = desc,
-                    horizontalPadding = 0.dp,
-                    modifier = Modifier.weight(1f),
-                ) { LfButtonIcon(icon) }
-            }
-        }
-
-        // PC 電源操作（スクロール先。確認ダイアログ付き）
-        Column(
-            modifier = Modifier.padding(top = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "PC 電源操作",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = extra.mute,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LfButton(
-                    onClick = { pendingPowerAction = PendingPowerAction.LOCK },
-                    height = 48.dp,
-                    radius = 14.dp,
-                    modifier = Modifier.weight(1f),
+            2 -> {
+                // メディア・音量（アイコンのみ 1 列）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    LfButtonIcon(Icons.Default.Lock)
-                    LfButtonLabel("PC をロック", size = 15)
-                }
-                LfButton(
-                    onClick = { pendingPowerAction = PendingPowerAction.SLEEP },
-                    height = 48.dp,
-                    radius = 14.dp,
-                    container = extra.sleepButton,
-                    content = Color.White,
-                    border = null,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    LfButtonIcon(LinkFlowIcons.Moon)
-                    LfButtonLabel("スリープ", size = 15)
+                    val media = listOf(
+                        Triple(Icons.Default.SkipPrevious, "前の曲", "prev"),
+                        Triple(LinkFlowIcons.PlayPause, "再生・一時停止", "play_pause"),
+                        Triple(Icons.Default.SkipNext, "次の曲", "next"),
+                        Triple(Icons.AutoMirrored.Filled.VolumeDown, "音量を下げる", "vol_down"),
+                        Triple(Icons.AutoMirrored.Filled.VolumeOff, "消音", "vol_mute"),
+                        Triple(Icons.AutoMirrored.Filled.VolumeUp, "音量を上げる", "vol_up"),
+                    )
+                    media.forEach { (icon, desc, cmd) ->
+                        val primary = cmd == "play_pause"
+                        LfButton(
+                            onClick = { sendCommand(Protocol.RemoteInputCommand.Media(cmd)) },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            container = if (primary) MaterialTheme.colorScheme.primary else extra.surface2,
+                            content = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            border = null,
+                            description = desc,
+                            horizontalPadding = 0.dp,
+                            modifier = Modifier.weight(1f),
+                        ) { LfButtonIcon(icon) }
+                    }
                 }
             }
-            Text(
-                text = "どちらも実行前に確認が出ます",
-                fontSize = 12.sp,
-                color = extra.mute,
-            )
+
+            else -> {
+                // PC 電源操作（確認ダイアログ付き）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LfButton(
+                            onClick = { pendingPowerAction = PendingPowerAction.LOCK },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            LfButtonIcon(Icons.Default.Lock)
+                            LfButtonLabel("PC をロック", size = 15)
+                        }
+                        LfButton(
+                            onClick = { pendingPowerAction = PendingPowerAction.SLEEP },
+                            height = 52.dp,
+                            radius = 15.dp,
+                            container = extra.sleepButton,
+                            content = Color.White,
+                            border = null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            LfButtonIcon(LinkFlowIcons.Moon)
+                            LfButtonLabel("スリープ", size = 15)
+                        }
+                    }
+                    Text(
+                        text = "どちらも実行前に確認が出ます",
+                        fontSize = 12.sp,
+                        color = extra.mute,
+                    )
+                }
+            }
         }
     }
 
@@ -741,15 +756,62 @@ private fun PadClickButton(
         onClick = onClick,
         color = Color.Transparent,
         contentColor = extra.padInk,
-        modifier = modifier.fillMaxHeight(),
+        modifier = modifier
+            .fillMaxHeight()
+            .semantics { contentDescription = label },
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-            Text(text = label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Icon(icon, contentDescription = null, modifier = Modifier.size(26.dp))
+        }
+    }
+}
+
+/** キー 1 つ分のボタン。Esc だけ文字、ほかは絵で出す。[onDark] は黒い画面の上に置くとき */
+@Composable
+private fun KeyButton(
+    key: KeyDef,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onDark: Boolean = false,
+) {
+    LfButton(
+        onClick = onClick,
+        height = 52.dp,
+        radius = 15.dp,
+        container = if (onDark) Color(0xFF1B1C20) else MaterialTheme.colorScheme.surface,
+        content = if (onDark) Color.White else MaterialTheme.colorScheme.onSurface,
+        border = if (onDark) Color(0xFF3A3B42) else LinkFlowTheme.extra.line,
+        description = key.description,
+        horizontalPadding = 0.dp,
+        modifier = modifier,
+    ) {
+        if (key.key == "escape") {
+            LfButtonLabel("Esc", size = 15)
+        } else {
+            LfButtonIcon(key.icon, size = 22.dp)
+        }
+    }
+}
+
+/** PC 画面ミラーで使う 3 つのキー（Esc・1 字消す・Enter） */
+@Composable
+private fun MirrorKeyRow(
+    onSendCommand: (Protocol.RemoteInputCommand) -> Unit,
+    modifier: Modifier = Modifier,
+    onDark: Boolean = false,
+) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        keyDefs.take(3).forEach { k ->
+            KeyButton(
+                key = k,
+                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
+                onDark = onDark,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -765,12 +827,13 @@ private fun PcScreenMirrorSection(
     onSendText: () -> Unit,
     onSendCommand: (Protocol.RemoteInputCommand) -> Unit,
     onPointerInteractionChanged: (Boolean) -> Unit,
-    onOpenPairing: () -> Unit,
 ) {
     val extra = LinkFlowTheme.extra
     val viewerStatus by pcScreenViewerClient.status.collectAsState()
     val currentFrame by pcScreenViewerClient.currentFrame.collectAsState()
     var isFullscreenMirror by remember { mutableStateOf(false) }
+    val active = viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTED ||
+        viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTING
 
     // タブ選択中のみ /ws/pc-screen へ接続し、タブ切替や画面離脱時は確実に切断して PC キャプチャを停止する
     DisposableEffect(isPaired) {
@@ -782,182 +845,176 @@ private fun PcScreenMirrorSection(
         }
     }
 
-    // 制御バー（接続状態・停止/再接続・画質切替）
-    LfCard(radius = 22.dp) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+    // 拡大中に切れたら閉じて、「再接続」のある元の画面へ戻す
+    LaunchedEffect(active) {
+        if (!active) isFullscreenMirror = false
+    }
+
+    // つながり具合・画質・停止を 1 段にまとめる
+    // クラウド中継だけのときは省データに固定し、直接（P2P）つながっている間だけ画質を選べる
+    val relayOnly = viewerStatus.viaRelay && !viewerStatus.p2p
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTED) {
+                            extra.ok
+                        } else {
+                            extra.disconnected.color
+                        },
+                    ),
+            )
+            Text(
+                text = when (viewerStatus.state) {
+                    PcScreenViewerClient.ConnectionState.CONNECTED -> "接続中"
+                    PcScreenViewerClient.ConnectionState.CONNECTING -> "準備中"
+                    PcScreenViewerClient.ConnectionState.ERROR -> "エラー"
+                    PcScreenViewerClient.ConnectionState.DISCONNECTED -> "停止中"
+                },
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+        if (!relayOnly) {
+            LfSegmented(
+                segments = listOf(LfSegment("標準"), LfSegment("省データ")),
+                selectedIndex = if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) 1 else 0,
+                onSelect = { index ->
+                    pcScreenViewerClient.setQuality(
+                        if (index == 1) Protocol.SCREEN_QUALITY_LOW else Protocol.SCREEN_QUALITY_NORMAL,
+                    )
+                },
+                modifier = Modifier.width(164.dp),
+                segmentHeight = 40.dp,
+                selectedColor = extra.priText,
+            )
+        }
+        if (active) {
+            LfButton(
+                onClick = { pcScreenViewerClient.disconnect() },
+                height = 48.dp,
+                radius = 14.dp,
+                content = extra.errText,
+                description = "画面ミラーを止める",
+                horizontalPadding = 0.dp,
+                modifier = Modifier.width(48.dp),
+            ) { LfButtonIcon(Icons.Outlined.Stop, size = 24.dp) }
+        }
+    }
+    if (relayOnly) {
+        Text(
+            text = "中継でつないでいる間は、省データで映します",
+            fontSize = 13.sp,
+            color = extra.mute,
+        )
+    }
+
+    val screenModifier = Modifier
+        .fillMaxWidth()
+        .aspectRatio(16f / 10f)
+    if (active) {
+        // ライブ PC 画面表示＋絶対座標タッチ領域（右上に拡大ボタン）
+        Box(modifier = Modifier.fillMaxWidth()) {
+            PcMirrorCanvas(
+                isPaired = isPaired,
+                pcClient = pcClient,
+                currentFrame = currentFrame,
+                onSendCommand = onSendCommand,
+                onPointerInteractionChanged = onPointerInteractionChanged,
+                shape = RoundedCornerShape(22.dp),
+                border = PadLineColor,
+                modifier = screenModifier,
+            )
+            if (currentFrame != null) {
+                LfButton(
+                    onClick = { isFullscreenMirror = true },
+                    height = 48.dp,
+                    radius = 14.dp,
+                    container = Color.Black.copy(alpha = 0.7f),
+                    content = Color.White,
+                    border = null,
+                    description = "拡大して操作",
+                    horizontalPadding = 0.dp,
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTED) {
-                                extra.ok
-                            } else {
-                                extra.disconnected.color
-                            },
-                        ),
-                )
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .width(48.dp),
+                ) { LfButtonIcon(Icons.Default.Fullscreen, size = 24.dp) }
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text("タップ：左クリック・長押し：右クリック", fontSize = 13.sp, color = extra.mute)
+            Text("なぞる：ドラッグ・2本指：スクロール", fontSize = 13.sp, color = extra.mute)
+        }
+
+        MirrorKeyRow(onSendCommand = onSendCommand, modifier = Modifier.fillMaxWidth())
+
+        PcTextSendRow(
+            textInput = textInput,
+            onTextInputChange = onTextInputChange,
+            isSendingText = isSendingText,
+            onSend = onSendText,
+            fieldHeight = 52.dp,
+        )
+    } else {
+        // 止まっているとき。使えないキーや入力欄は出さず、つなぎ直すボタンだけを置く
+        Column(
+            modifier = screenModifier
+                .clip(RoundedCornerShape(22.dp))
+                .background(extra.pad)
+                .border(1.dp, PadLineColor, RoundedCornerShape(22.dp))
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        ) {
+            Icon(
+                imageVector = LinkFlowIcons.Mirror,
+                contentDescription = null,
+                tint = Color(0xFF8B8D96),
+                modifier = Modifier.size(40.dp),
+            )
+            if (viewerStatus.state == PcScreenViewerClient.ConnectionState.ERROR) {
                 Text(
-                    text = viewerStatus.state.displayLabel,
+                    text = viewerStatus.errorMessage ?: "接続に失敗しました",
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                val detail = when {
-                    !isPaired -> "PC とペアリングすると画面を表示できます"
-                    viewerStatus.errorMessage != null -> viewerStatus.errorMessage!!
-                    currentFrame != null -> "${currentFrame!!.width}×${currentFrame!!.height} を縮小"
-                    else -> "PC からの映像待機中..."
-                }
-                Text(
-                    text = detail,
-                    fontSize = 13.sp,
-                    color = if (viewerStatus.errorMessage != null) MaterialTheme.colorScheme.error else extra.mute,
-                    maxLines = 2,
-                    modifier = Modifier.weight(1f),
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
                 )
             }
-
-            if (!isPaired) {
+            if (isPaired) {
                 LfButton(
-                    onClick = onOpenPairing,
+                    onClick = { pcScreenViewerClient.connect() },
+                    height = 48.dp,
+                    radius = 14.dp,
                     container = MaterialTheme.colorScheme.primary,
                     content = MaterialTheme.colorScheme.onPrimary,
                     border = null,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { LfButtonLabel("ペアリング") }
-            } else {
-                val active = viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTED ||
-                    viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTING
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalPadding = 20.dp,
                 ) {
-                    LfButton(
-                        onClick = { pcScreenViewerClient.disconnect() },
-                        enabled = active,
-                        container = Color.Transparent,
-                        modifier = Modifier.weight(1f),
-                    ) { LfButtonLabel("停止") }
-                    LfButton(
-                        onClick = { pcScreenViewerClient.connect() },
-                        container = Color.Transparent,
-                        modifier = Modifier.weight(1f),
-                    ) { LfButtonLabel("再接続") }
+                    LfButtonIcon(Icons.Default.Refresh, size = 18.dp)
+                    LfButtonLabel("再接続", size = 15)
                 }
             }
-
-            // 画質切替。クラウド中継だけのときは省データに固定し、P2P で直接つながっている間だけ高画質を選べる
-            if (viewerStatus.viaRelay && !viewerStatus.p2p) {
-                Text(
-                    text = "クラウド中継中は省データ画質で表示します（P2P でつながると高画質を選べます）",
-                    fontSize = 12.sp,
-                    color = extra.mute,
-                )
-            } else if (viewerStatus.viaRelay) {
-                LfSegmented(
-                    segments = listOf(LfSegment("省データ"), LfSegment("高画質")),
-                    selectedIndex = if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) 0 else 1,
-                    onSelect = { index ->
-                        pcScreenViewerClient.setQuality(
-                            if (index == 0) Protocol.SCREEN_QUALITY_LOW else Protocol.SCREEN_QUALITY_NORMAL,
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    segmentHeight = 36.dp,
-                    outerRadius = 12.dp,
-                    innerRadius = 9.dp,
-                )
-            } else {
-                // 画質切替（標準 / 省データ）
-                LfSegmented(
-                    segments = listOf(LfSegment("標準画質"), LfSegment("省データ")),
-                    selectedIndex = if (viewerStatus.quality == Protocol.SCREEN_QUALITY_LOW) 1 else 0,
-                    onSelect = { index ->
-                        pcScreenViewerClient.setQuality(
-                            if (index == 1) Protocol.SCREEN_QUALITY_LOW else Protocol.SCREEN_QUALITY_NORMAL,
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    segmentHeight = 36.dp,
-                    outerRadius = 12.dp,
-                    innerRadius = 9.dp,
-                )
-            }
-        }
-    }
-
-    // ライブ PC 画面表示＋絶対座標タッチ領域（右上に拡大ボタン）
-    Box(modifier = Modifier.fillMaxWidth()) {
-        PcMirrorCanvas(
-            isPaired = isPaired,
-            pcClient = pcClient,
-            viewerStatus = viewerStatus,
-            currentFrame = currentFrame,
-            onSendCommand = onSendCommand,
-            onPointerInteractionChanged = onPointerInteractionChanged,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 10f),
-        )
-        LfButton(
-            onClick = { isFullscreenMirror = true },
-            enabled = currentFrame != null,
-            height = 40.dp,
-            container = Color.Black.copy(alpha = 0.7f),
-            content = Color.White,
-            border = null,
-            description = "拡大して操作",
-            horizontalPadding = 0.dp,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .width(40.dp),
-        ) {
-            Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
-        }
-    }
-
-    Text(
-        text = "タップ＝クリック・2回タップ＝ダブルクリック・長押し＝右クリック・なぞる＝ドラッグ・2本指＝スクロール",
-        fontSize = 13.sp,
-        color = extra.mute,
-    )
-
-    // クイックキー（Enter / BS / Esc）＋文字入力バー
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        keyDefs.take(3).forEach { k ->
-            LfButton(
-                onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
-                height = 42.dp,
-                description = k.description,
-                horizontalPadding = 4.dp,
-                modifier = Modifier.weight(1f),
-            ) {
-                LfButtonIcon(k.icon, size = 17.dp)
-                LfButtonLabel(k.label, size = 13, weight = FontWeight.Medium)
-            }
-        }
-    }
-
-    LfCard(radius = 22.dp) {
-        Box(modifier = Modifier.padding(14.dp)) {
-            PcTextSendRow(
-                textInput = textInput,
-                onTextInputChange = onTextInputChange,
-                isSendingText = isSendingText,
-                onSend = onSendText,
-                fieldHeight = 48.dp,
-            )
         }
     }
 
@@ -970,49 +1027,36 @@ private fun PcScreenMirrorSection(
                 color = Color.Black,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            keyDefs.take(3).forEach { k ->
-                                LfButton(
-                                    onClick = { onSendCommand(Protocol.RemoteInputCommand.KeyPress(k.key)) },
-                                    height = 40.dp,
-                                    container = Color.Transparent,
-                                    content = Color.White,
-                                    border = extra.padLine,
-                                    description = k.description,
-                                    horizontalPadding = 10.dp,
-                                ) {
-                                    LfButtonIcon(k.icon, size = 16.dp)
-                                    LfButtonLabel(k.label, size = 13)
-                                }
-                            }
-                        }
-                        IconButton(onClick = { isFullscreenMirror = false }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "閉じる",
-                                tint = Color.White,
-                            )
-                        }
+                        MirrorKeyRow(onSendCommand = onSendCommand, onDark = true, modifier = Modifier.weight(1f))
+                        LfButton(
+                            onClick = { isFullscreenMirror = false },
+                            height = 48.dp,
+                            radius = 14.dp,
+                            container = Color.White.copy(alpha = 0.14f),
+                            content = Color.White,
+                            border = null,
+                            description = "閉じる",
+                            horizontalPadding = 0.dp,
+                            modifier = Modifier.width(48.dp),
+                        ) { LfButtonIcon(Icons.Default.Close, size = 22.dp) }
                     }
 
                     PcMirrorCanvas(
                         isPaired = isPaired,
                         pcClient = pcClient,
-                        viewerStatus = viewerStatus,
                         currentFrame = currentFrame,
                         onSendCommand = onSendCommand,
                         onPointerInteractionChanged = {},
+                        shape = RectangleShape,
+                        border = null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -1072,10 +1116,11 @@ private fun PcTextSendRow(
 private fun PcMirrorCanvas(
     isPaired: Boolean,
     pcClient: PcClient,
-    viewerStatus: PcScreenViewerClient.ViewerStatus,
     currentFrame: PcScreenViewerClient.PcScreenFrame?,
     onSendCommand: (Protocol.RemoteInputCommand) -> Unit,
     onPointerInteractionChanged: (Boolean) -> Unit,
+    shape: Shape,
+    border: Color?,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -1086,11 +1131,11 @@ private fun PcMirrorCanvas(
     var lastTapOffset by remember { mutableStateOf<Offset?>(null) }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = LinkFlowTheme.extra.pad,
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        shape = shape,
+        color = if (border == null) Color.Black else LinkFlowTheme.extra.pad,
+        border = border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(shape)
             .onSizeChanged { canvasSize = it }
             .pointerInput(isPaired) {
                 awaitEachGesture {
@@ -1261,37 +1306,13 @@ private fun PcMirrorCanvas(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(16.dp),
-                ) {
-                    if (viewerStatus.state == PcScreenViewerClient.ConnectionState.CONNECTING) {
-                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(28.dp))
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.DesktopWindows,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.7f),
-                            modifier = Modifier.size(36.dp),
-                        )
-                    }
-                    Text(
-                        text = when (viewerStatus.state) {
-                            PcScreenViewerClient.ConnectionState.CONNECTING -> "PC 画面ストリームへ接続中..."
-                            PcScreenViewerClient.ConnectionState.CONNECTED -> "フレーム受信待機中..."
-                            PcScreenViewerClient.ConnectionState.ERROR -> viewerStatus.errorMessage ?: "接続に失敗しました"
-                            PcScreenViewerClient.ConnectionState.DISCONNECTED -> "ミラーリング停止中"
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = "タップ: 左クリック / ダブルタップ: ダブルクリック / 長押し: 右クリック / 2本指: スクロール",
-                        color = Color.White.copy(alpha = 0.72f),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
+                // 止まっているときの表示は呼び出し側が出すので、ここは映像を待つ間だけ
+                CircularProgressIndicator(
+                    color = Color.White,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .semantics { contentDescription = "PC の画面を待っています" },
+                )
             }
         }
     }

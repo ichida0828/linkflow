@@ -135,6 +135,16 @@ function extractRemoteIp(rawAddress: string | undefined): string | null {
   return rawAddress;
 }
 
+/** 中継トンネル経由だと相手 IP が自分自身（ループバック）になる。LAN の IP として保存しないための判定 */
+export function isLoopbackAddress(rawAddress: string | null | undefined): boolean {
+  if (!rawAddress) return false;
+  return (
+    rawAddress === '127.0.0.1' ||
+    rawAddress === '::1' ||
+    rawAddress.toLowerCase() === '::ffff:127.0.0.1'
+  );
+}
+
 function readBodyBuffer(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -1120,13 +1130,15 @@ export class LinkFlowServer {
     const identity = this.security.getOrCreateIdentity();
     const authToken = this.security.generateAuthToken();
     const remoteIp = extractRemoteIp(req.socket.remoteAddress);
+    // 中継経由（ループバック）のときは LAN の IP が分からないので保存しない
+    const viaLoopback = isLoopbackAddress(req.socket.remoteAddress);
 
     const paired: PairedDeviceInfo = {
       deviceId: parsed.deviceId,
       deviceName: parsed.deviceName,
       androidPort: parsed.androidPort,
       androidCertFingerprint: parsed.androidCertFingerprint,
-      lastLanIp: remoteIp,
+      lastLanIp: viaLoopback ? null : remoteIp,
       authToken,
       pairedAt: Date.now()
     };
@@ -1140,7 +1152,7 @@ export class LinkFlowServer {
       }
       throw err;
     }
-    this.callbacks.onPaired?.(paired, remoteIp);
+    this.callbacks.onPaired?.(paired, viaLoopback ? null : remoteIp);
 
     const response: PairResponse = {
       authToken,

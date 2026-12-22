@@ -22,14 +22,19 @@ import app.linkflow.android.data.PcScreenViewerClient
 import app.linkflow.android.data.WebRtcP2pHost
 import app.linkflow.android.data.PresentationController
 import app.linkflow.android.data.PresentationSettings
+import app.linkflow.android.data.PhotoSendTracker
 import app.linkflow.android.data.PowerProfile
 import app.linkflow.android.data.Protocol
+import app.linkflow.android.data.ReceiveLog
 import app.linkflow.android.data.SubscriptionBilling
 import app.linkflow.android.data.TlsHelper
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.service.LinkFlowService
 import app.linkflow.android.ui.DocumentScannerActivity
 import app.linkflow.android.ui.PresentationOverlay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * アプリ全体の共有コンポーネントを保持する Application クラス。
@@ -44,6 +49,12 @@ class LinkFlowApp : Application() {
         private set
     lateinit var fileReceiver: FileReceiver
         private set
+
+    /** 「受け取る」画面に出す、PC から届いたファイル・文字の控え */
+    val receiveLog = ReceiveLog()
+
+    /** 「送る」画面の写真ごとの送信の状態。画面を離れても送信が続くよう、アプリ全体で持つ */
+    val photoSendTracker = PhotoSendTracker(CoroutineScope(SupervisorJob() + Dispatchers.Default))
     lateinit var clipboardHelper: ClipboardHelper
         private set
     lateinit var batteryMonitor: BatteryMonitor
@@ -73,7 +84,9 @@ class LinkFlowApp : Application() {
         authStore = AuthStore(this)
         networkMonitor = NetworkMonitor(this)
         mediaRepository = MediaRepository(this)
-        fileReceiver = FileReceiver(this)
+        fileReceiver = FileReceiver(this) { name, location, mimeType, kind ->
+            receiveLog.addFile(name, location, mimeType, kind)
+        }
         // 最後に PC と同期した内容のハッシュ（中身ではない）を保存し、
         // アプリが終了されてから開き直しても同じ内容を何度も送らないようにする
         val clipboardPrefs = getSharedPreferences(CLIPBOARD_PREFS_NAME, MODE_PRIVATE)
@@ -96,6 +109,7 @@ class LinkFlowApp : Application() {
             onClipboardTextFromPc = { text, hash, _ ->
                 if (authStore.clipboardSyncEnabled) {
                     clipboardHelper.applyRemoteText(text, hash)
+                    receiveLog.setClip(text, hash)
                 }
             },
             onNotificationReplyFromPc = { key, text ->
