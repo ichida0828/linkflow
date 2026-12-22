@@ -19,7 +19,7 @@ export const SETTINGS_TITLES: Record<SettingsKey, string> = {
   devices: '端末',
   transfer: '送受信',
   notify: '通知',
-  quick: 'すぐ送る',
+  quick: 'エッジドロップ',
   control: '操作',
   app: 'アプリ'
 };

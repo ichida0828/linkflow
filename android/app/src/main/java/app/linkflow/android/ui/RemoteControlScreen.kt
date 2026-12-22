@@ -123,9 +123,9 @@ private class KeyDef(
 )
 
 private val keyDefs = listOf(
-    KeyDef(LinkFlowIcons.Enter, "Enter", "Enter（決定・改行）", "enter"),
-    KeyDef(Icons.AutoMirrored.Filled.Backspace, "BS", "BackSpace（1文字消す）", "backspace"),
     KeyDef(LinkFlowIcons.Escape, "Esc", "Esc（取り消し）", "escape"),
+    KeyDef(Icons.AutoMirrored.Filled.Backspace, "BS", "BackSpace（1文字消す）", "backspace"),
+    KeyDef(LinkFlowIcons.Enter, "Enter", "Enter（決定・改行）", "enter"),
     KeyDef(Icons.Default.ContentCopy, "コピー", "コピー（Ctrl+C）", "copy"),
     KeyDef(Icons.Default.ContentPaste, "貼り付け", "貼り付け（Ctrl+V）", "paste"),
     KeyDef(LinkFlowIcons.AltTab, "Alt+Tab", "アプリ切替（Alt+Tab）", "alt_tab"),

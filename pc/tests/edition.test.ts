@@ -119,7 +119,7 @@ describe('版の分け方: タブと設定の表示切り替え', () => {
     expect(navLabel(receive, { paired: true, badge: 0 })).toBe('受け取る');
   });
 
-  it('Git 版の設定の項目は 端末・送受信・通知・すぐ送る・操作・アプリ', () => {
+  it('Git 版の設定の項目は 端末・送受信・通知・エッジドロップ・操作・アプリ', () => {
     expect(getSettingsKeys(getEditionFeatures('git'))).toEqual([
       'devices',
       'transfer',
