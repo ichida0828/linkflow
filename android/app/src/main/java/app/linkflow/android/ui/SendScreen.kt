@@ -64,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -137,6 +138,24 @@ private fun Modifier.dashedBorder(color: Color, radiusDp: Float = 20f): Modifier
 }
 
 /** 「送る」画面の写真ごとの状態の表示に使う、いま順番待ち・送信中か */
+/** ガイドの写真の段で明るくする場所（送信エリア〜写真 2 段）と、見本に使う写真の位置 */
+internal data class GuidePhotoArea(val bounds: Rect, val sample: Rect, val sampleIndex: Int)
+
+internal fun guidePhotoArea(band: Rect?, recent: Rect?, photoCount: Int, gapPx: Float): GuidePhotoArea? {
+    if (band == null || recent == null || photoCount <= 0) return null
+    val cell = (band.width - gapPx * 2) / 3f
+    if (cell <= 0f) return null
+    val rows = if (photoCount > 3) 2 else 1
+    val top = recent.bottom + gapPx
+    val index = if (photoCount >= 2) 1 else 0
+    val left = band.left + index * (cell + gapPx)
+    return GuidePhotoArea(
+        bounds = Rect(band.left, band.top, band.right, top + rows * cell + (rows - 1) * gapPx),
+        sample = Rect(left, top, left + cell, top + cell),
+        sampleIndex = index,
+    )
+}
+
 private fun PhotoSendTracker.Status?.isBusy(): Boolean =
     this?.state == PhotoSendTracker.State.QUEUED || this?.state == PhotoSendTracker.State.SENDING
 
@@ -151,6 +170,8 @@ internal fun SendScreen(
     onNotice: (text: String, tone: NoticeTone) -> Unit,
     onDraggingChange: (Boolean) -> Unit = {},
     backEnabled: Boolean = true,
+    /** 使い方ガイドの写真の段のときだけ渡す。タップでの拡大・ファイル選び・スクロールを止める */
+    guideTarget: GuideTarget? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -170,6 +191,7 @@ internal fun SendScreen(
     var photos by remember { mutableStateOf<List<LocalPhoto>>(emptyList()) }
     var expandedPhoto by remember { mutableStateOf<LocalPhoto?>(null) }
     var isLoadingPhotos by remember { mutableStateOf(false) }
+    var photosLoaded by remember { mutableStateOf(false) }
     // 「ファイルを選んで送る」の送信中（写真の 1 枚ずつの状態とは別）
     var isPickerSending by remember { mutableStateOf(false) }
 
@@ -214,6 +236,7 @@ internal fun SendScreen(
             val list = withContext(Dispatchers.IO) { mediaRepository.getRecentLocalPhotos(60) }
             photos = list
             isLoadingPhotos = false
+            photosLoaded = true
         }
     }
 
@@ -272,6 +295,25 @@ internal fun SendScreen(
         }
     }
 
+    // ガイド中：明るくする場所・見本の写真・送り直し方を案内へ伝える
+    if (guideTarget != null) {
+        val area = guidePhotoArea(bandBounds, recentBounds, photos.size, with(density) { 10.dp.toPx() })
+        // 動かしている間は送信エリアが見出しまで伸びるので、明るい場所も合わせて伸ばす
+        val titleTop = titleBounds?.top?.takeIf { draggingPhoto != null }
+        val loadedCount = if (photosLoaded) photos.size else null
+        SideEffect {
+            guideTarget.photoCount = loadedCount
+            guideTarget.resend = { id -> photos.firstOrNull { it.item.id == id }?.let { sendPhoto(it) } }
+            guideTarget.bounds = area?.bounds?.let { if (titleTop != null) it.copy(top = titleTop) else it }
+            guideTarget.sampleBounds = area?.sample
+            guideTarget.samplePhoto = area?.let { photos.getOrNull(it.sampleIndex)?.contentUri }
+        }
+        LaunchedEffect(guideTarget) {
+            expandedPhoto = null
+            gridState.scrollToItem(0)
+        }
+    }
+
     // 点線エリアのタップで選んだファイルを PC へ送信（共有受信と同じ処理）
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -312,7 +354,7 @@ internal fun SendScreen(
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             state = gridState,
-            userScrollEnabled = draggingPhoto == null,
+            userScrollEnabled = draggingPhoto == null && guideTarget == null,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -375,7 +417,7 @@ internal fun SendScreen(
                             role = Role.Button
                             contentDescription = "PC へ送る（写真をここへドラッグ、タップでファイルを選ぶ）"
                         }
-                        .clickable(enabled = draggingPhoto == null && !isPickerSending) {
+                        .clickable(enabled = draggingPhoto == null && !isPickerSending && guideTarget == null) {
                             filePicker.launch(arrayOf("*/*"))
                         },
                     contentAlignment = Alignment.Center,
@@ -398,7 +440,8 @@ internal fun SendScreen(
             }
 
             if (!hasMediaPermission) {
-                item(key = "h_permission", span = { GridItemSpan(maxLineSpan) }) {
+                // ガイド中は、下の案内が許可を聞く
+                if (guideTarget == null) item(key = "h_permission", span = { GridItemSpan(maxLineSpan) }) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier
@@ -552,7 +595,7 @@ internal fun SendScreen(
                                     },
                                 )
                             }
-                            .clickable(enabled = draggingPhoto == null) {
+                            .clickable(enabled = draggingPhoto == null && guideTarget == null) {
                                 expandedPhoto = photo
                             }
                             .semantics {

@@ -11,7 +11,6 @@ import {
   type PageKey,
   type SettingsKey
 } from './navigation';
-import { Onboarding } from './Onboarding';
 import { PhoneMirrorPanel } from './PhoneMirrorPanel';
 import { ReceivePanel } from './ReceivePanel';
 import { SettingsPanel } from './SettingsPanel';
@@ -31,7 +30,6 @@ const AppShell: React.FC = () => {
   const [knocking, setKnocking] = useState(false);
   const [adbRefreshing, setAdbRefreshing] = useState(false);
   const [openPopover, setOpenPopover] = useState<'none' | 'conn' | 'adb'>('none');
-  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const deviceCountRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -70,19 +68,6 @@ const AppShell: React.FC = () => {
     setSettingsKey(key);
     setAddingDevice(false);
     setOpenPopover('none');
-  };
-
-  const closeOnboarding = (toPairing: boolean) => {
-    setOnboardingOpen(false);
-    void window.linkflow
-      .updateSettings({ onboardingShown: true })
-      .then((next) => setState((prev) => (prev ? { ...prev, settings: next } : prev)))
-      .catch(() => undefined);
-    if (toPairing) {
-      setOpenPopover('none');
-      setPage('send');
-      setAddingDevice(true);
-    }
   };
 
   const toggleConn = useCallback(() => {
@@ -237,7 +222,6 @@ const AppShell: React.FC = () => {
               onSectionChange={setSettingsKey}
               onStateChange={(next) => setState(next)}
               onSettingsUpdated={(next) => setState((prev) => (prev ? { ...prev, settings: next } : prev))}
-              onOpenOnboarding={() => setOnboardingOpen(true)}
               onAddDevice={() => {
                 setPage('send');
                 setAddingDevice(true);
@@ -246,13 +230,6 @@ const AppShell: React.FC = () => {
           )}
         </div>
       </main>
-      {onboardingOpen && (
-        <Onboarding
-          paired={paired}
-          onClose={() => closeOnboarding(false)}
-          onOpenPairing={() => closeOnboarding(true)}
-        />
-      )}
     </div>
   );
 };

@@ -134,6 +134,15 @@ class AuthStoreTest {
     }
 
     @Test
+    fun guideStep_途中の段を保存し_nullで消える() {
+        assertNull(authStore.guideStep)
+        authStore.guideStep = "PAD"
+        assertEquals("PAD", authStore.guideStep)
+        authStore.guideStep = null
+        assertNull(authStore.guideStep)
+    }
+
+    @Test
     fun onboardingShown_既定はfalse() {
         assertFalse(authStore.onboardingShown)
     }

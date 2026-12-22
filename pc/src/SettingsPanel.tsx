@@ -37,7 +37,6 @@ interface SettingsPanelProps {
   onSectionChange: (next: SettingsKey) => void;
   onStateChange: (snapshot: LinkFlowStateSnapshot) => void;
   onSettingsUpdated: (next: AppSettings) => void;
-  onOpenOnboarding: () => void;
   onAddDevice: () => void;
 }
 
@@ -58,7 +57,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onSectionChange,
   onStateChange,
   onSettingsUpdated,
-  onOpenOnboarding,
   onAddDevice
 }) => {
   const { say } = useToast();
@@ -185,12 +183,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             )}
             <Group title="ヘルプ">
               <SetCard>
-                <ActionItem
-                  label="使い方ガイド"
-                  desc="LinkFlow の使い方をもう一度見られます"
-                  buttonLabel="開く"
-                  onClick={onOpenOnboarding}
-                />
                 <ActionItem
                   label="ご意見を送る"
                   desc="不具合・ご要望を開発者に送れます"

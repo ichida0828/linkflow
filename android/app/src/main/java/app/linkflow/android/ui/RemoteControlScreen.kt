@@ -135,7 +135,7 @@ private val keyDefs = listOf(
 
 
 @Composable
-fun RemoteControlScreen(
+internal fun RemoteControlScreen(
     isPaired: Boolean,
     pcClient: PcClient,
     pcScreenViewerClient: PcScreenViewerClient,
@@ -143,12 +143,27 @@ fun RemoteControlScreen(
     presentationController: PresentationController,
     onOpenPairing: () -> Unit,
     onPointerBusyChange: (Boolean) -> Unit = {},
+    /** 使い方ガイドの間だけ渡す。[guideTab] の切り替えを開き、触ってもらう場所を [guideTarget] へ伝える */
+    guideTab: Int? = null,
+    guideTarget: GuideTarget? = null,
 ) {
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val extra = LinkFlowTheme.extra
 
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    // ガイドが開いた切り替えは、終わったら最初（パッド）へ戻す
+    var openedByGuide by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(guideTab) {
+        if (guideTab != null) {
+            selectedSubTab = guideTab
+            openedByGuide = true
+            scrollState.scrollTo(0)
+        } else if (openedByGuide) {
+            selectedSubTab = 0
+            openedByGuide = false
+        }
+    }
     // パッドの下の切り替え（キー / 文字 / 音楽 / 電源）
     var padSubTab by rememberSaveable { mutableIntStateOf(0) }
     // ポインタ感度は設定画面で変更し AuthStore に保存される。ここでは読むだけ
@@ -285,6 +300,7 @@ fun RemoteControlScreen(
 
         if (selectedSubTab == 2) {
             PresentationSection(
+                pointerPadModifier = Modifier.guideTarget(guideTarget.takeIf { guideTab == 2 }),
                 isPaired = isPaired,
                 controller = presentationController,
                 onPointerBusyChange = { busy -> isPointerBusy = busy },
@@ -294,6 +310,7 @@ fun RemoteControlScreen(
 
         if (selectedSubTab == 1) {
             PcScreenMirrorSection(
+                screenModifier = Modifier.guideTarget(guideTarget.takeIf { guideTab == 1 }),
                 isPaired = isPaired,
                 pcClient = pcClient,
                 pcScreenViewerClient = pcScreenViewerClient,
@@ -311,6 +328,7 @@ fun RemoteControlScreen(
         // 下端に左/右クリックボタンを内蔵する
         Column(
             modifier = Modifier
+                .guideTarget(guideTarget.takeIf { guideTab == 0 })
                 .fillMaxWidth()
                 .height(260.dp)
                 .clip(RoundedCornerShape(22.dp))
@@ -818,6 +836,7 @@ private fun MirrorKeyRow(
 
 @Composable
 private fun PcScreenMirrorSection(
+    screenModifier: Modifier,
     isPaired: Boolean,
     pcClient: PcClient,
     pcScreenViewerClient: PcScreenViewerClient,
@@ -923,7 +942,7 @@ private fun PcScreenMirrorSection(
         )
     }
 
-    val screenModifier = Modifier
+    val mirrorModifier = screenModifier
         .fillMaxWidth()
         .aspectRatio(16f / 10f)
     if (active) {
@@ -937,7 +956,7 @@ private fun PcScreenMirrorSection(
                 onPointerInteractionChanged = onPointerInteractionChanged,
                 shape = RoundedCornerShape(22.dp),
                 border = PadLineColor,
-                modifier = screenModifier,
+                modifier = mirrorModifier,
             )
             if (currentFrame != null) {
                 LfButton(
@@ -978,7 +997,7 @@ private fun PcScreenMirrorSection(
     } else {
         // 止まっているとき。使えないキーや入力欄は出さず、つなぎ直すボタンだけを置く
         Column(
-            modifier = screenModifier
+            modifier = mirrorModifier
                 .clip(RoundedCornerShape(22.dp))
                 .background(extra.pad)
                 .border(1.dp, PadLineColor, RoundedCornerShape(22.dp))

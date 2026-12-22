@@ -3,11 +3,14 @@ package app.linkflow.android.ui
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,17 +29,22 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,7 +68,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -72,6 +82,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
 import app.linkflow.android.ui.theme.LinkFlowTheme
@@ -85,20 +96,24 @@ import kotlinx.coroutines.launch
 private const val MODE_INTRO = "intro"
 private const val MODE_SCAN = "scan"
 private const val MODE_TEXT = "text"
+private const val MODE_GET_PC = "get_pc"
 
 /**
  * PC とつなぐ。はじめて開いたとき（Phone-First）、QR を読み取る（Phone-Scan）、文字でつなぐ。
  * [onBack] が null のときは戻る先がない（未ペアリングで開いた直後）ので、戻るでアプリを閉じる。
+ * [onQuitGuide] は使い方ガイドの 1 段目として出すときだけ渡す。
  */
 @Composable
 fun PairingScreen(
     pcClient: PcClient,
     onPairedSuccess: () -> Unit,
     onBack: (() -> Unit)?,
+    onQuitGuide: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val pcDownloadUrl = remember { pcDownloadUrl(BuildConfig.BILLING_ENABLED) }
     var mode by rememberSaveable { mutableStateOf(MODE_INTRO) }
     var rawCode by remember { mutableStateOf("") }
     var isPairing by remember { mutableStateOf(false) }
@@ -199,10 +214,24 @@ fun PairingScreen(
             },
         )
 
+        MODE_GET_PC -> GetPcAppPage(
+            url = pcDownloadUrl.orEmpty(),
+            onBack = { mode = MODE_INTRO },
+        )
+
         else -> IntroPage(
             isPairing = isPairing,
             errorMessage = errorMessage,
             onBack = onBack,
+            onQuitGuide = onQuitGuide,
+            onGetPcApp = if (pcDownloadUrl != null) {
+                {
+                    errorMessage = null
+                    mode = MODE_GET_PC
+                }
+            } else {
+                null
+            },
             onScan = { startScan() },
             onText = {
                 errorMessage = null
@@ -212,88 +241,65 @@ fun PairingScreen(
     }
 }
 
-/** はじめて開いたとき：スマホ - - - PC の絵、手順、下のボタン */
+/** スマホ - - - PC の絵 */
+@Composable
+internal fun PhoneToPcArt() {
+    val extra = LinkFlowTheme.extra
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            Icons.Outlined.PhoneAndroid,
+            contentDescription = "スマホ",
+            tint = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.size(56.dp),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(2.dp)
+                .drawBehind {
+                    drawLine(
+                        color = extra.off,
+                        start = Offset(0f, size.height / 2),
+                        end = Offset(size.width, size.height / 2),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 7.dp.toPx())),
+                    )
+                },
+        )
+        Icon(
+            Icons.Outlined.DesktopWindows,
+            contentDescription = "PC",
+            tint = extra.off,
+            modifier = Modifier.size(56.dp),
+        )
+    }
+}
+
+/** はじめて開いたとき：スマホ - - - PC の絵、手順、下のボタン。ガイド中は上に進み具合を出す */
 @Composable
 private fun IntroPage(
     isPairing: Boolean,
     errorMessage: String?,
     onBack: (() -> Unit)?,
+    onQuitGuide: (() -> Unit)?,
+    onGetPcApp: (() -> Unit)?,
     onScan: () -> Unit,
     onText: () -> Unit,
 ) {
-    val extra = LinkFlowTheme.extra
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .systemBarsPadding(),
-    ) {
-        if (onBack != null) {
+    GuideFullPage(
+        top = when {
+            onQuitGuide != null -> ({ GuideProgressRow(GuideStep.CONNECT.number, onQuitGuide) })
             // 設定から「端末を追加」で開いたときだけ戻れる
-            BackButton(onClick = onBack, modifier = Modifier.padding(start = 12.dp, top = 8.dp))
-        }
-        // 中央：スマホ - - - PC の絵
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.Center,
-        ) {
+            onBack != null -> ({ BackButton(onClick = onBack) })
+            else -> null
+        },
+        foot = {
             Row(
-                modifier = Modifier.padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Icon(
-                    Icons.Outlined.PhoneAndroid,
-                    contentDescription = "スマホ",
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(56.dp),
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(2.dp)
-                        .drawBehind {
-                            drawLine(
-                                color = extra.off,
-                                start = Offset(0f, size.height / 2),
-                                end = Offset(size.width, size.height / 2),
-                                strokeWidth = 2.dp.toPx(),
-                                cap = StrokeCap.Round,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 7.dp.toPx())),
-                            )
-                        },
-                )
-                Icon(
-                    Icons.Outlined.DesktopWindows,
-                    contentDescription = "PC",
-                    tint = extra.off,
-                    modifier = Modifier.size(56.dp),
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier.padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(text = "PC とつなぐ", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Text(
-                text = "一度つなぐと、次からは自動でつながります。",
-                fontSize = 14.sp,
-                color = extra.mute,
-            )
-            Spacer(Modifier.height(4.dp))
-            StepRow(number = 1, text = "PC の LinkFlow を開きます")
-            StepRow(number = 2, text = "下のボタンで、PC の QR を読み取ります")
-            if (errorMessage != null) {
-                ErrorBanner(errorMessage)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp, bottom = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 LfButton(
@@ -304,7 +310,7 @@ private fun IntroPage(
                     container = MaterialTheme.colorScheme.primary,
                     content = MaterialTheme.colorScheme.onPrimary,
                     border = null,
-                    modifier = Modifier.weight(1.3f),
+                    modifier = Modifier.weight(1.15f),
                 ) {
                     LfButtonIcon(Icons.Outlined.CameraAlt)
                     LfButtonLabel("QR を読み取る", size = 15, weight = FontWeight.Bold)
@@ -320,7 +326,111 @@ private fun IntroPage(
                     LfButtonLabel("文字でつなぐ", size = 14, weight = FontWeight.Bold)
                 }
             }
+        },
+    ) {
+        PhoneToPcArt()
+        GuideHeading("PC とつなぐ", "一度つなぐと、次からは自動でつながります。")
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            StepRow(number = 1, text = "PC の LinkFlow を開きます")
+            StepRow(number = 2, text = "下のボタンで、PC の QR を読み取ります")
         }
+        if (onGetPcApp != null) GetPcAppButton(onGetPcApp)
+        if (errorMessage != null) ErrorBanner(errorMessage)
+    }
+}
+
+/** 「まだ PC 版アプリをダウンロードしていない方」。押すと PC での入れ方を出す */
+@Composable
+private fun GetPcAppButton(onClick: () -> Unit) {
+    val extra = LinkFlowTheme.extra
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, extra.line),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { role = Role.Button },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Outlined.DesktopWindows, contentDescription = null, tint = extra.priText, modifier = Modifier.size(24.dp))
+            Text(
+                text = "まだ PC 版アプリを\nダウンロードしていない方",
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = extra.priText,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+/** PC 版の入れ方。PC で開くアドレスを見せ、共有で PC へ送れるようにする */
+@Composable
+private fun GetPcAppPage(url: String, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val extra = LinkFlowTheme.extra
+    var openFailed by remember { mutableStateOf(false) }
+    GuideFullPage(
+        top = { BackButton(onClick = onBack) },
+        spacing = 24.dp,
+        foot = {
+            GuideButton(
+                "リンクを共有",
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+                    runCatching { context.startActivity(Intent.createChooser(send, "リンクを共有")) }
+                        .onFailure { openFailed = true }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                icon = Icons.Outlined.Share,
+            )
+            GuideButton(
+                "このスマホで開く",
+                onClick = {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        .onFailure { openFailed = true }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                primary = false,
+                icon = Icons.AutoMirrored.Outlined.OpenInNew,
+            )
+        },
+    ) {
+        IconBox(
+            Icons.Outlined.DesktopWindows, extra.priSoft, extra.priText,
+            size = 72.dp, iconSize = 37.dp, radius = 21.dp,
+        )
+        GuideHeading("PC でこのページを\n開いてください", "PC 版は、PC でダウンロードします。")
+        LfCard {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("PC のブラウザで開くアドレス", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = extra.mute)
+                SelectionContainer {
+                    Text(
+                        text = url.removePrefix("https://"),
+                        fontSize = 19.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            StepRow(number = 1, text = "PC で上のアドレスを開きます")
+            StepRow(number = 2, text = "「LinkFlow-Setup」をダウンロードして開きます")
+            StepRow(number = 3, text = "この画面を戻って、QR を読み取ります")
+        }
+        if (openFailed) ErrorBanner("開けませんでした。上のアドレスを PC で入力してください。")
     }
 }
 

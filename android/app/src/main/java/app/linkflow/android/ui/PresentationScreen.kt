@@ -75,6 +75,7 @@ internal fun PresentationSection(
     isPaired: Boolean,
     controller: PresentationController,
     onPointerBusyChange: (Boolean) -> Unit,
+    pointerPadModifier: Modifier = Modifier,
 ) {
     val extra = LinkFlowTheme.extra
     val settings = controller.settings
@@ -156,7 +157,7 @@ internal fun PresentationSection(
         // 押している間ポインター。画面を見ずに親指で押さえられるよう広く取る
         val padEnabled = sensorSupported && isPaired
         Box(
-            modifier = Modifier
+            modifier = pointerPadModifier
                 .fillMaxWidth()
                 .height(300.dp)
                 .clip(RoundedCornerShape(20.dp))

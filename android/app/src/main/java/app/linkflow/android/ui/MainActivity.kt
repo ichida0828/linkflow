@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -66,11 +68,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             LinkFlowTheme {
-                LinkFlowMainScreen(
-                    app = app,
-                    shareNotice = incomingShareNotice.value,
-                    onConsumeShareNotice = { incomingShareNotice.value = null },
-                )
+                // 色を指定していない文字が、暗い配色で黒くならないようにする
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+                    LinkFlowMainScreen(
+                        app = app,
+                        shareNotice = incomingShareNotice.value,
+                        onConsumeShareNotice = { incomingShareNotice.value = null },
+                    )
+                }
             }
         }
     }
@@ -214,8 +219,27 @@ private fun LinkFlowMainScreen(
     }
     var isPaired by remember { mutableStateOf(app.authStore.isPaired()) }
     var showPairingScreen by remember { mutableStateOf(false) }
-    // 使い方ガイドは設定の「ガイド」から開いたときだけ出す（起動時に自動では出さない）
-    var showGuide by remember { mutableStateOf(false) }
+    // 使い方ガイドの段（空なら出していない）。初めて開いたときに始め、途中で閉じたら続きから出す
+    var guideStepName by rememberSaveable {
+        val saved = GuideStep.fromName(app.authStore.guideStep)
+        // もう使っている人には、ペアリングを解除したあとも自動では出さない
+        if (saved == null && app.authStore.isPaired()) app.authStore.onboardingShown = true
+        mutableStateOf(initialGuideStep(app.authStore.isPaired(), app.authStore.onboardingShown, saved)?.name.orEmpty())
+    }
+    val guideStep = GuideStep.fromName(guideStepName)
+    // ガイドの中で許可を聞いたら、終えた直後にもう一度まとめて聞かない
+    var guideAskedPermissions by rememberSaveable { mutableStateOf(false) }
+    val setGuideStep: (GuideStep) -> Unit = { next ->
+        guideStepName = next.name
+        app.authStore.guideStep = next.name
+        if (next.isOverlay) guideAskedPermissions = true
+    }
+    // 終えた・やめた：次からは自動で出さない
+    val finishGuide: () -> Unit = {
+        guideStepName = ""
+        app.authStore.guideStep = null
+        app.authStore.onboardingShown = true
+    }
     var showConnection by rememberSaveable { mutableStateOf(false) }
 
     // ペアリング画面を開いて戻っても同じページに戻れるよう、早期 return より前で保持する
@@ -247,10 +271,12 @@ private fun LinkFlowMainScreen(
         }
     }
 
+    var mediaPermissionDenied by rememberSaveable { mutableStateOf(false) }
     val mediaPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasMediaPermission = granted
+        mediaPermissionDenied = !granted
     }
 
     val startupPermLauncher = rememberLauncherForActivityResult(
@@ -259,9 +285,10 @@ private fun LinkFlowMainScreen(
         results[mediaPermission]?.let { hasMediaPermission = it }
     }
 
-    // ペアリングが済んでから権限を要求する（はじめての画面でいきなり聞かない）
-    LaunchedEffect(isPaired) {
-        if (!isPaired) return@LaunchedEffect
+    // ペアリングが済んでから権限を要求する（はじめての画面でいきなり聞かない）。
+    // 使い方ガイドの間は、写真は写真の段、通知は最後の画面で聞く
+    LaunchedEffect(isPaired, guideStep == null) {
+        if (!isPaired || guideStep != null || guideAskedPermissions) return@LaunchedEffect
         val needed = buildList {
             if (!hasMediaPermission) add(mediaPermission)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -308,14 +335,46 @@ private fun LinkFlowMainScreen(
         snapshotFlow { pagerState.settledPage }.collect { page = it }
     }
 
-    if (showGuide) {
-        OnboardingScreen(
-            isPaired = isPaired,
-            onClose = { showGuide = false },
-            onOpenPairing = {
-                showGuide = false
-                showPairingScreen = true
+    // ガイドの段に合わせて、下に出す本物のページを切り替える
+    LaunchedEffect(guideStep) {
+        when (guideStep) {
+            GuideStep.PHOTO -> pagerState.scrollToPage(MainPage.SEND.ordinal)
+            GuideStep.PAD, GuideStep.MIRROR, GuideStep.PRESENT -> pagerState.scrollToPage(MainPage.CONTROL.ordinal)
+            else -> Unit
+        }
+    }
+
+    if (guideStep == GuideStep.WELCOME) {
+        GuideWelcomeScreen(
+            onStart = { setGuideStep(GuideStep.CONNECT) },
+            onSkipGuide = finishGuide,
+        )
+        return
+    }
+
+    if (guideStep == GuideStep.DONE) {
+        val needsNotificationPermission = remember {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        }
+        val leaveGuide: () -> Unit = {
+            finishGuide()
+            scope.launch { pagerState.scrollToPage(MainPage.SEND.ordinal) }
+        }
+        val notificationPermLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { leaveGuide() }
+        GuideDoneScreen(
+            askNotification = needsNotificationPermission,
+            onAllowNotification = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    leaveGuide()
+                }
             },
+            onFinish = leaveGuide,
         )
         return
     }
@@ -328,13 +387,15 @@ private fun LinkFlowMainScreen(
                 isPaired = app.authStore.isPaired()
                 showPairingScreen = false
                 app.syncForegroundServiceState()
+                if (guideStep == GuideStep.CONNECT) setGuideStep(GuideStep.PHOTO)
             },
             onBack = if (isPaired) ({ showPairingScreen = false }) else null,
+            onQuitGuide = if (guideStep == GuideStep.CONNECT) finishGuide else null,
         )
         return
     }
 
-    if (showConnection) {
+    if (showConnection && guideStep == null) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
         ) { innerPadding ->
@@ -358,6 +419,9 @@ private fun LinkFlowMainScreen(
 
     val routeKind = routeKindOf(isPaired, connectionState.status, connectionState.transport)
     val currentPage = MainPage.fromIndex(pagerState.currentPage)
+    // 本物の画面の上に案内を重ねる段。明るくする場所は、段ごとに画面から受け取る
+    val overlayStep = guideStep?.takeIf { it.isOverlay }
+    val guideTarget = remember(overlayStep) { overlayStep?.let { GuideTarget() } }
 
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -387,7 +451,7 @@ private fun LinkFlowMainScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = pageSwipeEnabled(isPointerBusy, isPhotoDragging),
+                userScrollEnabled = overlayStep == null && pageSwipeEnabled(isPointerBusy, isPhotoDragging),
                 modifier = Modifier.fillMaxSize(),
             ) { index ->
                 when (MainPage.fromIndex(index)) {
@@ -398,8 +462,10 @@ private fun LinkFlowMainScreen(
                         pcClient = app.pcClient,
                         tracker = app.photoSendTracker,
                         onRequestMediaPermission = { mediaPermLauncher.launch(mediaPermission) },
-                        onNotice = postNotice,
+                        // ガイド中の失敗は、下の案内が理由と送り直しを出す
+                        onNotice = if (overlayStep == null) postNotice else ({ _, _ -> }),
                         onDraggingChange = { isPhotoDragging = it },
+                        guideTarget = guideTarget.takeIf { overlayStep == GuideStep.PHOTO },
                     )
                     MainPage.RECEIVE -> ReceiveScreen(
                         receiveLog = app.receiveLog,
@@ -414,6 +480,13 @@ private fun LinkFlowMainScreen(
                         presentationController = app.presentationController,
                         onOpenPairing = { showPairingScreen = true },
                         onPointerBusyChange = { isPointerBusy = it },
+                        guideTab = when (overlayStep) {
+                            GuideStep.PAD -> 0
+                            GuideStep.MIRROR -> 1
+                            GuideStep.PRESENT -> 2
+                            else -> null
+                        },
+                        guideTarget = guideTarget,
                     )
                     MainPage.SETTINGS -> SettingsScreen(
                         authStore = app.authStore,
@@ -425,7 +498,16 @@ private fun LinkFlowMainScreen(
                         onServiceToggle = { app.syncForegroundServiceState() },
                         onOpenPairing = { showPairingScreen = true },
                         onPairingCleared = { isPaired = false },
-                        onOpenOnboarding = { showGuide = true },
+                        onOpenOnboarding = {
+                            mediaPermissionDenied = false
+                            setGuideStep(
+                                guideStepFromSettings(
+                                    isPaired = isPaired,
+                                    finished = app.authStore.onboardingShown,
+                                    saved = GuideStep.fromName(app.authStore.guideStep),
+                                ),
+                            )
+                        },
                         resetSignal = settingsResetSignal,
                         externalSub = settingsExternalSub,
                         onExternalSubConsumed = { settingsExternalSub = null },
@@ -434,7 +516,7 @@ private fun LinkFlowMainScreen(
             }
 
             // 下のお知らせ（チップの上）
-            notice?.let { n ->
+            notice?.takeIf { overlayStep == null }?.let { n ->
                 BottomNotice(
                     text = if (n.tone == NoticeTone.ERROR) "⚠ ${n.text}" else if (n.action != null) "☁ ${n.text}" else n.text,
                     icon = when (n.tone) {
@@ -461,4 +543,106 @@ private fun LinkFlowMainScreen(
             }
         }
     }
+
+    if (overlayStep != null && guideTarget != null) {
+        GuideLayer(
+            app = app,
+            step = overlayStep,
+            target = guideTarget,
+            connected = routeKind.isConnected(),
+            cloudRequired = cloudRequired,
+            hasMediaPermission = hasMediaPermission,
+            permissionDenied = mediaPermissionDenied,
+            touching = isPointerBusy || isPhotoDragging,
+            onRequestPermission = { mediaPermLauncher.launch(mediaPermission) },
+            onStep = setGuideStep,
+            onQuit = finishGuide,
+            onLater = {
+                // 段の記録は残す。次に開いたときか、設定の「ガイド」から続けられる
+                guideStepName = ""
+            },
+            onOpenCloud = {
+                guideStepName = ""
+                settingsExternalSub = SettingsSub.CLOUD_PLAY.name
+                scope.launch { pagerState.scrollToPage(MainPage.SETTINGS.ordinal) }
+            },
+        )
+    }
+}
+
+/** つながっていないと判断するまで待つ時間。つなぎ直しの一瞬では案内を変えない */
+private const val GUIDE_DISCONNECT_WAIT_MS = 4_000L
+
+/** 「PC に届きました」を見せてから次の段へ移るまでの時間 */
+private const val GUIDE_SENT_WAIT_MS = 1_800L
+
+/** 本物の画面に重ねる案内。接続や写真の送信の様子を見て、出す案内と次へ進むときを決める */
+@Composable
+private fun GuideLayer(
+    app: LinkFlowApp,
+    step: GuideStep,
+    target: GuideTarget,
+    connected: Boolean,
+    cloudRequired: Boolean,
+    hasMediaPermission: Boolean,
+    permissionDenied: Boolean,
+    touching: Boolean,
+    onRequestPermission: () -> Unit,
+    onStep: (GuideStep) -> Unit,
+    onQuit: () -> Unit,
+    onLater: () -> Unit,
+    onOpenCloud: () -> Unit,
+) {
+    var disconnected by remember { mutableStateOf(false) }
+    LaunchedEffect(connected) {
+        if (!connected) delay(GUIDE_DISCONNECT_WAIT_MS)
+        disconnected = !connected
+    }
+
+    var photo by remember { mutableStateOf(GuidePhotoProgress.start(app.photoSendTracker.statuses.value)) }
+    LaunchedEffect(Unit) {
+        app.photoSendTracker.statuses.collect { photo = photo.update(it) }
+    }
+    val sent = step == GuideStep.PHOTO && photo.result == GuidePhotoProgress.Result.SENT
+    LaunchedEffect(sent) {
+        if (sent) {
+            delay(GUIDE_SENT_WAIT_MS)
+            onStep(GuideStep.PAD)
+        }
+    }
+
+    // 一度触ったら見本は消す。写真は、離しても送れていなければもう一度見せる
+    var touched by remember(step) { mutableStateOf(false) }
+    LaunchedEffect(step, touching) {
+        if (touching) touched = true
+    }
+    val showHint = when (step) {
+        GuideStep.PHOTO -> !touching && photo.result == GuidePhotoProgress.Result.WAITING
+        else -> !touching && !touched
+    }
+
+    GuideOverlay(
+        step = step,
+        panel = guidePanelFor(
+            step = step,
+            disconnected = disconnected,
+            cloudRequired = cloudRequired && !connected,
+            hasMediaPermission = hasMediaPermission,
+            permissionDenied = permissionDenied,
+            photoCount = target.photoCount,
+            photoResult = photo.result,
+        ),
+        target = target,
+        failureText = guidePhotoFailureText(photo.error),
+        showHint = showHint,
+        actions = GuideActions(
+            onQuit = onQuit,
+            onNext = { onStep(step.next()) },
+            onRequestPermission = onRequestPermission,
+            onResend = { photo.failedKey?.let { target.resend?.invoke(it) } },
+            onReconnect = { app.pcClient.reconnectNow() },
+            onOpenCloud = onOpenCloud,
+            onLater = onLater,
+        ),
+    )
 }

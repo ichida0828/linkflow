@@ -58,7 +58,6 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     clipboardSyncEnabled: true,
     notificationMirrorEnabled: true,
     privacyMode: false,
-    onboardingShown: false,
     autoCopyOtp: true,
     lowBatteryNotifyEnabled: true,
     allowRemotePowerControl: true,
