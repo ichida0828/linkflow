@@ -20,10 +20,14 @@ npm run typecheck
 npm test
 npm run dev    # 開発用に起動（Vite + Electron）
 npm run build        # Git 版（β 版の機能あり）
+npm start            # ビルドしたものを起動
+npm run pack:git     # Git 版のインストーラー（release/LinkFlow-Setup-<版>.exe）
 npm run build:store  # Microsoft Store 版（β 版の機能なし。出力は dist-store/ と dist-electron-store/）
 ```
 
-Store 版の MSIX は `npm run pack:store` で作ります（`electron-builder.store.yml`）。先に `npm i -D electron-builder` が要ります。Partner Center で決まる `identityName`・`publisher`・`publisherDisplayName` は、今は `<...>` の仮の値です。詳しくは `pc/build-store/README.md` を見てください。
+Git 版のインストーラーの設定は `electron-builder.git.yml` です。署名はしていません。scrcpy は同梱しません。設定とペアリングの保存先は、ソースから動かしたときと同じ（`%APPDATA%\linkflow-pc`）です。
+
+Store 版の MSIX は `npm run pack:store` で作ります（`electron-builder.store.yml`）。Partner Center で決まる `identityName`・`publisher`・`publisherDisplayName` は、今は `<...>` の仮の値です。詳しくは `pc/build-store/README.md` を見てください。
 
 **Android 版**（JDK 21 が必要です）
 

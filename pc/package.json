@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
     "start": "node scripts/start.mjs",
+    "pack:git": "npm run build && electron-builder --config electron-builder.git.yml --win nsis --publish never",
     "pack:store": "npm run build:store && electron-builder --config electron-builder.store.yml --win appx"
   },
   "dependencies": {
@@ -29,6 +30,7 @@
     "@types/ws": "^8.5.13",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^43.9.1",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.3",
     "vitest": "^2.1.8"

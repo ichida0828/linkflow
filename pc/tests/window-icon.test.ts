@@ -49,6 +49,8 @@ describe('windowIcon', () => {
       isPackaged: true
     });
     expect(packaged?.relaunchCommand).toBe('"C:\\Program Files\\LinkFlow\\LinkFlow.exe"');
+    // .ico は app.asar の中で Windows から読めないので、実行ファイルのアイコンを使う
+    expect(packaged?.appIconPath).toBe('C:\\Program Files\\LinkFlow\\LinkFlow.exe');
 
     expect(
       buildWindowsAppDetails({

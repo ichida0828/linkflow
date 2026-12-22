@@ -48,7 +48,8 @@ export function buildWindowsAppDetails(params: {
 
   return {
     appId: params.appId ?? APP_USER_MODEL_ID,
-    appIconPath: params.icoPath,
+    // パッケージ版の .ico は app.asar の中にあり Windows から読めないので、実行ファイルのアイコンを使う
+    appIconPath: params.isPackaged ? params.execPath : params.icoPath,
     appIconIndex: 0,
     relaunchCommand,
     relaunchDisplayName: params.displayName ?? 'LinkFlow'

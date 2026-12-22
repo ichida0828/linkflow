@@ -259,8 +259,8 @@ export class ScrcpyManager {
   ): string | null {
     if (!installed) {
       return (
-        'scrcpy.exe が見つかりませんでした。Windows 版 scrcpy をダウンロードして ' +
-        '「linkflow/pc/bin/scrcpy/scrcpy.exe」に配置するか、設定タブでパスを指定してください。'
+        'scrcpy.exe が見つかりませんでした。Windows 版 scrcpy をダウンロードして、' +
+        '設定で scrcpy.exe の場所を指定してください。'
       );
     }
     if (!adbAvailable) {

@@ -1,0 +1,47 @@
+# Git 版（GitHub のリリースで配る版）の Windows インストーラーの設定。
+# 使い方: npm run pack:git → release/LinkFlow-Setup-<版>.exe
+#
+# 署名はしていない。入れるときに Windows の SmartScreen の警告が出ることがある。
+# scrcpy・adb は同梱しない（使う人が別に入れて、設定で場所を指定する）。
+# appId は electron/windowIcon.ts の APP_USER_MODEL_ID と同じにする（違うと通知やタスクバーで別のアプリになる）。
+appId: com.linkflow.pc
+productName: LinkFlow
+copyright: LinkFlow
+
+directories:
+  output: release
+  buildResources: assets
+
+files:
+  - dist/**
+  - dist-electron/**
+  - assets/**
+  - package.json
+  - "!**/*.map"
+extraMetadata:
+  # 実行ファイルの説明（タスクマネージャーやファイアウォールの確認に出る名前）
+  description: LinkFlow
+  # productName はここに書かない。書くと設定の保存先（%APPDATA%\linkflow-pc）が変わり、
+  # ソースから動かしていた人のペアリングが引き継がれない
+
+electronLanguages:
+  - ja
+  - en-US
+
+win:
+  icon: assets/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  artifactName: LinkFlow-Setup-${version}.${ext}
+  # 管理者の許可がいらないよう、今のユーザーだけに入れる
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: LinkFlow
+  # アンインストールしてもペアリングと設定は残す（入れ直しで消えないように）
+  deleteAppDataOnUninstall: false

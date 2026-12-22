@@ -1,5 +1,5 @@
 # Microsoft Store 向け MSIX（appx ターゲット）のパッケージ設定。
-# 使い方: npm run pack:store（先に electron-builder が必要: npm i -D electron-builder）
+# 使い方: npm run pack:store
 #
 # ★ Partner Center で取得した値に置き換えるまで、Store には提出できない（下の <...> の部分）。
 #    - identityName        : Partner Center「製品 ID」の「パッケージ ID／名前（Identity Name）」
