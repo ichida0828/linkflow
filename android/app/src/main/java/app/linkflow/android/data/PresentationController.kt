@@ -36,7 +36,6 @@ class PresentationController(
     val isSensorSupported: Boolean get() = tracker.isSupported
 
     private val _screenOpen = MutableStateFlow(false)
-    val screenOpen: StateFlow<Boolean> = _screenOpen.asStateFlow()
 
     private val _bindings = MutableStateFlow(settings.bindings)
     val bindings: StateFlow<KeyBindings> = _bindings.asStateFlow()

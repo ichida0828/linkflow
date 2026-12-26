@@ -43,6 +43,18 @@ class AuthStoreMultiPcTest {
     )
 
     @Test
+    fun 保存データが変わったら_覚えていた一覧を使わず読み直す() {
+        pairA()
+        assertEquals("PC-A", store.getActivePc()?.pcName)
+        // 別のインスタンスからの変更も、すぐ反映される
+        val other = AuthStore(prefs())
+        other.addOrPromoteHostFor("pc-a", "192.168.1.99")
+        assertEquals("192.168.1.99", store.getLastHosts().first())
+        other.clearPairing()
+        assertNull(store.getActivePc())
+    }
+
+    @Test
     fun 旧単一形式から自動移行しペアリングを失わない() {
         // 旧バージョンが書いていたキーをそのまま置く（setUp で作った新形式の印は消しておく）
         prefs().edit()

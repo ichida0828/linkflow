@@ -255,12 +255,6 @@ class AuthStore(private val prefs: SharedPreferences) {
     fun getLastHosts(): List<String> = getActivePc()?.hosts.orEmpty()
 
     @Synchronized
-    fun setLastHosts(hosts: List<String>) {
-        val id = activePcId ?: return
-        updatePc(id) { it.copy(hosts = normalizeHosts(hosts)) }
-    }
-
-    @Synchronized
     fun addOrPromoteHost(host: String) {
         val id = activePcId ?: return
         addOrPromoteHostFor(id, host)
@@ -425,8 +419,17 @@ class AuthStore(private val prefs: SharedPreferences) {
     private fun normalizeHosts(hosts: List<String>): List<String> =
         hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_SAVED_HOSTS)
 
+    /** 直前に解析した保存データとその結果。通信のたびに読まれるので、中身が同じ間は解析し直さない */
+    private var parsedPcs: Pair<String, List<PairedPc>>? = null
+
+    /** 呼び出し側で必ず @Synchronized にする */
     private fun readPcs(): List<PairedPc> {
         val raw = prefs.getString(KEY_PAIRED_PCS_JSON, null) ?: return emptyList()
+        parsedPcs?.let { (cachedRaw, pcs) -> if (cachedRaw == raw) return pcs }
+        return parsePcs(raw).also { parsedPcs = raw to it }
+    }
+
+    private fun parsePcs(raw: String): List<PairedPc> {
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {

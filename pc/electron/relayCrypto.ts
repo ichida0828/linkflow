@@ -37,8 +37,6 @@ export const RELAY_FRAME_TYPES = {
   WEBRTC_SIGNAL: 0x20
 } as const;
 
-export type RelayFrameType = (typeof RELAY_FRAME_TYPES)[keyof typeof RELAY_FRAME_TYPES];
-
 /** HTTP チャンク分割の上限サイズ（512 KiB） */
 export const RELAY_HTTP_CHUNK_MAX_BYTES = 512 * 1024;
 

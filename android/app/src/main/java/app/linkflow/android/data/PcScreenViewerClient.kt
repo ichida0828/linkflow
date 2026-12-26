@@ -54,7 +54,6 @@ class PcScreenViewerClient(
         val width: Int,
         val height: Int,
         val bitmap: Bitmap,
-        val receivedAtMs: Long = System.currentTimeMillis(),
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

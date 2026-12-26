@@ -117,6 +117,38 @@ private const val POINTER_BATCH_INTERVAL_MS = 16L
 private const val SCROLL_VERTICAL_GAIN = 3.2f
 private const val SCROLL_HORIZONTAL_GAIN = -2.5f
 private const val SCROLL_SEND_THRESHOLD = 24
+private const val SCROLL_FLUSH_THRESHOLD = 8
+
+/** 2 本指で動かした量をため、一定の間隔・一定の量ごとにまとめて PC へスクロールとして送る */
+private class ScrollBatcher(private val pcClient: PcClient) {
+    private var x = 0f
+    private var y = 0f
+    private var lastSentAt = 0L
+
+    fun add(delta: Offset) {
+        x += delta.x * SCROLL_HORIZONTAL_GAIN
+        y += delta.y * SCROLL_VERTICAL_GAIN
+    }
+
+    fun sendIfDue(now: Long) {
+        if (now - lastSentAt >= POINTER_BATCH_INTERVAL_MS && send(SCROLL_SEND_THRESHOLD)) lastSentAt = now
+    }
+
+    /** 指を離したときに、残りがあれば送る */
+    fun flush() {
+        send(SCROLL_FLUSH_THRESHOLD)
+    }
+
+    private fun send(threshold: Int): Boolean {
+        val dx = x.roundToInt()
+        val dy = y.roundToInt()
+        if (abs(dx) < threshold && abs(dy) < threshold) return false
+        x -= dx
+        y -= dy
+        pcClient.sendRemoteInputAsync(Protocol.RemoteInputCommand.MouseScroll(dx = dx, dy = dy))
+        return true
+    }
+}
 
 private class KeyDef(
     val icon: ImageVector,
@@ -356,10 +388,8 @@ internal fun RemoteControlScreen(
                                     var movedBeyondSlop = false
                                     var accumMoveX = 0f
                                     var accumMoveY = 0f
-                                    var accumScrollX = 0f
-                                    var accumScrollY = 0f
+                                    val scroll = ScrollBatcher(pcClient)
                                     var lastMoveSentAt = 0L
-                                    var lastScrollSentAt = 0L
                                     var prevPositions = mapOf(firstDown.id to firstDown.position)
                                     var prevCentroid = firstDown.position
 
@@ -408,21 +438,8 @@ internal fun RemoteControlScreen(
                                                 totalDistance += delta.getDistance()
                                                 pressed.forEach { it.consume() }
 
-                                                accumScrollX += delta.x * SCROLL_HORIZONTAL_GAIN
-                                                accumScrollY += delta.y * SCROLL_VERTICAL_GAIN
-
-                                                if (isPaired && now - lastScrollSentAt >= POINTER_BATCH_INTERVAL_MS) {
-                                                    val sx = accumScrollX.roundToInt()
-                                                    val sy = accumScrollY.roundToInt()
-                                                    if (abs(sx) >= SCROLL_SEND_THRESHOLD || abs(sy) >= SCROLL_SEND_THRESHOLD) {
-                                                        accumScrollX -= sx
-                                                        accumScrollY -= sy
-                                                        lastScrollSentAt = now
-                                                        pcClient.sendRemoteInputAsync(
-                                                            Protocol.RemoteInputCommand.MouseScroll(dx = sx, dy = sy),
-                                                        )
-                                                    }
-                                                }
+                                                scroll.add(delta)
+                                                if (isPaired) scroll.sendIfDue(now)
                                             }
                                             prevCentroid = centroid
                                         }
@@ -440,13 +457,7 @@ internal fun RemoteControlScreen(
                                             )
                                         }
                                     } else if (isPaired && maxPointers >= 2 && totalDistance >= TOUCHPAD_MOVE_SLOP_PX) {
-                                        val remSx = accumScrollX.roundToInt()
-                                        val remSy = accumScrollY.roundToInt()
-                                        if (abs(remSx) >= 8 || abs(remSy) >= 8) {
-                                            pcClient.sendRemoteInputAsync(
-                                                Protocol.RemoteInputCommand.MouseScroll(dx = remSx, dy = remSy),
-                                            )
-                                        }
+                                        scroll.flush()
                                     }
 
                                     val elapsed = System.currentTimeMillis() - downTime
@@ -1168,9 +1179,7 @@ private fun PcMirrorCanvas(
                     var scrollPositioned = false
                     var prevPositions = mapOf(firstDown.id to firstDown.position)
                     var prevCentroid = firstDown.position
-                    var accumScrollX = 0f
-                    var accumScrollY = 0f
-                    var lastScrollSentAt = 0L
+                    val scroll = ScrollBatcher(pcClient)
 
                     val longPressJob = scope.launch {
                         kotlinx.coroutines.delay(450L)
@@ -1242,20 +1251,8 @@ private fun PcMirrorCanvas(
                                     }
                                     val delta = centroid - prevCentroid
                                     pressed.forEach { it.consume() }
-                                    accumScrollX += delta.x * SCROLL_HORIZONTAL_GAIN
-                                    accumScrollY += delta.y * SCROLL_VERTICAL_GAIN
-                                    if (isPaired && now - lastScrollSentAt >= POINTER_BATCH_INTERVAL_MS) {
-                                        val sx = accumScrollX.roundToInt()
-                                        val sy = accumScrollY.roundToInt()
-                                        if (abs(sx) >= SCROLL_SEND_THRESHOLD || abs(sy) >= SCROLL_SEND_THRESHOLD) {
-                                            accumScrollX -= sx
-                                            accumScrollY -= sy
-                                            lastScrollSentAt = now
-                                            pcClient.sendRemoteInputAsync(
-                                                Protocol.RemoteInputCommand.MouseScroll(dx = sx, dy = sy),
-                                            )
-                                        }
-                                    }
+                                    scroll.add(delta)
+                                    if (isPaired) scroll.sendIfDue(now)
                                 }
                                 prevCentroid = centroid
                             }

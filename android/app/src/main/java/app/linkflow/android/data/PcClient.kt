@@ -314,8 +314,7 @@ class PcClient(
                     resetDiscoveryCaches()
                     _activePcId.value = authStore.activePcId
                     onActivePcChanged()
-                    recordHistory(
-                        direction = Direction.OUTGOING,
+                    recordOutgoing(
                         kindLabel = "ペアリング",
                         title = pairRes.pcName,
                         detail = "$host とペアリングしました",
@@ -417,8 +416,7 @@ class PcClient(
         resetDiscoveryCaches()
         _activePcId.value = authStore.activePcId
         onActivePcChanged()
-        recordHistory(
-            direction = Direction.OUTGOING,
+        recordOutgoing(
             kindLabel = "ペアリング",
             title = pairRes.pcName,
             detail = "クラウド中継でペアリングしました",
@@ -835,8 +833,7 @@ class PcClient(
             origin = Protocol.ORIGIN_ANDROID,
         )
         if (sendWsText(msg)) {
-            recordHistory(
-                direction = Direction.OUTGOING,
+            recordOutgoing(
                 kindLabel = "クリップボード",
                 title = text.take(60),
                 detail = "PC へテキストを同期しました (WS)",
@@ -855,8 +852,7 @@ class PcClient(
         return postJsonToPc("/api/clipboard", restPayload).map { body ->
             val res = runCatching { Protocol.ClipboardSyncResponse.fromJson(JSONObject(body)) }.getOrNull()
             val resolvedHash = res?.hash?.takeIf { it.isNotEmpty() } ?: hash
-            recordHistory(
-                direction = Direction.OUTGOING,
+            recordOutgoing(
                 kindLabel = "クリップボード",
                 title = text.take(60),
                 detail = "PC へテキストを同期しました (REST)",
@@ -898,8 +894,7 @@ class PcClient(
                 failurePrefix = "クリップボード画像送信失敗",
             ).map { body ->
                 val resolvedHash = Protocol.ClipboardSyncResponse.fromJson(JSONObject(body)).hash.ifEmpty { hash }
-                recordHistory(
-                    direction = Direction.OUTGOING,
+                recordOutgoing(
                     kindLabel = "クリップボード",
                     title = "画像 (${pngBytes.size / 1024} KB)",
                     detail = "PC（クラウド中継）へ画像を同期しました",
@@ -938,8 +933,7 @@ class PcClient(
             if (attempt.isSuccess) {
                 authStore.addOrPromoteHost(host)
                 val resolvedHash = attempt.getOrThrow()
-                recordHistory(
-                    direction = Direction.OUTGOING,
+                recordOutgoing(
                     kindLabel = "クリップボード",
                     title = "画像 (${pngBytes.size / 1024} KB)",
                     detail = "PC ($host) へ画像を同期しました",
@@ -985,20 +979,6 @@ class PcClient(
         if (batteryLevel !in 0..100) return false
         return sendWsText(Protocol.buildDeviceStatusJson(batteryLevel = batteryLevel, isCharging = isCharging))
     }
-
-    fun sendPhoneScreenState(
-        active: Boolean,
-        width: Int = 0,
-        height: Int = 0,
-        reason: String? = null,
-    ): Boolean = sendWsText(
-        Protocol.buildPhoneScreenStateJson(
-            active = active,
-            width = width,
-            height = height,
-            reason = reason,
-        ),
-    )
 
     fun getCandidateHosts(): List<String> = collectCandidateHosts()
 
@@ -1218,16 +1198,14 @@ class PcClient(
             // 取り消されたときは失敗として記録せず、そのまま中断する
             coroutineContext.ensureActive()
             if (res.isSuccess) {
-                recordHistory(
-                    direction = Direction.OUTGOING,
+                recordOutgoing(
                     kindLabel = kind.displayLabel,
                     title = fileName,
                     detail = "PC（クラウド中継）へ送信完了",
                     success = true,
                 )
             } else {
-                recordHistory(
-                    direction = Direction.OUTGOING,
+                recordOutgoing(
                     kindLabel = kind.displayLabel,
                     title = fileName,
                     detail = res.exceptionOrNull()?.message ?: "送信失敗",
@@ -1299,8 +1277,7 @@ class PcClient(
             if (attempt.isSuccess) {
                 val res = attempt.getOrThrow()
                 authStore.addOrPromoteHost(host)
-                recordHistory(
-                    direction = Direction.OUTGOING,
+                recordOutgoing(
                     kindLabel = kind.displayLabel,
                     title = fileName,
                     detail = "PC ($host) へ送信完了",
@@ -1313,8 +1290,7 @@ class PcClient(
             }
         }
 
-        recordHistory(
-            direction = Direction.OUTGOING,
+        recordOutgoing(
             kindLabel = kind.displayLabel,
             title = fileName,
             detail = lastError?.message ?: "送信失敗",
@@ -1376,16 +1352,14 @@ class PcClient(
                     Protocol.OpenUrlResponse.fromJson(JSONObject(body))
                 }
                 if (res.isSuccess) {
-                    recordHistory(
-                        direction = Direction.OUTGOING,
+                    recordOutgoing(
                         kindLabel = "URL",
                         title = normalizedUrl,
                         detail = "PC（クラウド中継）で開きました",
                         success = true,
                     )
                 } else {
-                    recordHistory(
-                        direction = Direction.OUTGOING,
+                    recordOutgoing(
                         kindLabel = "URL",
                         title = normalizedUrl,
                         detail = res.exceptionOrNull()?.message ?: "送信失敗",
@@ -1423,8 +1397,7 @@ class PcClient(
                 if (attempt.isSuccess) {
                     val res = attempt.getOrThrow()
                     authStore.addOrPromoteHost(host)
-                    recordHistory(
-                        direction = Direction.OUTGOING,
+                    recordOutgoing(
                         kindLabel = "URL",
                         title = normalizedUrl,
                         detail = "PC ($host) で開きました",
@@ -1437,8 +1410,7 @@ class PcClient(
                 }
             }
 
-            recordHistory(
-                direction = Direction.OUTGOING,
+            recordOutgoing(
                 kindLabel = "URL",
                 title = normalizedUrl,
                 detail = lastError?.message ?: "送信失敗",
@@ -1456,6 +1428,9 @@ class PcClient(
             success = success,
         )
     }
+
+    private fun recordOutgoing(kindLabel: String, title: String, detail: String, success: Boolean) =
+        recordHistory(Direction.OUTGOING, kindLabel, title, detail, success)
 
     private fun recordHistory(
         direction: Direction,

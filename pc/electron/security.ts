@@ -88,8 +88,6 @@ export function createDefaultAppSettings(): AppSettings {
   };
 }
 
-export const DEFAULT_SETTINGS: AppSettings = createDefaultAppSettings();
-
 function normalizeSeamlessCursorTriggerMode(value: unknown): SeamlessCursorTriggerMode {
   if (value === 'hotkey_only' || value === 'edge_dwell' || value === 'edge_instant') {
     return value;
@@ -199,21 +197,6 @@ export function constantTimeEqual(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
-}
-
-/**
- * Authorization: Bearer <token> ヘッダを検証する。
- */
-export function verifyBearerHeader(
-  authHeader: string | string[] | undefined,
-  expectedToken: string | null | undefined
-): boolean {
-  if (!expectedToken || !authHeader) return false;
-  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
-  if (typeof raw !== 'string') return false;
-  const match = /^Bearer\s+([0-9a-fA-F]{64})$/.exec(raw.trim());
-  if (!match) return false;
-  return constantTimeEqual(match[1].toLowerCase(), expectedToken.toLowerCase());
 }
 
 /**

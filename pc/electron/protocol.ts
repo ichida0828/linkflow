@@ -4,7 +4,6 @@ import path from 'node:path';
 /** LinkFlow 通信プロトコル定数（Phase 1 / v1 + Phase 2 拡張） */
 export const PROTOCOL_VERSION = 1 as const;
 export const PC_SERVER_PORT = 51820;
-export const ANDROID_SERVER_PORT = 51821;
 export const MDNS_SERVICE_TYPE = 'linkflow';
 export const PAIR_TOKEN_TTL_MS = 5 * 60 * 1000; // 5分
 export const WS_KEEPALIVE_INTERVAL_MS = 15 * 1000; // 15秒
@@ -76,11 +75,6 @@ export interface UploadResponse {
   ok: boolean;
   transferId: string;
   savedPath: string;
-}
-
-/** POST /api/open-url リクエストボディ */
-export interface OpenUrlRequest {
-  url: string;
 }
 
 /** POST /api/open-url レスポンスボディ */

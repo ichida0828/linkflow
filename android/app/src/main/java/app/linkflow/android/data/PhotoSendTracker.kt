@@ -52,7 +52,7 @@ class PhotoSendTracker(private val scope: CoroutineScope) {
                 try {
                     sendMutex.withLock {
                         update(key, Status(State.SENDING, progress = null))
-                        val result = upload { p -> update(key, Status(State.SENDING, progress = p)) }
+                        val result = upload { p -> updateProgress(key, p) }
                         if (result.isSuccess) {
                             update(key, Status(State.SENT))
                         } else {
@@ -90,6 +90,15 @@ class PhotoSendTracker(private val scope: CoroutineScope) {
 
     /** 失敗した写真の数 */
     fun failedCount(): Int = _statuses.value.values.count { it.state == State.FAILED }
+
+    /** 進み具合は 1% 単位で変わったときだけ知らせる（数 KB 読むたびに画面を描き直さない） */
+    private fun updateProgress(key: String, progress: Float?) {
+        val current = _statuses.value[key]
+        if (current?.state == State.SENDING && percentOf(current.progress) == percentOf(progress)) return
+        update(key, Status(State.SENDING, progress = progress))
+    }
+
+    private fun percentOf(progress: Float?): Int? = progress?.let { (it * 100).toInt() }
 
     private fun update(key: String, status: Status) {
         synchronized(lock) { _statuses.value = _statuses.value + (key to status) }

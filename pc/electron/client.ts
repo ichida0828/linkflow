@@ -318,7 +318,7 @@ export class AndroidHttpsClient {
 
   /** POST /api/upload */
   async uploadFile(host: string, port: number, input: UploadFileInput): Promise<UploadResponse> {
-    const data = input.buffer ?? (input.filePath ? fs.readFileSync(input.filePath) : undefined);
+    const data = input.buffer ?? (input.filePath ? await fs.promises.readFile(input.filePath) : undefined);
     if (!data) {
       throw new Error('送信するファイルデータまたはパスが指定されていません。');
     }

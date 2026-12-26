@@ -19,9 +19,6 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.R
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 通知の「停止」ボタンからスマホを探すアラームを即時停止する BroadcastReceiver。
@@ -45,8 +42,9 @@ class FindPhoneRinger(private val context: Context) {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val _isRinging = MutableStateFlow(false)
-    val isRinging: StateFlow<Boolean> = _isRinging.asStateFlow()
+
+    @Volatile
+    private var ringing = false
 
     private var mediaPlayer: MediaPlayer? = null
     private var autoStopRunnable: Runnable? = null
@@ -85,7 +83,7 @@ class FindPhoneRinger(private val context: Context) {
         val stopTask = Runnable { stopRinging() }
         autoStopRunnable = stopTask
         mainHandler.postDelayed(stopTask, MAX_RING_DURATION_MS)
-        _isRinging.value = true
+        ringing = true
         return true
     }
 
@@ -95,7 +93,7 @@ class FindPhoneRinger(private val context: Context) {
         return false
     }
 
-    fun isActive(): Boolean = _isRinging.value
+    fun isActive(): Boolean = ringing
 
     private fun stopRingingInternal() {
         autoStopRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -111,7 +109,7 @@ class FindPhoneRinger(private val context: Context) {
 
         stopVibration()
         cancelNotification()
-        _isRinging.value = false
+        ringing = false
     }
 
     private fun startVibration() {

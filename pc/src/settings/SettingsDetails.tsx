@@ -34,12 +34,6 @@ export const TRIGGER_LABELS: Record<SeamlessCursorTriggerMode, string> = {
   hotkey_only: 'ホットキーのみ'
 };
 
-export const METERED_LABELS: Record<MeteredSyncMode, string> = {
-  thumbnail_only: 'サムネイルのみ',
-  full_sync: 'すべて同期',
-  manual_only: '手動のみ'
-};
-
 /* ---------- 接続の診断 ---------- */
 export const DiagnosticsView: React.FC = () => {
   const [diagRunning, setDiagRunning] = useState(false);

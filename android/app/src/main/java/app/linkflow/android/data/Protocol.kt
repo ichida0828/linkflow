@@ -895,11 +895,6 @@ object Protocol {
         put("item", item.toJson())
     }.toString()
 
-    fun buildOpenUrlJson(url: String): String = JSONObject().apply {
-        put("type", "open_url")
-        put("url", url)
-    }.toString()
-
     /** nextPingInMs は「何も通信がなければ、次はこの時間後に送る」という予告。PC が切断に早く気づくために使う */
     fun buildPingJson(
         ts: Long = System.currentTimeMillis(),

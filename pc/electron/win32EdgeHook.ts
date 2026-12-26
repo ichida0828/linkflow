@@ -1,8 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import readline from 'node:readline';
+import { spawnPowerShellScript, type WorkerProcessLike } from './powershellWorker';
 import type { SeamlessCursorSide, SeamlessCursorTriggerMode } from './protocol';
 import type { UhidMouseButton } from './scrcpyUhidClient';
 
@@ -57,20 +54,7 @@ export type Win32HookEvent =
       message: string;
     };
 
-export interface EdgeHookChildProcessLike {
-  killed?: boolean;
-  stdin: {
-    writable: boolean;
-    write(chunk: string, encoding?: BufferEncoding): boolean;
-    end(): void;
-  };
-  stdout: NodeJS.ReadableStream;
-  stderr?: NodeJS.ReadableStream | null;
-  kill(signal?: NodeJS.Signals | number): boolean;
-  on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
-  on(event: 'error', listener: (err: Error) => void): this;
-  once(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
-}
+export type EdgeHookChildProcessLike = WorkerProcessLike;
 
 export type SpawnEdgeHookRunner = () => EdgeHookChildProcessLike;
 
@@ -783,36 +767,7 @@ export function parseWin32HookEventLine(line: string): Win32HookEvent | null {
 }
 
 function defaultSpawnEdgeHook(): EdgeHookChildProcessLike {
-  const scriptPath = path.join(
-    os.tmpdir(),
-    `linkflow-edge-hook-${process.pid}-${Date.now()}.ps1`
-  );
-  // Windows PowerShell 5.1 で UTF-8 として確実に解釈されるよう BOM 付きで書き出す
-  fs.writeFileSync(scriptPath, `\uFEFF${buildWin32EdgeHookScript()}`, 'utf8');
-
-  const cleanupScriptFile = () => {
-    try {
-      if (fs.existsSync(scriptPath)) {
-        fs.unlinkSync(scriptPath);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-    {
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe']
-    }
-  ) as unknown as ChildProcessWithoutNullStreams;
-
-  child.once('exit', cleanupScriptFile);
-  child.once('error', cleanupScriptFile);
-
-  return child;
+  return spawnPowerShellScript('edge-hook', buildWin32EdgeHookScript());
 }
 
 export interface Win32EdgeHookManagerOptions {

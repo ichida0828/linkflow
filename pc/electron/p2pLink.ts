@@ -10,8 +10,6 @@ import {
 export const P2P_OPEN_TIMEOUT_MS = 10_000;
 /** 失敗したあと、同じ端末で次に試すまで空ける時間（中継につなぎ直したときは除く） */
 export const P2P_RETRY_BACKOFF_MS = 5 * 60 * 1000;
-/** 画面フレームを送るとき、送信待ちがこれを超えていたら捨てる */
-export const P2P_SCREEN_MAX_BUFFERED_BYTES = 512 * 1024;
 
 /** P2P の実体（非表示ウィンドウ内の RTCPeerConnection）へ main から頼む窓口 */
 export interface P2pHost {

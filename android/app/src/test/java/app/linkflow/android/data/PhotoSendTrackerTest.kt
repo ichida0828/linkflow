@@ -30,6 +30,21 @@ class PhotoSendTrackerTest {
     }
 
     @Test
+    fun 進み具合は1パーセント単位で変わったときだけ知らせる() = runTest {
+        val tracker = PhotoSendTracker(this)
+        val seen = mutableListOf<Float?>()
+        tracker.enqueue("a") { onProgress ->
+            for (p in listOf(0.500f, 0.501f, 0.509f, 0.52f, 1f)) {
+                onProgress(p)
+                seen += tracker.statuses.value["a"]?.progress
+            }
+            Result.success(Unit)
+        }
+        advanceUntilIdle()
+        assertEquals(listOf<Float?>(0.500f, 0.500f, 0.500f, 0.52f, 1f), seen)
+    }
+
+    @Test
     fun 失敗すると理由つきで失敗になる() = runTest {
         val tracker = PhotoSendTracker(this)
         tracker.enqueue("a") { Result.failure<Unit>(IOException("つながりません")) }
