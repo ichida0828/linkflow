@@ -37,6 +37,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -60,6 +61,9 @@ private const val RELAY_LASER_MERGE_MS = 16L
 
 /** 中継に回れるペアリングで、直接の接続を待つ時間（すぐ中継に回すため短くする） */
 private const val DIRECT_PAIR_CONNECT_TIMEOUT_MS = 3_000L
+
+/** ノックを受けたとき、直結の WebSocket の返事を待つ時間 */
+private const val DIRECT_WS_PONG_TIMEOUT_MS = 3_000L
 
 /**
  * 送信するデータを読んだ分だけ進み具合を知らせる入力。
@@ -121,6 +125,10 @@ class PcClient(
     /** WebRTC P2P の実体を作る（null なら P2P は使わない）。中継につながったあとに、直接つなげるか試す */
     private val p2pHostFactory: ((P2pHostEvents) -> P2pHost)? = null,
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
+    /** 中継・P2P の間に、次に LAN を試し直すまでの時間（引数は何回目か） */
+    private val lanRetryIntervalProvider: (Int) -> Long = { attempt ->
+        BatteryOptimizationPolicy.resolveLanRetryIntervalMs(powerProfileProvider(), attempt)
+    },
 ) {
 
     enum class ConnectionStatus(val displayLabel: String) {
@@ -187,6 +195,7 @@ class PcClient(
     private var relayLaserAccumDy = 0f
     private var relayLaserFlushJob: Job? = null
     private var promoteJob: Job? = null
+    private var lanRetryJob: Job? = null
     private var directCheckJob: Job? = null
 
     private val mdnsHosts = LinkedHashSet<String>()
@@ -199,6 +208,9 @@ class PcClient(
 
     @Volatile
     private var lastDirectWsActivityMs: Long = 0L
+
+    /** 直結の WebSocket で受け取ったメッセージの数（返事が来たかどうかの判定用） */
+    private val directWsInboundCount = AtomicLong()
 
     @Volatile
     private var lastDirectDiscoveryAtMs: Long = 0L
@@ -517,6 +529,8 @@ class PcClient(
         connectionLoopJob = null
         promoteJob?.cancel()
         promoteJob = null
+        lanRetryJob?.cancel()
+        lanRetryJob = null
         directCheckJob?.cancel()
         directCheckJob = null
         pendingPromotedDirectHost = null
@@ -620,7 +634,11 @@ class PcClient(
 
     fun onPowerProfileChanged() {
         directPingWakeSignal.trySend(Unit)
-        activeRelayClient?.notifyPowerProfileChanged()
+        activeRelayClient?.let { relay ->
+            relay.notifyPowerProfileChanged()
+            // 画面を点けたら、長くしていた間隔を待たずに LAN を試し直す
+            if (powerProfileProvider().isInteractive && relay.isPeerOnline()) startLanRetry(relay)
+        }
     }
 
     fun onRelaySettingsChanged() {
@@ -706,6 +724,26 @@ class PcClient(
         }
     }
 
+    /**
+     * 直結の WebSocket に ping を送り、返事がなければつなぎ直す。
+     * スリープ中に PC 側だけが接続を閉じると、スマートフォンはしばらく気づけないため、ノックを受けたときに確かめる。
+     */
+    private fun reconnectIfDirectSocketIsDead() {
+        val webSocket = activeWebSocket ?: return
+        directCheckJob?.cancel()
+        directCheckJob = scope.launch {
+            val before = directWsInboundCount.get()
+            val nowMs = System.currentTimeMillis()
+            val intervalMs = BatteryOptimizationPolicy.resolveDirectWsPingIntervalMs(powerProfileProvider())
+            val answered = webSocket.send(Protocol.buildPingJson(nowMs, intervalMs)) &&
+                withTimeoutOrNull(DIRECT_WS_PONG_TIMEOUT_MS) {
+                    while (directWsInboundCount.get() == before) delay(50L)
+                    true
+                } == true
+            if (!answered && isActive && activeWebSocket === webSocket) reconnectNow()
+        }
+    }
+
     fun onMdnsHostFound(host: String, port: Int, pcId: String?) {
         val expectedPcId = authStore.pcId
         val trimmed = host.trim()
@@ -778,6 +816,9 @@ class PcClient(
         }
         if (activeRelayClient != null || _connectionState.value.transport.viaRelayTunnel) {
             tryPromoteDirectFromRelay(discovered)
+        } else if (activeWebSocket != null && _connectionState.value.status == ConnectionStatus.CONNECTED) {
+            // PC は直結中も定期的にノックしてくる。生きている接続は切らず、返事がないときだけつなぎ直す
+            reconnectIfDirectSocketIsDead()
         } else {
             reconnectNow()
         }
@@ -797,6 +838,7 @@ class PcClient(
         val msg = Protocol.buildNetworkStatusJson(
             transport = transport,
             isMetered = authStore.effectiveMeteredForPc(snapshot.isMetered),
+            lanIps = if (isRelay) snapshot.directIps else emptyList(),
         )
         sendWsText(msg)
     }
@@ -1523,6 +1565,7 @@ class PcClient(
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     lastDirectWsActivityMs = System.currentTimeMillis()
+                    directWsInboundCount.incrementAndGet()
                     handleInboundWsText(text) { reply -> webSocket.send(reply) }
                 }
 
@@ -1590,8 +1633,10 @@ class PcClient(
                             transport = Protocol.TransportType.RELAY,
                             isMetered = authStore.effectiveMeteredForPc(snapshot.isMetered),
                             androidPort = Protocol.ANDROID_PORT,
+                            lanIps = snapshot.directIps,
                         ),
                     )
+                    startLanRetry(client)
                     batteryStatusProvider()?.takeIf { it.isValid }?.let { status ->
                         client.sendWsJson(
                             Protocol.buildDeviceStatusJson(
@@ -1644,6 +1689,7 @@ class PcClient(
                 )
             }
             flushRelayMouseMoveLocked()
+            lanRetryJob?.cancel()
             if (activeRelayClient === client) {
                 activeRelayClient = null
             }
@@ -1670,6 +1716,24 @@ class PcClient(
         if (pendingPromotedDirectHost != null) return true
         val ts = lastDirectDiscoveryAtMs
         return ts > 0L && (nowMs - ts) in 0L..BatteryOptimizationPolicy.DIRECT_DISCOVERY_FRESH_MS
+    }
+
+    /**
+     * 中継・P2P の間、Wi-Fi などにつながっていれば、間隔を空けながら LAN を試し直す。
+     * ネットワークの変化や PC の発見を一度逃すと、同じ Wi-Fi にいても P2P のまま戻れなかったため。
+     */
+    private fun startLanRetry(client: RelayClient) {
+        lanRetryJob?.cancel()
+        lanRetryJob = scope.launch {
+            var attempt = 0
+            while (isActive) {
+                delay(lanRetryIntervalProvider(attempt++))
+                if (activeRelayClient !== client) return@launch
+                // PC 画面を見ている間は、切り替えで映像を止めないよう見送る
+                if (relayScreenFrameListener != null) continue
+                if (networkMonitor.refresh().hasLocalDirectInterface) tryPromoteDirectFromRelay()
+            }
+        }
     }
 
     private fun tryPromoteDirectFromRelay(priorityHosts: List<String> = emptyList()) {
@@ -1700,6 +1764,9 @@ class PcClient(
                     probeClient.newCall(req).execute().use { it.isSuccessful }
                 }.getOrDefault(false)
                 if (reachable) {
+                    // ファイルの送受信中に中継を閉じると失敗するので、終わるまで待つ
+                    while (activeRelayClient?.hasActiveTransfers() == true) delay(500L)
+                    if (activeRelayClient == null) return@launch
                     authStore.addOrPromoteHost(host)
                     pendingPromotedDirectHost = host
                     lastDirectDiscoveryAtMs = System.currentTimeMillis()

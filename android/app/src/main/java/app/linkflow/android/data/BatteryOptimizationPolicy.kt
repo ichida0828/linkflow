@@ -22,6 +22,10 @@ object BatteryOptimizationPolicy {
     private const val DIRECT_WS_PING_ACTIVE_MS = 15_000L
     private const val DIRECT_WS_PING_IDLE_MS = 35_000L
 
+    /** 中継・P2P の間に LAN を試し直す間隔。だんだん延ばし、最後の値を繰り返す */
+    private val LAN_RETRY_ACTIVE_MS = longArrayOf(15_000L, 30_000L, 60_000L, 120_000L, 300_000L)
+    private const val LAN_RETRY_IDLE_MS = 600_000L
+
     private const val BATTERY_CRITICAL_THRESHOLD = 20
     private const val BATTERY_IDLE_STEP_PERCENT = 5
 
@@ -41,6 +45,14 @@ object BatteryOptimizationPolicy {
             DIRECT_WS_PING_ACTIVE_MS
         } else {
             DIRECT_WS_PING_IDLE_MS
+        }
+
+    /** 中継・P2P の間に、次に LAN を試すまでの時間。画面が消えている間と省電力中は長くする */
+    fun resolveLanRetryIntervalMs(profile: PowerProfile, attempt: Int): Long =
+        if (profile.isInteractive && !profile.isPowerSaveMode) {
+            LAN_RETRY_ACTIVE_MS[attempt.coerceIn(0, LAN_RETRY_ACTIVE_MS.lastIndex)]
+        } else {
+            LAN_RETRY_IDLE_MS
         }
 
     fun shouldSendIdlePing(lastActivityMs: Long, nowMs: Long, intervalMs: Long): Boolean =

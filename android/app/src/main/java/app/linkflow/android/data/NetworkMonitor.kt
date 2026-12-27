@@ -2,6 +2,7 @@ package app.linkflow.android.data
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,8 @@ class NetworkMonitor(private val context: Context) {
         val hasCellular: Boolean = false,
         val localLanIps: List<String> = emptyList(),
         val hasLocalDirectInterface: Boolean = false,
+        /** Wi-Fi・テザリングなど、モバイル回線以外の IPv4。中継・P2P の間に PC へ伝える（学内 LAN などのグローバル IP も含む） */
+        val directIps: List<String> = emptyList(),
     )
 
     private val connectivityManager =
@@ -46,6 +49,11 @@ class NetworkMonitor(private val context: Context) {
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
+                refreshAndNotify()
+            }
+
+            // 同じ Wi-Fi のまま IP だけが変わったときも気づけるようにする
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                 refreshAndNotify()
             }
 
@@ -100,16 +108,19 @@ class NetworkMonitor(private val context: Context) {
             hasCellular = hasCellular,
             localLanIps = interfaceSnapshot.lanIps,
             hasLocalDirectInterface = isWifi || interfaceSnapshot.hasNonCellularSiteLocal,
+            directIps = interfaceSnapshot.directIps,
         )
     }
 
     private data class InterfaceSnapshot(
         val lanIps: List<String>,
         val hasNonCellularSiteLocal: Boolean,
+        val directIps: List<String> = emptyList(),
     )
 
     private fun collectInterfaceSnapshot(): InterfaceSnapshot = runCatching {
         val lanIps = LinkedHashSet<String>()
+        val directIps = LinkedHashSet<String>()
         var hasNonCellularSiteLocal = false
         val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         for (iface in ifaces) {
@@ -117,6 +128,9 @@ class NetworkMonitor(private val context: Context) {
             if (!active) continue
             val isCell = isCellularInterfaceName(iface.name.orEmpty())
             for (addr in iface.inetAddresses.toList()) {
+                if (!isCell && addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                    addr.hostAddress?.let { directIps.add(it) }
+                }
                 if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
                     addr.hostAddress?.let { lanIps.add(it) }
                     if (!isCell) {
@@ -125,7 +139,11 @@ class NetworkMonitor(private val context: Context) {
                 }
             }
         }
-        InterfaceSnapshot(lanIps = lanIps.toList(), hasNonCellularSiteLocal = hasNonCellularSiteLocal)
+        InterfaceSnapshot(
+            lanIps = lanIps.toList(),
+            hasNonCellularSiteLocal = hasNonCellularSiteLocal,
+            directIps = directIps.toList(),
+        )
     }.getOrDefault(InterfaceSnapshot(lanIps = emptyList(), hasNonCellularSiteLocal = false))
 
     companion object {

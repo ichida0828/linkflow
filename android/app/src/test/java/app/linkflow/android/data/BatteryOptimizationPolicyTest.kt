@@ -45,6 +45,17 @@ class BatteryOptimizationPolicyTest {
     }
 
     @Test
+    fun resolveLanRetryIntervalMs_だんだん延ばし_画面が消えている間と省電力中は長くする() {
+        val active = PowerProfile(isInteractive = true, isPowerSaveMode = false)
+        assertEquals(
+            listOf(15_000L, 30_000L, 60_000L, 120_000L, 300_000L, 300_000L),
+            (0..5).map { BatteryOptimizationPolicy.resolveLanRetryIntervalMs(active, it) },
+        )
+        assertEquals(600_000L, BatteryOptimizationPolicy.resolveLanRetryIntervalMs(active.copy(isInteractive = false), 0))
+        assertEquals(600_000L, BatteryOptimizationPolicy.resolveLanRetryIntervalMs(active.copy(isPowerSaveMode = true), 0))
+    }
+
+    @Test
     fun shouldSendIdlePing_直近通信が間隔未満ならスキップする() {
         assertFalse(BatteryOptimizationPolicy.shouldSendIdlePing(lastActivityMs = 10_000L, nowMs = 24_999L, intervalMs = 15_000L))
         assertTrue(BatteryOptimizationPolicy.shouldSendIdlePing(lastActivityMs = 10_000L, nowMs = 25_000L, intervalMs = 15_000L))

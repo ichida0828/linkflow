@@ -44,6 +44,36 @@ export function parseIpv4Octets(ip: string): [number, number, number, number] | 
   return octets;
 }
 
+/** スマートフォンが伝えてくる IP のうち、調べる数の上限 */
+const MAX_REPORTED_LAN_IPS = 8;
+
+/**
+ * スマートフォンが伝えてきた IP の中から、この PC と同じサブネットにあるものを 1 つ選ぶ（無ければ null）。
+ * 別の Wi-Fi にいるときの IP へ無駄にノックしないため、サブネットが合うものだけを使う。
+ */
+export function pickSameSubnetIp(
+  reported: unknown,
+  interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()
+): string | null {
+  if (!Array.isArray(reported)) return null;
+  const toInt = (o: readonly number[]) => ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+  const locals: Array<{ addr: number; mask: number }> = [];
+  for (const info of Object.values(interfaces).flatMap((entries) => entries ?? [])) {
+    if (info.family !== 'IPv4' || info.internal || info.address.startsWith('169.254.')) continue;
+    const addr = parseIpv4Octets(info.address);
+    const mask = parseIpv4Octets(info.netmask ?? '');
+    if (addr && mask && toInt(mask) !== 0) locals.push({ addr: toInt(addr), mask: toInt(mask) });
+  }
+  for (const value of reported.slice(0, MAX_REPORTED_LAN_IPS)) {
+    if (typeof value !== 'string') continue;
+    const octets = parseIpv4Octets(value);
+    if (!octets) continue;
+    const ip = toInt(octets);
+    if (locals.some((l) => ip !== l.addr && (ip & l.mask) === (l.addr & l.mask))) return octets.join('.');
+  }
+  return null;
+}
+
 /**
  * os.networkInterfaces() 相当のマップから LAN IPv4 一覧を抽出する。
  */
@@ -546,6 +576,27 @@ export class DiscoveryManager {
     }
     const task = deviceId ? this.knockDevice(deviceId, this.knockPort) : this.knockOnce(this.knockPort);
     void task.finally(() => this.scheduleNextKnock());
+  }
+
+  /**
+   * 中継・P2P でつながっているスマートフォンが、今の IP を伝えてきたとき。
+   * この PC と同じ LAN にいれば、覚えている IP を直してすぐノックし、直結に戻す。
+   * （IP は直結したときにしか覚え直さないため、これが無いと古い IP を探し続けて P2P のまま戻れなかった）
+   */
+  applyReportedLanIps(
+    deviceId: string,
+    reported: unknown,
+    interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>
+  ): boolean {
+    const ip = pickSameSubnetIp(reported, interfaces);
+    if (!ip) return false;
+    const device = this.listDevices().find((d) => d.deviceId === deviceId);
+    if (!device) return false;
+    if (device.lastLanIp !== ip) {
+      this.security.updatePairedDeviceNetwork({ lastLanIp: ip }, deviceId);
+    }
+    this.kick(deviceId);
+    return true;
   }
 
   /** スリープ時などにノックタイマーを一時停止する（mDNS や稼働状態自体は維持）。 */

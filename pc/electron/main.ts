@@ -429,15 +429,17 @@ class LinkFlowAppController {
           // 切断後の復旧を早めるため、その端末だけ即ノックして間隔を 15 秒に戻す
           this.discovery.kick(session.deviceId);
         },
-        onWsHello: (msg, _remoteIp, deviceId) => {
+        onWsHello: (msg, remoteIp, deviceId) => {
           const session = this.sessionFor(deviceId);
           if (!session) return;
           session.applyHello(msg, this.server.hasActiveWsClientFor(session.deviceId));
+          this.returnToLanIfPossible(session, msg.lanIps, remoteIp);
           this.broadcastState();
         },
-        onWsNetworkStatus: (msg, _remoteIp, deviceId) => {
+        onWsNetworkStatus: (msg, remoteIp, deviceId) => {
           const session = this.sessionFor(deviceId);
           if (!session) return;
+          this.returnToLanIfPossible(session, msg.lanIps, remoteIp);
           if (session.applyNetworkStatus(msg)) {
             this.broadcastState();
           }
@@ -664,6 +666,12 @@ class LinkFlowAppController {
   private sessionFor(deviceId?: string | null): DeviceSession | null {
     if (deviceId) return this.sessions.get(deviceId) ?? null;
     return this.getActiveSession();
+  }
+
+  /** 中継・P2P の端末が今の IP を伝えてきて、同じ LAN にいるなら、直結へ戻すためにすぐ呼びかける */
+  private returnToLanIfPossible(session: DeviceSession, lanIps: unknown, remoteIp: string | null): void {
+    if (remoteIp !== RELAY_VIRTUAL_HOST) return;
+    this.discovery.applyReportedLanIps(session.deviceId, lanIps);
   }
 
   /** 端末から何か届いたときに、最終受信時刻を更新する */

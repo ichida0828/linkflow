@@ -872,6 +872,7 @@ object Protocol {
         transport: TransportType,
         isMetered: Boolean,
         androidPort: Int = ANDROID_PORT,
+        lanIps: List<String> = emptyList(),
     ): String = JSONObject().apply {
         put("type", "hello")
         put("deviceId", deviceId)
@@ -879,15 +880,19 @@ object Protocol {
         put("transport", transport.wireValue)
         put("isMetered", isMetered)
         put("androidPort", androidPort)
+        if (lanIps.isNotEmpty()) put("lanIps", JSONArray(lanIps))
     }.toString()
 
+    /** lanIps は中継・P2P の間だけ入れる。PC が同じ LAN にいると分かれば、直結へ戻すために呼びかけてくる */
     fun buildNetworkStatusJson(
         transport: TransportType,
         isMetered: Boolean,
+        lanIps: List<String> = emptyList(),
     ): String = JSONObject().apply {
         put("type", "network_status")
         put("transport", transport.wireValue)
         put("isMetered", isMetered)
+        if (lanIps.isNotEmpty()) put("lanIps", JSONArray(lanIps))
     }.toString()
 
     fun buildPhotoAddedJson(item: PhotoItem): String = JSONObject().apply {

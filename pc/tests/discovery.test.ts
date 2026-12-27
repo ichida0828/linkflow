@@ -1,8 +1,10 @@
 import type os from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildAndroidHostCandidates,
+  DiscoveryManager,
   extractLocalNetworkInfo,
+  pickSameSubnetIp,
   parseWifiGatewayFromIpconfig,
   decodeConsoleOutput
 } from '../electron/discovery';
@@ -116,5 +118,62 @@ describe('decodeConsoleOutput', () => {
   it('UTF-8 の出力はそのまま返す', () => {
     const text = 'Default Gateway . . . : 172.20.10.1';
     expect(decodeConsoleOutput(Buffer.from(text, 'utf8'))).toBe(text);
+  });
+});
+
+describe('discovery: 中継・P2P の端末が伝えてきた IP で LAN に戻す', () => {
+  const interfaces = {
+    Loopback: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', internal: true }],
+    'Wi-Fi': [{ address: '192.168.10.111', netmask: '255.255.255.0', family: 'IPv4', internal: false }]
+  } as unknown as NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+
+  it('この PC と同じサブネットの IP だけを選ぶ', () => {
+    expect(pickSameSubnetIp(['10.0.0.5', '192.168.10.109'], interfaces)).toBe('192.168.10.109');
+    expect(pickSameSubnetIp(['192.168.11.4'], interfaces)).toBeNull();
+    // PC 自身・ループバック・壊れた値は使わない
+    expect(pickSameSubnetIp(['192.168.10.111', '127.0.0.1', 'x', 5, '192.168.10.999'], interfaces)).toBeNull();
+    expect(pickSameSubnetIp(undefined, interfaces)).toBeNull();
+    expect(pickSameSubnetIp('192.168.10.109', interfaces)).toBeNull();
+  });
+
+  it('古い IP を覚えていても、伝えられた IP へすぐノックする', async () => {
+    const device = { deviceId: 'device-1', androidPort: 51821, lastLanIp: '192.168.11.4' };
+    const update = vi.fn((patch: { lastLanIp?: string | null }) => Object.assign(device, patch));
+    const knocked: string[] = [];
+    const client = {
+      knock: async (host: string) => {
+        knocked.push(host);
+        return { ok: host === '192.168.10.109' };
+      }
+    };
+    const dm = new DiscoveryManager(
+      {
+        getPairedDevice: () => device,
+        getPairedDevices: () => [device],
+        updatePairedDeviceNetwork: update
+      } as never,
+      () => client as never,
+      {},
+      { gatewayDetector: async () => null }
+    );
+    // mDNS などを動かさずに、探索中の状態だけを作る
+    (dm as unknown as { running: boolean }).running = true;
+    try {
+      // 別の Wi-Fi の IP なら何もしない
+      expect(dm.applyReportedLanIps('device-1', ['192.168.50.2'], interfaces)).toBe(false);
+      expect(dm.applyReportedLanIps('unknown', ['192.168.10.109'], interfaces)).toBe(false);
+      expect(update).not.toHaveBeenCalled();
+
+      expect(dm.applyReportedLanIps('device-1', ['192.168.10.109'], interfaces)).toBe(true);
+      expect(update).toHaveBeenCalledWith({ lastLanIp: '192.168.10.109' }, 'device-1');
+      await vi.waitFor(() => expect(dm.getNetworkSnapshot('device-1').androidReachable).toBe(true));
+      expect(knocked).toEqual(['192.168.10.109']);
+
+      // 同じ IP なら保存し直さない
+      dm.applyReportedLanIps('device-1', ['192.168.10.109'], interfaces);
+      expect(update).toHaveBeenCalledTimes(1);
+    } finally {
+      dm.stop();
+    }
   });
 });

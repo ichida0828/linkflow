@@ -231,6 +231,9 @@ class RelayClient(
     private var cachedLocalFingerprint: String? = null
     private var cachedLocalClient: OkHttpClient? = null
 
+    /** 中継・P2P でファイルなどを送受信している最中か（途中で経路を切り替えないため） */
+    fun hasActiveTransfers(): Boolean = outboundHttpMap.isNotEmpty() || inboundHttpMap.isNotEmpty()
+
     /** 相手がオンラインで、かつ E2E ハンドシェイクが完了している（= 通信可能）か */
     fun isPeerOnline(): Boolean = currentStatus.peerOnline && activeWebSocket != null
 

@@ -29,6 +29,19 @@ class TransportTypeP2pTest {
     }
 
     @Test
+    fun 今のIPは渡したときだけ入る() {
+        val status = JSONObject(
+            Protocol.buildNetworkStatusJson(Protocol.TransportType.P2P, isMetered = false, lanIps = listOf("192.168.0.5")),
+        )
+        assertEquals("192.168.0.5", status.getJSONArray("lanIps").getString(0))
+        val hello = JSONObject(
+            Protocol.buildHelloJson("dev", "Phone", Protocol.TransportType.RELAY, isMetered = false, lanIps = listOf("192.168.0.5")),
+        )
+        assertEquals(1, hello.getJSONArray("lanIps").length())
+        assertFalse(JSONObject(Protocol.buildNetworkStatusJson(Protocol.TransportType.LAN, false)).has("lanIps"))
+    }
+
+    @Test
     fun 経路の判定_中継でP2Pが開いていればp2p() {
         assertEquals(
             Protocol.TransportType.P2P,

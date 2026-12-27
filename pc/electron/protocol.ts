@@ -109,6 +109,8 @@ export interface WsHelloMessage {
   isMetered: boolean;
   androidPort: number;
   tailscaleIp?: string | null;
+  /** スマートフォンの今の IPv4（Wi-Fi など）。中継・P2P でつながっている間だけ入る。同じ LAN に戻すために使う */
+  lanIps?: string[];
 }
 
 export interface WsNetworkStatusMessage {
@@ -116,6 +118,8 @@ export interface WsNetworkStatusMessage {
   transport: TransportType;
   isMetered: boolean;
   tailscaleIp?: string | null;
+  /** スマートフォンの今の IPv4（Wi-Fi など）。中継・P2P でつながっている間だけ入る。同じ LAN に戻すために使う */
+  lanIps?: string[];
 }
 
 export interface WsPhotoAddedMessage {
