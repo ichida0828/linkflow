@@ -7,9 +7,9 @@ import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,6 +90,7 @@ internal fun PresentationSection(
     var sensitivityDeg by remember { mutableFloatStateOf(settings.sensitivityDeg) }
     var showKeySettings by remember { mutableStateOf(false) }
     var overlayEnabled by remember { mutableStateOf(settings.overlayEnabled) }
+    var quietNotifications by remember { mutableStateOf(settings.quietNotifications) }
     val context = LocalContext.current
     // 設定から戻ってきたら許可の状態を読み直す
     var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
@@ -306,34 +307,34 @@ internal fun PresentationSection(
             }
         }
 
+        // 発表中は PC に LinkFlow の通知を出さない
+        LfCard {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SwitchRow(text = "発表中は PC の通知を止める", checked = quietNotifications) {
+                    quietNotifications = it
+                    controller.setQuietNotifications(it)
+                }
+                Text(
+                    text = "この画面を開いている間と、別のアプリの上のボタンで操作している間、PC に LinkFlow の通知を出しません。" +
+                        "スマホの通知と、PC のほかのアプリの通知は止まりません",
+                    fontSize = 12.sp,
+                    color = extra.mute,
+                )
+            }
+        }
+
         // 別のアプリの上に操作ボタンを重ねる
         LfCard {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Switch) {
-                            overlayEnabled = !overlayEnabled
-                            settings.overlayEnabled = overlayEnabled
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(text = "別のアプリの上にボタンを表示する", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = overlayEnabled,
-                        onCheckedChange = null,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary,
-                            uncheckedThumbColor = Color.White,
-                            uncheckedTrackColor = extra.off,
-                            uncheckedBorderColor = Color.Transparent,
-                        ),
-                    )
+                SwitchRow(text = "別のアプリの上にボタンを表示する", checked = overlayEnabled) {
+                    overlayEnabled = it
+                    settings.overlayEnabled = it
                 }
                 Text(
                     text = "この画面を開いたまま原稿などのアプリに移ると、画面の端に操作ボタンが出ます。" +
@@ -490,5 +491,30 @@ private fun KeyBindingRow(
                 }
             }
         }
+    }
+}
+
+/** 行のどこを押しても切り替わる、文字とスイッチの行 */
+@Composable
+private fun SwitchRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(text = text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = LinkFlowTheme.extra.off,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
     }
 }

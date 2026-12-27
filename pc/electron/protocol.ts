@@ -356,6 +356,12 @@ export interface DeviceStatusMessage {
   ts: number;
 }
 
+/** 発表モードの開始・終了（WS: Android -> PC）。発表中は PC に通知を出さない。開いている間は 1 分ごとに再送される */
+export interface PresentationStateMessage {
+  type: 'presentation_state';
+  active: boolean;
+}
+
 /** Phase 2: スマホを鳴らして探す（WS: PC -> Android） */
 export interface FindPhoneMessage {
   type: 'find_phone';
@@ -434,6 +440,7 @@ export type WsMessage =
   | RemoteInputWsMessage
   | RemoteInputErrorMessage
   | DeviceStatusMessage
+  | PresentationStateMessage
   | FindPhoneMessage
   | PhoneScreenControlMessage
   | PhoneScreenStateMessage

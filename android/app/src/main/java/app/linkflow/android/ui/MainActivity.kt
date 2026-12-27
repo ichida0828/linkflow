@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // 先に「見えている」にして、裏の操作から戻る瞬間に PC の通知が戻らないようにする
+        app.presentationController.setAppVisible(true)
         // 戻ってきたら重ねたボタンを消し、ポインターが出ていれば止めて画面側の操作に戻す
         app.presentationController.stopBackground()
     }
@@ -103,6 +105,7 @@ class MainActivity : ComponentActivity() {
         // それ以外（別の画面・設定 OFF・未許可・サービス OFF・画面回転）は今までどおりセンサーを解除してポインターを止める
         val startedBackground = !isChangingConfigurations && app.startPresentationBackground()
         if (!startedBackground) app.presentationController.forceStop()
+        app.presentationController.setAppVisible(false)
     }
 
     override fun onNewIntent(intent: Intent) {

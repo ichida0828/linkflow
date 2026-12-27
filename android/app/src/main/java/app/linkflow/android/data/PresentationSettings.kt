@@ -22,6 +22,7 @@ class PresentationSettings(
         private const val KEY_DISPLAY = "display_target"
         private const val KEY_SENSITIVITY_DEG = "sensitivity_deg"
         private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        private const val KEY_QUIET_NOTIFICATIONS = "quiet_notifications"
         private const val KEY_OVERLAY_Y = "overlay_y_fraction"
         private const val KEY_OVERLAY_LEFT = "overlay_on_left"
         const val DISPLAY_EXTERNAL = "external"
@@ -66,6 +67,11 @@ class PresentationSettings(
     var overlayEnabled: Boolean
         get() = prefs.getBoolean(KEY_OVERLAY_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, value).apply()
+
+    /** 発表の画面を開いている間、PC に LinkFlow の通知を出さないか（既定 ON） */
+    var quietNotifications: Boolean
+        get() = prefs.getBoolean(KEY_QUIET_NOTIFICATIONS, true)
+        set(value) = prefs.edit().putBoolean(KEY_QUIET_NOTIFICATIONS, value).apply()
 
     /** 重ねたボタンの高さ（画面の高さに対する割合 0〜1） */
     var overlayYFraction: Float

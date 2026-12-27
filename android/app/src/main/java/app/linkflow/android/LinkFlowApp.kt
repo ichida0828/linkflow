@@ -160,6 +160,7 @@ class LinkFlowApp : Application() {
                 ({ handler.removeCallbacks(task) })
             },
             clock = { android.os.SystemClock.uptimeMillis() },
+            onQuietChange = { pcClient.setPresentationQuiet(it) },
         )
     }
 

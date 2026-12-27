@@ -129,6 +129,8 @@ class PcClient(
     private val lanRetryIntervalProvider: (Int) -> Long = { attempt ->
         BatteryOptimizationPolicy.resolveLanRetryIntervalMs(powerProfileProvider(), attempt)
     },
+    /** 発表モード中に、PC へ「発表中」を送り直す間隔 */
+    private val presentationQuietResendMs: Long = 60_000L,
 ) {
 
     enum class ConnectionStatus(val displayLabel: String) {
@@ -1022,6 +1024,33 @@ class PcClient(
         return sendWsText(Protocol.buildDeviceStatusJson(batteryLevel = batteryLevel, isCharging = isCharging))
     }
 
+    /** 発表モード中（PC の通知を止めている）か。つなぎ直したときに PC へ伝え直す */
+    @Volatile
+    private var presentationQuiet = false
+    private var presentationQuietJob: Job? = null
+    private val presentationQuietLock = Any()
+
+    /**
+     * 発表モードの開始・終了を PC へ知らせる。PC は最後の知らせから 3 分で通知を元に戻すので、
+     * 発表中は 1 分ごとに送り直す（アプリが落ちても PC の通知が止まったままにならない）。
+     */
+    fun setPresentationQuiet(active: Boolean) {
+        synchronized(presentationQuietLock) {
+            if (presentationQuiet == active) return
+            presentationQuiet = active
+            presentationQuietJob?.cancel()
+            presentationQuietJob = scope.launch {
+                do {
+                    // 開始と終了が続いても古い状態が後から届かないよう、送る瞬間の状態を順番に送る
+                    synchronized(presentationQuietLock) {
+                        sendWsText(Protocol.buildPresentationStateJson(presentationQuiet))
+                    }
+                    delay(presentationQuietResendMs)
+                } while (presentationQuiet)
+            }
+        }
+    }
+
     fun getCandidateHosts(): List<String> = collectCandidateHosts()
 
     /**
@@ -1532,6 +1561,7 @@ class PcClient(
                             androidPort = Protocol.ANDROID_PORT,
                         ),
                     )
+                    if (presentationQuiet) webSocket.send(Protocol.buildPresentationStateJson(true))
                     batteryStatusProvider()?.takeIf { it.isValid }?.let { status ->
                         webSocket.send(
                             Protocol.buildDeviceStatusJson(
@@ -1637,6 +1667,7 @@ class PcClient(
                         ),
                     )
                     startLanRetry(client)
+                    if (presentationQuiet) client.sendWsJson(Protocol.buildPresentationStateJson(true))
                     batteryStatusProvider()?.takeIf { it.isValid }?.let { status ->
                         client.sendWsJson(
                             Protocol.buildDeviceStatusJson(

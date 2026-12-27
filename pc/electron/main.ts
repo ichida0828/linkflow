@@ -55,6 +55,7 @@ import {
   type TransferKind
 } from './protocol';
 import { PcScreenStreamer } from './pcScreenStreamer';
+import { PresentationQuiet } from './presentationQuiet';
 import { LruCache, mapWithConcurrency } from './photoThumbCache';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
@@ -70,7 +71,7 @@ import { LinkFlowServer } from './server';
 import { canUsePairingRelay, PairingRelayManager } from './pairingRelay';
 import { RelayTunnelClient } from './relayTunnel';
 import { isRunnableFile } from './runnableFile';
-import { formatTimestampPrefix, TransferManager } from './transfer';
+import { defaultShowNotification, formatTimestampPrefix, TransferManager } from './transfer';
 import {
   APP_USER_MODEL_ID,
   buildLoginItemSettings,
@@ -132,7 +133,11 @@ function guessTransferKind(fileName: string): TransferKind {
   return 'file';
 }
 
+/** スマホが発表モードの間は true になり、PC の通知（ポップアップ）を出さない */
+const presentationQuiet = new PresentationQuiet();
+
 function notifySimple(title: string, body: string): void {
+  if (presentationQuiet.isQuiet()) return;
   try {
     if (Notification.isSupported()) {
       new Notification({ title, body }).show();
@@ -238,7 +243,11 @@ class LinkFlowAppController {
       }
     });
 
-    this.transfer = new TransferManager(() => this.security.getSettings());
+    this.transfer = new TransferManager(() => this.security.getSettings(), {
+      showNotification: (title, body, onClickPath) => {
+        if (!presentationQuiet.isQuiet()) defaultShowNotification(title, body, onClickPath);
+      }
+    });
 
     this.clipboardSync = new ClipboardSyncManager(
       {
@@ -484,6 +493,10 @@ class LinkFlowAppController {
             this.updateTrayTooltip();
             this.broadcastState();
           }
+        },
+        onPresentationState: (active, deviceId) => {
+          this.touchSession(deviceId);
+          presentationQuiet.update(deviceId, active);
         },
         onRemoteInput: async (cmd, deviceId) => {
           this.touchSession(deviceId);
@@ -1616,6 +1629,7 @@ class LinkFlowAppController {
         await this.seamlessCursor.stopStandby('unpaired');
       }
       this.security.removePairedDevice(targetId);
+      presentationQuiet.update(targetId, false);
       this.syncSessionsFromPaired();
       this.thumbCache.clear();
       if (this.security.getPairedDevices().length === 0) {

@@ -41,7 +41,7 @@ function defaultCopyImageToClipboard(filePath: string): boolean {
   }
 }
 
-function defaultShowNotification(title: string, body: string, onClickPath: string): void {
+export function defaultShowNotification(title: string, body: string, onClickPath: string): void {
   try {
     if (!process.versions?.electron) return;
     // eslint-disable-next-line @typescript-eslint/no-var-requires

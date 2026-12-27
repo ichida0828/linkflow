@@ -971,6 +971,12 @@ object Protocol {
         ts = ts,
     ).toJson().toString()
 
+    /** 発表モードの開始・終了。発表中は PC が通知を出さない */
+    fun buildPresentationStateJson(active: Boolean): String = JSONObject().apply {
+        put("type", "presentation_state")
+        put("active", active)
+    }.toString()
+
     fun buildRemoteInputJson(command: RemoteInputCommand): String =
         command.toJson(includeType = true).toString()
 

@@ -334,6 +334,23 @@ describe('複数端末: LinkFlowServer（端末ごとの接続・クリップボ
     expect(server.hasActiveWsClient).toBe(true);
   });
 
+  it('発表モードの開始・終了を端末ごとに受け取り、形の違うものは無視する', async () => {
+    const states: Array<{ active: boolean; deviceId: string }> = [];
+    const { server, devices } = setup({
+      onPresentationState: (active, deviceId) => states.push({ active, deviceId })
+    });
+    const port = await server.start();
+    const a = await connect(port, devices[0]);
+    a.ws.send(JSON.stringify({ type: 'presentation_state', active: 'yes' }));
+    a.ws.send(JSON.stringify({ type: 'presentation_state', active: true }));
+    a.ws.send(JSON.stringify({ type: 'presentation_state', active: false }));
+    await waitFor(() => states.length === 2);
+    expect(states).toEqual([
+      { active: true, deviceId: 'device-1' },
+      { active: false, deviceId: 'device-1' }
+    ]);
+  });
+
   it('PC のクリップボードは接続中の全端末へ送り、端末から来た内容を他の端末へ転送しない', async () => {
     const received: Array<{ text: string; deviceId?: string; origin: string }> = [];
     const { server, devices } = setup({

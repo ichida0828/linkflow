@@ -324,6 +324,15 @@ Phase 1（v1）と完全後方互換を保ったまま、以下の REST エン�
     "ts": 1733000000000
   }
   ```
+- **WebSocket `presentation_state`（Android → PC）**: 発表モードの開始・終了。発表中、PC は LinkFlow の通知（ポップアップ）を出さない。通知の一覧への追加や認証コードの自動コピーは続ける。
+  ```json
+  {
+    "type": "presentation_state",
+    "active": true
+  }
+  ```
+  - スマホは発表の画面を開いている間（別のアプリの上のボタンで操作している間も含む）、開始時・再接続時・1 分ごとに `active: true` を、終わったら `active: false` を送る。
+  - PC は最後の `active: true` から 3 分で発表が終わったとみなす（切断やアプリの終了で `false` が届かなくても通知が戻る）。
 - **WebSocket `find_phone`（PC → Android）** ＆ **REST フォールバック `POST /api/find-phone`（Android `:51821` / `Bearer` 認証必須）**:
   - WebSocket メッセージ:
     ```json

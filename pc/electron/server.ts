@@ -95,6 +95,7 @@ export interface LinkFlowServerCallbacks {
   onNotificationPosted?: (msg: NotificationPostedMessage, deviceId?: string) => void;
   onNotificationRemoved?: (msg: NotificationRemovedMessage, deviceId?: string) => void;
   onDeviceStatus?: (msg: DeviceStatusMessage, deviceId?: string) => void;
+  onPresentationState?: (active: boolean, deviceId: string) => void;
   onRemoteInput?: (cmd: RemoteInputCommand, deviceId?: string) => void | Promise<void>;
   // Phase 3 コールバック
   onPhoneScreenState?: (msg: PhoneScreenStateMessage, deviceId?: string) => void;
@@ -978,6 +979,12 @@ export class LinkFlowServer {
       case 'device_status': {
         if (typeof msg.batteryLevel === 'number' && typeof msg.isCharging === 'boolean') {
           this.callbacks.onDeviceStatus?.(msg, deviceId);
+        }
+        break;
+      }
+      case 'presentation_state': {
+        if (typeof msg.active === 'boolean' && deviceId) {
+          this.callbacks.onPresentationState?.(msg.active, deviceId);
         }
         break;
       }

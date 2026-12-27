@@ -22,6 +22,8 @@ class PresentationController(
     private val scheduler: (delayMs: Long, task: Runnable) -> (() -> Unit) = { _, _ -> {} },
     /** 時刻（ミリ秒、単調増加）。テストで差し替える */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** 発表中かどうかが変わったとき。true の間、PC は通知を出さない */
+    private val onQuietChange: (Boolean) -> Unit = {},
 ) {
     /** POINTER: 表示した、POINTER_OFF: 出しっぱなしのポインターを押下で消した（短く 2 回）、SLIDE: 前へ/次へを送った */
     enum class Haptic { POINTER, POINTER_OFF, SLIDE }
@@ -61,6 +63,29 @@ class PresentationController(
     private val nextGesture = DoublePressGesture()
     private var pendingCancel: (() -> Unit)? = null
 
+    private var appVisible = false
+    private var quiet = false
+
+    /** LinkFlow の画面が見えているか（MainActivity の onStart / onStop） */
+    fun setAppVisible(visible: Boolean) {
+        appVisible = visible
+        refreshQuiet()
+    }
+
+    /** 「発表中は PC の通知を止める」の切り替え。発表中ならすぐ反映する */
+    fun setQuietNotifications(enabled: Boolean) {
+        settings.quietNotifications = enabled
+        refreshQuiet()
+    }
+
+    /** 発表の画面を見ているか、別のアプリの上のボタンで操作している間だけ、PC の通知を止める */
+    private fun refreshQuiet() {
+        val next = settings.quietNotifications && ((_screenOpen.value && appVisible) || _backgroundActive.value)
+        if (next == quiet) return
+        quiet = next
+        onQuietChange(next)
+    }
+
     /** 発表の画面が表示されたら true、離れたら false。離れるときはポインターを必ず止める */
     fun setScreenOpen(open: Boolean) {
         _screenOpen.value = open
@@ -69,6 +94,7 @@ class PresentationController(
             // 裏の操作中に Activity だけ破棄されても、裏の操作は止めない（戻ったときに onStart で止める）
             if (!_backgroundActive.value) forceStop()
         }
+        refreshQuiet()
     }
 
     /** 画面の「押している間ポインター」領域のタッチ状態 */
@@ -123,6 +149,7 @@ class PresentationController(
         _capturing.value = null
         if (!ui.show()) return false
         _backgroundActive.value = true
+        refreshQuiet()
         return true
     }
 
@@ -132,6 +159,7 @@ class PresentationController(
         _backgroundActive.value = false
         backgroundUi?.hide()
         forceStop()
+        refreshQuiet()
     }
 
     /** 重ねたボタンの「ポインター」を押した・離した。裏の操作中でなければ無視する */
