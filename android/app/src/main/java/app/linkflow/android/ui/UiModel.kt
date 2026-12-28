@@ -2,6 +2,7 @@ package app.linkflow.android.ui
 
 import app.linkflow.android.data.Entitlement
 import app.linkflow.android.data.SubscriptionBilling
+import app.linkflow.android.data.periodLabel
 
 /** 画面の下のナビ（左から順）。ページャーのページ番号もこの並びと同じ */
 internal enum class MainPage(val label: String) {
@@ -70,6 +71,16 @@ internal fun notificationRowValue(mirrorEnabled: Boolean, hasNotificationAccess:
     else -> NotifRowValue("オン", false)
 }
 
+/**
+ * 通知を PC へ送る準備ができているか。端末の許可に加えて、公開版（[consentRequired]）では
+ * アプリ内の説明への同意も要る。端末の設定から先に許可だけした場合は、まだ送らない。
+ */
+internal fun notificationAccessReady(
+    hasNotificationAccess: Boolean,
+    consentRequired: Boolean,
+    consentGiven: Boolean,
+): Boolean = hasNotificationAccess && (!consentRequired || consentGiven)
+
 /** 設定の「操作」の行に出す値（ポインタ感度。例: 1.5×） */
 internal fun pointerSensitivityLabel(value: Float): String = String.format(java.util.Locale.US, "%.1f×", value)
 
@@ -86,11 +97,50 @@ internal fun cloudRowValue(status: SubscriptionBilling.Status, hasFreeCode: Bool
 }
 
 /**
- * 「外出先は定期購入が要ります」のお知らせを送る画面に出すか。
- * 公開版で、中継が資格なし（Entitlement の失敗）と返しているときだけ。
+ * 外出先に資格が要るというお知らせを出すか。中継が資格なし（Entitlement の失敗）と返しているときだけ。
  */
-internal fun shouldShowCloudRequiredNotice(billingEnabled: Boolean, connectionError: String?): Boolean =
-    billingEnabled && connectionError == Entitlement.REQUIRED_MESSAGE
+internal fun shouldShowCloudRequiredNotice(connectionError: String?): Boolean =
+    connectionError == Entitlement.REQUIRED_MESSAGE
+
+/** 外出先に要るもの（お知らせとガイドの文）。購入のない Git 版は無料コードだけ */
+internal fun cloudRequirementText(billingEnabled: Boolean): String =
+    if (billingEnabled) "外出先は定期購入が要ります" else "外出先は無料コードが要ります"
+
+/** 外出先の資格を入れる設定の画面。Git 版は「端末」の中に無料コードの欄がある */
+internal fun cloudSettingsSub(billingEnabled: Boolean): SettingsSub =
+    if (billingEnabled) SettingsSub.CLOUD_PLAY else SettingsSub.DEVICE
+
+/**
+ * 購入ボタンと、そのすぐ上に出す説明。
+ * [trialLabel] は無料期間（例: 1 か月）。使えない人・まだ分からないときは null で、無料とは出さない。
+ */
+internal data class PurchaseOffer(
+    val trialLabel: String?,
+    val buttonLabel: String,
+    val terms: String?,
+)
+
+/** 価格が取れるまでは条件を示せないので、[PurchaseOffer.terms] は null（購入ボタンも押せなくする） */
+internal fun purchaseOffer(state: SubscriptionBilling.State): PurchaseOffer {
+    val price = state.priceText
+    if (!state.canPurchase || price == null) return PurchaseOffer(null, "定期購入を始める", null)
+    val trial = periodLabel(state.freeTrialPeriod)
+    val cancel = "解約は、Google Play の「定期購入」からいつでもできます。"
+    return if (trial != null) {
+        PurchaseOffer(
+            trialLabel = trial,
+            buttonLabel = "最初の $trial 無料で始める",
+            terms = "無料期間の $trial が終わると、$price が自動で請求され、解約するまで続きます。" +
+                "無料期間中に解約すれば請求されません。$cancel",
+        )
+    } else {
+        PurchaseOffer(
+            trialLabel = null,
+            buttonLabel = "定期購入を始める",
+            terms = "購入するとすぐに $price が請求され、解約するまで自動で更新されます。$cancel",
+        )
+    }
+}
 
 /** 外出先の画面（公開版）で「使えます」と出すか。定期購入中か、無料コードを入れてあるとき */
 internal fun cloudAccessActive(status: SubscriptionBilling.Status, hasFreeCode: Boolean): Boolean =

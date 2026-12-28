@@ -18,6 +18,10 @@ object Entitlement {
 
     const val REQUIRED_MESSAGE = "外出先の通信には定期購入か無料コードが必要です"
 
+    /** 画面に出す文。購入のない Git 版では、購入の話を出さない */
+    fun displayMessage(message: String?, billingEnabled: Boolean): String? =
+        if (message == REQUIRED_MESSAGE && !billingEnabled) "外出先の通信には無料コードが必要です" else message
+
     /** 402 のあと、資格が変わらない限り中継へ再接続しない間隔（短い間隔で叩き続けない） */
     const val REQUIRED_RETRY_INTERVAL_MS = 10 * 60 * 1000L
 

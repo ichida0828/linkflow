@@ -33,7 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.data.AuthStore
+import app.linkflow.android.data.Entitlement
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
@@ -227,7 +229,7 @@ private fun DiagnosisContent(
             "探す順番" to "同一 Wi-Fi → テザリング → 外出先",
             "Wi-Fi" to (if (networkSnapshot.isWifiConnected) "つながっています" else "つながっていません"),
             "モバイル回線" to (if (networkSnapshot.hasCellular) "あります" else "ありません"),
-            "直近のエラー" to (connectionState.lastError?.takeIf { it.isNotBlank() } ?: "なし"),
+            "直近のエラー" to (Entitlement.displayMessage(connectionState.lastError, BuildConfig.BILLING_ENABLED)?.takeIf { it.isNotBlank() } ?: "なし"),
         )
         rows.forEachIndexed { index, (label, value) ->
             if (index > 0) ListDivider()

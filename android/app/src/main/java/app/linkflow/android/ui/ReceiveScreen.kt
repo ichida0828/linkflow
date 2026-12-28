@@ -48,7 +48,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.data.ClipboardHelper
+import app.linkflow.android.data.FileReceiver
 import app.linkflow.android.data.ReceiveLog
 import app.linkflow.android.data.ReceivedFileIcon
 import app.linkflow.android.data.receivedFileIconFor
@@ -245,6 +247,11 @@ private fun ReceivedFileRow(file: ReceiveLog.ReceivedFile, onOpen: () -> Unit) {
 
 /** 届いたファイルを、端末のアプリで開く。開けたら true */
 internal fun openReceivedFile(context: Context, file: ReceiveLog.ReceivedFile): Boolean = runCatching {
+    // 公開版は APK のインストール画面を開けないので、保存した場所（ダウンロード）を見せる
+    if (BuildConfig.STORE_EDITION && FileReceiver.isApk(file.name, file.mimeType, file.kind)) {
+        context.startActivity(FileReceiver.downloadsIntent())
+        return@runCatching true
+    }
     val uri = if (file.location.startsWith("content://")) {
         Uri.parse(file.location)
     } else {

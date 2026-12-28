@@ -30,7 +30,8 @@ fun createSubscriptionBilling(
 /**
  * 外出先の通信の定期購入（Play Billing）。
  * - 購入・状態の取得・acknowledge を行い、purchaseToken を AuthStore に保存する（中継へ送るヘッダーに使う）。
- * - お試し 1 か月は Play Console の設定なので、ここでは特別扱いしない（購入できるオファーのうち無料期間付きを優先して選ぶだけ）。
+ * - 無料期間は Play Console のオファーで決める。Play は「この人が使えるオファー」だけを返すので、
+ *   無料期間付きがあれば優先して選び、その期間を画面に伝える（なければ無料とは出さない）。
  */
 internal class PlayBillingGateway(
     private val context: Context,
@@ -115,15 +116,21 @@ internal class PlayBillingGateway(
             val details = queryResult.productDetailsList.firstOrNull()
             if (result.responseCode == BillingClient.BillingResponseCode.OK && details != null) {
                 productDetails = details
+                val offer = pickOffer(details)
                 _state.value = _state.value.copy(
-                    canPurchase = true,
-                    priceText = pickOffer(details)?.let { offerPriceText(it) },
+                    canPurchase = offer != null,
+                    priceText = offer?.let { offerPriceText(it) },
+                    freeTrialPeriod = offer?.let { freeTrialPeriod(it) },
                 )
             } else {
                 _state.value = _state.value.copy(canPurchase = false)
             }
         }
     }
+
+    /** オファーの無料期間（ISO 8601）。なければ null */
+    private fun freeTrialPeriod(offer: ProductDetails.SubscriptionOfferDetails): String? =
+        offer.pricingPhases.pricingPhaseList.firstOrNull { it.priceAmountMicros == 0L }?.billingPeriod
 
     /** 無料期間のあるオファー（お試し）を優先し、なければ先頭のオファーを使う */
     private fun pickOffer(details: ProductDetails): ProductDetails.SubscriptionOfferDetails? {

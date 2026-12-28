@@ -96,6 +96,7 @@ private fun CloudMainPage(
     val hasFreeCode = authStore.freeCode != null
     val active = cloudAccessActive(state.status, hasFreeCode)
     val subscribed = state.status == SubscriptionBilling.Status.ACTIVE
+    val offer = purchaseOffer(state)
 
     Column(
         modifier = Modifier
@@ -169,25 +170,27 @@ private fun CloudMainPage(
                     }
                 }
                 ListCard(
-                    rows = listOf(
-                        {
-                            ListRow(
-                                icon = Icons.Outlined.CardGiftcard,
-                                label = "最初の 1 か月",
-                                value = "無料",
-                                valueColor = extra.okText,
-                            )
-                        },
-                        {
+                    rows = buildList<@Composable () -> Unit> {
+                        // 無料期間は、Google Play がこの人に使えると返したときだけ出す
+                        if (offer.trialLabel != null) {
+                            add {
+                                ListRow(
+                                    icon = Icons.Outlined.CardGiftcard,
+                                    label = "最初の ${offer.trialLabel}",
+                                    value = "無料",
+                                    valueColor = extra.okText,
+                                )
+                            }
+                        }
+                        add {
                             ListRow(
                                 icon = Icons.Outlined.Schedule,
-                                label = "そのあと",
-                                // 取れれば Google Play の実際の価格を出す
-                                value = state.priceText ?: "月額（Google Play の価格）",
+                                label = if (offer.trialLabel != null) "そのあと" else "価格",
+                                value = state.priceText ?: "確認中",
                                 valueColor = extra.mute,
                             )
-                        },
-                    ),
+                        }
+                    },
                 )
             }
 
@@ -237,9 +240,19 @@ private fun CloudMainPage(
             }
         } else {
             if (!active) {
+                // 自動で請求されること・価格・期間・解約のしかたは、押す前に必ず見える場所に出す
+                offer.terms?.let {
+                    Text(
+                        text = it,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    )
+                }
                 LfButton(
                     onClick = { (context as? Activity)?.let { billing.launchPurchase(it) } },
-                    enabled = state.canPurchase && state.status != SubscriptionBilling.Status.PENDING,
+                    enabled = offer.terms != null && state.status != SubscriptionBilling.Status.PENDING,
                     height = 52.dp,
                     radius = 16.dp,
                     container = MaterialTheme.colorScheme.primary,
@@ -248,7 +261,7 @@ private fun CloudMainPage(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     LfButtonIcon(Icons.Outlined.Cloud)
-                    LfButtonLabel("1 か月無料で始める", size = 15)
+                    LfButtonLabel(offer.buttonLabel, size = 15)
                 }
             }
             LfButton(
@@ -260,13 +273,6 @@ private fun CloudMainPage(
                 LfButtonIcon(Icons.Outlined.Keyboard)
                 LfButtonLabel(if (hasFreeCode) "無料コードを変える" else "無料コードを入れる", size = 15)
             }
-            Text(
-                text = "解約は Google Play からいつでもできます",
-                fontSize = 12.sp,
-                color = extra.mute,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

@@ -40,6 +40,14 @@ class EntitlementTest {
     }
 
     @Test
+    fun 購入のない版では資格なしの文に購入の話を出さない() {
+        assertEquals(Entitlement.REQUIRED_MESSAGE, Entitlement.displayMessage(Entitlement.REQUIRED_MESSAGE, true))
+        assertEquals("外出先の通信には無料コードが必要です", Entitlement.displayMessage(Entitlement.REQUIRED_MESSAGE, false))
+        assertEquals("ほかのエラー", Entitlement.displayMessage("ほかのエラー", false))
+        assertNull(Entitlement.displayMessage(null, false))
+    }
+
+    @Test
     fun 無料コードは_kind_code_と_deviceId_を含む() {
         store.freeCode = "ABCD-EFGH-IJKL-MNOP"
         val header = Entitlement.headerValue(store, "app.linkflow.android", billingEnabled = false)

@@ -84,7 +84,7 @@ class LinkFlowApp : Application() {
         authStore = AuthStore(this)
         networkMonitor = NetworkMonitor(this)
         mediaRepository = MediaRepository(this)
-        fileReceiver = FileReceiver(this) { name, location, mimeType, kind ->
+        fileReceiver = FileReceiver(this, promptApkInstall = !BuildConfig.STORE_EDITION) { name, location, mimeType, kind ->
             receiveLog.addFile(name, location, mimeType, kind)
         }
         // 最後に PC と同期した内容のハッシュ（中身ではない）を保存し、

@@ -35,6 +35,21 @@ class AuthStoreTest {
     }
 
     @Test
+    fun 同意が要る版では_同意するまで通知を送らない() {
+        // 転送のスイッチは初めからオン。それだけでは送らない
+        assertTrue(authStore.notificationMirrorEnabled)
+        assertFalse(authStore.canMirrorNotifications(consentRequired = true))
+        assertTrue(authStore.canMirrorNotifications(consentRequired = false))
+
+        authStore.notificationConsentGiven = true
+        assertTrue(authStore.canMirrorNotifications(consentRequired = true))
+
+        authStore.notificationMirrorEnabled = false
+        assertFalse(authStore.canMirrorNotifications(consentRequired = true))
+        assertFalse(authStore.canMirrorNotifications(consentRequired = false))
+    }
+
+    @Test
     fun saveAndClearPairing_persistsAndRemovesPcInfo() {
         assertFalse(authStore.isPaired())
         assertTrue(authStore.relayEnabled)

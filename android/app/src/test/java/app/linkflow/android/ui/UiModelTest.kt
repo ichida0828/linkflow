@@ -8,6 +8,9 @@ import app.linkflow.android.data.SubscriptionBilling.Status
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
+import app.linkflow.android.data.SubscriptionBilling.State
+import app.linkflow.android.data.periodLabel
 import org.junit.Test
 
 class UiModelTest {
@@ -72,11 +75,69 @@ class UiModelTest {
     }
 
     @Test
-    fun 外出先のお知らせは公開版で資格エラーのときだけ() {
-        assertTrue(shouldShowCloudRequiredNotice(true, Entitlement.REQUIRED_MESSAGE))
-        assertFalse(shouldShowCloudRequiredNotice(false, Entitlement.REQUIRED_MESSAGE))
-        assertFalse(shouldShowCloudRequiredNotice(true, "接続先ホストが未登録です"))
-        assertFalse(shouldShowCloudRequiredNotice(true, null))
+    fun 外出先のお知らせは資格エラーのときだけ() {
+        assertTrue(shouldShowCloudRequiredNotice(Entitlement.REQUIRED_MESSAGE))
+        assertFalse(shouldShowCloudRequiredNotice("接続先ホストが未登録です"))
+        assertFalse(shouldShowCloudRequiredNotice(null))
+    }
+
+    @Test
+    fun 購入のない版では外出先のお知らせに購入の話を出さない() {
+        assertEquals("外出先は定期購入が要ります", cloudRequirementText(billingEnabled = true))
+        assertEquals("外出先は無料コードが要ります", cloudRequirementText(billingEnabled = false))
+        assertEquals(SettingsSub.CLOUD_PLAY, cloudSettingsSub(billingEnabled = true))
+        // 開いた先に、無料コードの欄がある
+        assertEquals(SettingsSub.DEVICE, cloudSettingsSub(billingEnabled = false))
+        assertTrue(deviceDetailHasFreeCode(billingEnabled = false))
+    }
+
+    @Test
+    fun 無料期間が使える人には無料期間と自動請求と価格と解約を出す() {
+        val offer = purchaseOffer(State(canPurchase = true, priceText = "¥200 / 月", freeTrialPeriod = "P1M"))
+        assertEquals("1 か月", offer.trialLabel)
+        assertEquals("最初の 1 か月 無料で始める", offer.buttonLabel)
+        val terms = offer.terms!!
+        for (word in listOf("1 か月", "¥200 / 月", "自動で請求", "解約")) assertTrue(word, terms.contains(word))
+    }
+
+    @Test
+    fun 無料期間が使えない人には無料と出さない() {
+        val offer = purchaseOffer(State(canPurchase = true, priceText = "¥200 / 月"))
+        assertNull(offer.trialLabel)
+        assertFalse(offer.buttonLabel.contains("無料"))
+        assertFalse(offer.terms!!.contains("無料"))
+        assertTrue(offer.terms.contains("¥200 / 月"))
+    }
+
+    @Test
+    fun 価格が取れないうちは条件も無料も出さない() {
+        for (state in listOf(
+            State(),
+            State(canPurchase = true, freeTrialPeriod = "P1M"),
+            State(canPurchase = false, priceText = "¥200 / 月", freeTrialPeriod = "P1M"),
+        )) {
+            val offer = purchaseOffer(state)
+            assertNull(offer.terms)
+            assertNull(offer.trialLabel)
+            assertFalse(offer.buttonLabel.contains("無料"))
+        }
+    }
+
+    @Test
+    fun 期間の表示() {
+        assertEquals("1 か月", periodLabel("P1M"))
+        assertEquals("7 日", periodLabel("P7D"))
+        assertEquals("2 週間", periodLabel("P2W"))
+        assertEquals("1 年", periodLabel("P1Y"))
+        for (bad in listOf(null, "", "P0D", "P1M7D", "1M")) assertNull(periodLabel(bad))
+    }
+
+    @Test
+    fun 公開版は端末の許可だけでは通知を送る準備ができたとしない() {
+        assertFalse(notificationAccessReady(hasNotificationAccess = true, consentRequired = true, consentGiven = false))
+        assertTrue(notificationAccessReady(hasNotificationAccess = true, consentRequired = true, consentGiven = true))
+        assertFalse(notificationAccessReady(hasNotificationAccess = false, consentRequired = true, consentGiven = true))
+        assertTrue(notificationAccessReady(hasNotificationAccess = true, consentRequired = false, consentGiven = false))
     }
 
     @Test

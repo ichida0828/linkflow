@@ -316,14 +316,14 @@ private fun LinkFlowMainScreen(
         }
     }
 
-    // 外出先の資格がないとき（公開版）、クリックできるお知らせを出す
-    val cloudRequired = shouldShowCloudRequiredNotice(BuildConfig.BILLING_ENABLED, connectionState.lastError)
+    // 外出先の資格がないとき、押せるお知らせを出す
+    val cloudRequired = shouldShowCloudRequiredNotice(connectionState.lastError)
     LaunchedEffect(cloudRequired) {
         if (cloudRequired) {
             noticeSeq++
             notice = ActiveNotice(
                 id = noticeSeq,
-                text = "外出先は定期購入が要ります",
+                text = cloudRequirementText(BuildConfig.BILLING_ENABLED),
                 tone = NoticeTone.WARNING,
                 subText = "同一 Wi-Fi・テザリングは使えます",
                 action = NoticeAction.OPEN_CLOUD,
@@ -532,7 +532,7 @@ private fun LinkFlowMainScreen(
                     onClick = if (n.action == NoticeAction.OPEN_CLOUD) {
                         {
                             notice = null
-                            settingsExternalSub = SettingsSub.CLOUD_PLAY.name
+                            settingsExternalSub = cloudSettingsSub(BuildConfig.BILLING_ENABLED).name
                             scope.launch { pagerState.animateScrollToPage(MainPage.SETTINGS.ordinal) }
                         }
                     } else {
@@ -566,7 +566,7 @@ private fun LinkFlowMainScreen(
             },
             onOpenCloud = {
                 guideStepName = ""
-                settingsExternalSub = SettingsSub.CLOUD_PLAY.name
+                settingsExternalSub = cloudSettingsSub(BuildConfig.BILLING_ENABLED).name
                 scope.launch { pagerState.scrollToPage(MainPage.SETTINGS.ordinal) }
             },
         )

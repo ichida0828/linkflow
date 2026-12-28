@@ -53,6 +53,7 @@ android {
         targetSdk = 36
         versionCode = 330
         versionName = "3.3.0"
+        buildConfigField("String", "PRIVACY_POLICY_URL", "\"\"")
         // 画面は日本語のみなので、不要な他言語リソースを省く
         resourceConfigurations += listOf("ja", "en")
         // WebRTC のネイティブライブラリ（ABI ごとに 7〜16 MB）が APK を膨らませるので、32 ビット x86 は外す
@@ -62,6 +63,8 @@ android {
     }
 
     // 版の分け方（docs/protocol.md 11 節）。git: GitHub 配布の版 / play: Google Play の公開版
+    // STORE_EDITION: ストアの決まりに合わせる版。APK のインストール画面を開かず、通知は同意を得てから PC へ送る
+    // PRIVACY_POLICY_URL: 公開したプライバシーポリシーの URL。空の間は設定に出さない（公開版を出す前に必ず入れる）
     flavorDimensions += "dist"
     productFlavors {
         create("git") {
@@ -71,6 +74,7 @@ android {
             buildConfigField("int", "ANDROID_PORT", "51821")
             buildConfigField("boolean", "BETA_FEATURES", "true")
             buildConfigField("boolean", "BILLING_ENABLED", "false")
+            buildConfigField("boolean", "STORE_EDITION", "false")
         }
         create("play") {
             dimension = "dist"
@@ -79,6 +83,7 @@ android {
             buildConfigField("int", "ANDROID_PORT", "51822")
             buildConfigField("boolean", "BETA_FEATURES", "false")
             buildConfigField("boolean", "BILLING_ENABLED", "true")
+            buildConfigField("boolean", "STORE_EDITION", "true")
         }
     }
 

@@ -36,14 +36,7 @@ class SettingsSummariesTest {
     @Test
     fun `購入の無い版では、購入が必要とは書かない`() {
         assertFalse(cloudAccessDescription(billingEnabled = false).contains("購入"))
-        assertFalse(cloudAccessSummary(billingEnabled = false, subscriptionActive = false, hasFreeCode = false).contains("購入"))
+        assertTrue(cloudAccessDescription(billingEnabled = false).contains("無料コードが必要"))
         assertTrue(cloudAccessDescription(billingEnabled = true).contains("定期購入"))
-    }
-
-    @Test
-    fun `外出先の通信は、購入と無料コードの状態を出す`() {
-        assertEquals("定期購入中", cloudAccessSummary(true, true, true))
-        assertEquals("無料コード入力済み", cloudAccessSummary(true, false, true))
-        assertEquals("無料コード入力済み", cloudAccessSummary(false, false, true))
     }
 }

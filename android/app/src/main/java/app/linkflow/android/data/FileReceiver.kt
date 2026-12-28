@@ -1,5 +1,6 @@
 package app.linkflow.android.data
 
+import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,10 +19,13 @@ import java.io.File
 import java.io.InputStream
 
 /**
- * PC から受信した写真・ファイル・APK を保存し、受信通知や APK インストール画面を起動するレシーバ。
+ * PC から受信した写真・ファイル・APK を保存し、受信通知を出すレシーバ。
+ * Git 版は APK のインストール画面も開く。公開版はほかのファイルと同じく保存だけする。
  */
 class FileReceiver(
     private val context: Context,
+    /** 受け取った APK のインストール画面を開くか（公開版は false） */
+    private val promptApkInstall: Boolean,
     /** 保存できたときの知らせ（「受け取る」画面の一覧に足すのに使う） */
     private val onSaved: (name: String, location: String, mimeType: String, kind: Protocol.TransferKind) -> Unit = { _, _, _, _ -> },
 ) {
@@ -30,6 +34,18 @@ class FileReceiver(
         const val TRANSFER_CHANNEL_ID = "linkflow_transfer"
         private const val SUBFOLDER = "LinkFlow"
         private var notificationSeq = 2000
+
+        const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+        /** 名前・MIME・種類のどれかが APK なら true（PC が普通のファイルとして送った APK も含む） */
+        fun isApk(name: String, mimeType: String, kind: Protocol.TransferKind): Boolean =
+            kind == Protocol.TransferKind.APK ||
+                name.endsWith(".apk", ignoreCase = true) ||
+                mimeType.equals(APK_MIME_TYPE, ignoreCase = true)
+
+        /** 端末の「ダウンロード」の一覧を開く（APK を直接開けない版で、保存した場所を見せるのに使う） */
+        fun downloadsIntent(): Intent =
+            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         fun sanitizeFileName(raw: String, kind: Protocol.TransferKind): String {
             val baseName = raw.substringAfterLast('/').substringAfterLast('\\')
@@ -76,7 +92,12 @@ class FileReceiver(
         val savedPath = when (kind) {
             Protocol.TransferKind.PHOTO -> savePhoto(safeName, resolvedMime, inputStream)
             Protocol.TransferKind.FILE -> saveDownloadFile(safeName, resolvedMime, inputStream)
-            Protocol.TransferKind.APK -> saveAndPromptApkInstall(safeName, inputStream)
+            Protocol.TransferKind.APK ->
+                if (promptApkInstall) {
+                    saveAndPromptApkInstall(safeName, inputStream)
+                } else {
+                    saveDownloadFile(safeName, resolvedMime, inputStream)
+                }
         }
 
         runCatching { onSaved(safeName, savedPath, resolvedMime, kind) }
@@ -150,7 +171,7 @@ class FileReceiver(
                 resolver.delete(uri, null, null)
                 throw t
             }
-            notifySaved("ファイルを受信しました", fileName, uri, mimeType)
+            notifySaved("ファイルを受信しました", fileName, uri, mimeType, openIntentOverride(fileName, mimeType))
             uri.toString()
         } else {
             @Suppress("DEPRECATION")
@@ -161,10 +182,14 @@ class FileReceiver(
             dir.mkdirs()
             val target = uniqueFile(dir, fileName)
             target.outputStream().use { out -> inputStream.copyTo(out) }
-            notifySaved("ファイルを受信しました", fileName, null, mimeType)
+            notifySaved("ファイルを受信しました", fileName, null, mimeType, openIntentOverride(fileName, mimeType))
             target.absolutePath
         }
     }
+
+    /** インストール画面を開かない版では、APK の通知を押したら保存した場所を見せる */
+    private fun openIntentOverride(fileName: String, mimeType: String): Intent? =
+        if (!promptApkInstall && isApk(fileName, mimeType, Protocol.TransferKind.FILE)) downloadsIntent() else null
 
     private fun saveAndPromptApkInstall(fileName: String, inputStream: InputStream): String {
         val apkName = if (fileName.endsWith(".apk", ignoreCase = true)) fileName else "$fileName.apk"
@@ -181,7 +206,7 @@ class FileReceiver(
             target,
         )
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            setDataAndType(contentUri, APK_MIME_TYPE)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
@@ -190,7 +215,7 @@ class FileReceiver(
             title = "APK を受信しました（タップしてインストール）",
             body = apkName,
             contentUri = contentUri,
-            mimeType = "application/vnd.android.package-archive",
+            mimeType = APK_MIME_TYPE,
             explicitIntent = installIntent,
         )
 
@@ -254,7 +279,7 @@ class FileReceiver(
 
     private fun defaultMimeFor(kind: Protocol.TransferKind): String = when (kind) {
         Protocol.TransferKind.PHOTO -> "image/jpeg"
-        Protocol.TransferKind.APK -> "application/vnd.android.package-archive"
+        Protocol.TransferKind.APK -> APK_MIME_TYPE
         Protocol.TransferKind.FILE -> "application/octet-stream"
     }
 

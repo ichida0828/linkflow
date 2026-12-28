@@ -26,6 +26,8 @@ interface SubscriptionBilling {
         val canPurchase: Boolean = false,
         /** 商品の価格表示（例: 「¥300 / 月」）。分かるときだけ */
         val priceText: String? = null,
+        /** いま選べる無料期間（ISO 8601。例: P1M）。Play が「この人は使える」と返したときだけ入る */
+        val freeTrialPeriod: String? = null,
         /** 利用者に見せる補足・失敗理由 */
         val message: String? = null,
     )
@@ -40,6 +42,18 @@ interface SubscriptionBilling {
 
     /** 購入の管理（解約など）の Play のページ。開けないときは null */
     fun manageSubscriptionUrl(): String?
+}
+
+/** 期間（ISO 8601 の年・月・週・日が 1 つだけのもの）を「1 か月」「7 日」のように表す。読めなければ null */
+fun periodLabel(iso: String?): String? {
+    val match = Regex("P(\\d+)([YMWD])").matchEntire(iso.orEmpty()) ?: return null
+    val count = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    return when (match.groupValues[2]) {
+        "Y" -> "$count 年"
+        "M" -> "$count か月"
+        "W" -> "$count 週間"
+        else -> "$count 日"
+    }
 }
 
 /** 課金のない版（git 版）の実装 */

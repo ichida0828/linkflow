@@ -75,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.ui.theme.LinkFlowTheme
 import coil.compose.AsyncImage
 import kotlin.math.roundToInt
@@ -473,7 +474,7 @@ private fun panelText(panel: GuidePanel, failureText: String): PanelText = when 
     )
     GuidePanel.CLOUD -> PanelText(
         Icons.Outlined.Cloud, "同一 Wi-Fi につないでください",
-        "外出先は定期購入が要ります。Wi-Fi につなぐと続きへ進みます。",
+        "${cloudRequirementText(BuildConfig.BILLING_ENABLED)}。Wi-Fi につなぐと続きへ進みます。",
     )
 }
 

@@ -83,6 +83,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_POINTER_SENSITIVITY = "pointer_sensitivity"
         private const val KEY_CLIPBOARD_SYNC_ENABLED = "clipboard_sync_enabled"
         private const val KEY_NOTIFICATION_MIRROR_ENABLED = "notification_mirror_enabled"
+        private const val KEY_NOTIFICATION_CONSENT = "notification_consent_given"
         private const val KEY_NOTIFICATION_FILTER_MODE = "notification_filter_mode"
         private const val KEY_ALLOWED_NOTIFICATION_PACKAGES = "allowed_notification_packages"
         private const val MAX_SAVED_HOSTS = 10
@@ -213,6 +214,15 @@ class AuthStore(private val prefs: SharedPreferences) {
     var notificationMirrorEnabled: Boolean
         get() = prefs.getBoolean(KEY_NOTIFICATION_MIRROR_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFICATION_MIRROR_ENABLED, value).apply()
+
+    /** 通知の中身を PC へ送ることに、アプリ内の説明を読んで同意したか（公開版で使う） */
+    var notificationConsentGiven: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFICATION_CONSENT, false)
+        set(value) = prefs.edit().putBoolean(KEY_NOTIFICATION_CONSENT, value).apply()
+
+    /** 通知を PC へ送ってよいか。[consentRequired]（公開版）では、転送がオンでも同意があるまで送らない */
+    fun canMirrorNotifications(consentRequired: Boolean): Boolean =
+        notificationMirrorEnabled && (!consentRequired || notificationConsentGiven)
 
     var notificationFilterMode: String
         get() {

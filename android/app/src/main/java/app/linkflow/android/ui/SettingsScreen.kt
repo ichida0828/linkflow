@@ -1,6 +1,7 @@
 package app.linkflow.android.ui
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -159,6 +161,23 @@ fun SettingsScreen(
     var hasNotificationAccess by remember {
         mutableStateOf(LinkFlowNotificationListener.isNotificationAccessEnabled(context))
     }
+    var notificationConsent by remember { mutableStateOf(authStore.notificationConsentGiven) }
+    var showNotificationConsent by rememberSaveable { mutableStateOf(false) }
+    // 公開版は、アプリ内の説明に同意するまで「許可済み」と扱わない
+    val notificationReady = notificationAccessReady(
+        hasNotificationAccess = hasNotificationAccess,
+        consentRequired = BuildConfig.STORE_EDITION,
+        consentGiven = notificationConsent,
+    )
+    val openNotificationAccessSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+        }
+    }
     var savedMessage by remember { mutableStateOf<String?>(null) }
     var showUnpairDialog by remember { mutableStateOf(false) }
 
@@ -220,7 +239,7 @@ fun SettingsScreen(
             // ===== 一覧 =====
             PageTitle(text = "設定")
 
-            val notifValue = notificationRowValue(notificationMirrorEnabled, hasNotificationAccess)
+            val notifValue = notificationRowValue(notificationMirrorEnabled, notificationReady)
             val cloudValue = cloudRowValue(billingState.status, authStore.freeCode != null)
 
             @Composable
@@ -572,19 +591,21 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("通知アクセス権限")
                                     Text(
-                                        text = if (hasNotificationAccess) "許可済み" else "未許可（通知の転送には許可が必要です）",
+                                        text = when {
+                                            notificationReady -> "許可済み"
+                                            hasNotificationAccess -> "説明の確認と同意が必要です"
+                                            else -> "未許可（通知の転送には許可が必要です）"
+                                        },
                                         fontSize = 13.sp,
-                                        color = if (hasNotificationAccess) extra.okText else extra.warnText,
+                                        color = if (notificationReady) extra.okText else extra.warnText,
                                     )
                                 }
                                 LfButton(
                                     onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                },
-                                            )
+                                        if (BuildConfig.STORE_EDITION && !notificationConsent) {
+                                            showNotificationConsent = true
+                                        } else {
+                                            openNotificationAccessSettings()
                                         }
                                     },
                                     height = 48.dp,
@@ -733,13 +754,34 @@ fun SettingsScreen(
                     LfCard(radius = 22.dp) {
                         SwitchRow(
                             label = "バックグラウンド常駐サービス",
-                            description = "PC からのファイル・APK 受信や自動接続を常時待機します",
+                            description = "PC からのファイル受信や自動接続を常時待機します",
                             checked = serviceEnabled,
                             onCheckedChange = { checked ->
                                 serviceEnabled = checked
                                 authStore.serviceEnabled = checked
                                 onServiceToggle(checked)
                             },
+                        )
+                    }
+                    // 公開した URL を入れるまでは出さない（build.gradle.kts の PRIVACY_POLICY_URL）
+                    if (BuildConfig.PRIVACY_POLICY_URL.isNotBlank()) {
+                        ListCard(
+                            rows = listOf(
+                                {
+                                    ListRow(
+                                        icon = Icons.Outlined.Policy,
+                                        label = "プライバシーポリシー",
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.PRIVACY_POLICY_URL))
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }
+                                        },
+                                    )
+                                },
+                            ),
                         )
                     }
                     Text(
@@ -758,6 +800,18 @@ fun SettingsScreen(
                 SettingsSub.CLOUD_PLAY, SettingsSub.GUIDE -> Unit
             }
         }
+    }
+
+    if (showNotificationConsent) {
+        NotificationConsentDialog(
+            onAgree = {
+                showNotificationConsent = false
+                authStore.notificationConsentGiven = true
+                notificationConsent = true
+                if (!hasNotificationAccess) openNotificationAccessSettings()
+            },
+            onDecline = { showNotificationConsent = false },
+        )
     }
 
     unpairTarget?.let { target ->
@@ -815,6 +869,34 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+/**
+ * 通知へのアクセスを許可する前の説明（公開版）。何を・どこへ・何のために送るかを示して同意を得る。
+ * 戻るボタンや枠の外を押して閉じたときは、同意とは扱わない。
+ */
+@Composable
+private fun NotificationConsentDialog(onAgree: () -> Unit, onDecline: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDecline,
+        title = { Text("スマホの通知を PC へ送ります") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "通知を PC に表示して返信できるように、LinkFlow はほかのアプリの通知を読み取り、" +
+                        "ペアリングした PC へ送ります。アプリを閉じている間や、使っていない間も送ります。",
+                )
+                Text("送るもの：アプリ名、通知の題名と本文、届いた時刻。メッセージの内容や、ログイン用の認証コードも含みます。")
+                Text("送り先：ペアリングした PC だけです。外出先では暗号化して中継サーバーを通し、開発者は中身を読めません。")
+                Text("送るアプリは選べます。この画面の「通知ミラーリング」をオフにすると、いつでも止められます。")
+            }
+        },
+        confirmButton = { TextButton(onClick = onAgree) { Text("同意する") } },
+        dismissButton = { TextButton(onClick = onDecline) { Text("同意しない") } },
+    )
 }
 
 private const val SettingsSubCloudTitle = "外出先の通信"

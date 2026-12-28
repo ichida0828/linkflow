@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.data.LocalHttpServer
 import app.linkflow.android.data.OtpExtractor
@@ -79,6 +80,8 @@ class LinkFlowNotificationListener : NotificationListenerService() {
     private fun handleNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null) return
         val app = applicationContext as? LinkFlowApp ?: return
+        // 転送がオフ・同意がまだのときは、通知の中身を読まない
+        if (!app.authStore.canMirrorNotifications(consentRequired = BuildConfig.STORE_EDITION)) return
         val notification = sbn.notification ?: return
 
         val map = rankingMap ?: runCatching { currentRanking }.getOrNull()
@@ -91,7 +94,6 @@ class LinkFlowNotificationListener : NotificationListenerService() {
         val filterInput = NotificationMirrorFilter.fromStatusBarNotification(sbn, packageName, ranking)
         if (NotificationMirrorFilter.shouldExclude(filterInput)) return
 
-        if (!app.authStore.notificationMirrorEnabled) return
         if (!app.authStore.isPaired()) return
         if (!app.authStore.isNotificationPackageAllowed(sbn.packageName)) return
 
