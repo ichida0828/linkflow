@@ -1,5 +1,6 @@
 package app.linkflow.android.ui
 
+import app.linkflow.android.data.AppUpdater
 import app.linkflow.android.data.Entitlement
 import app.linkflow.android.data.SubscriptionBilling
 import app.linkflow.android.data.periodLabel
@@ -25,6 +26,22 @@ internal fun pageSwipeEnabled(
     pointerBusy: Boolean,
     photoDragging: Boolean,
 ): Boolean = !pointerBusy && !photoDragging
+
+/** 設定の「更新」の行に出す文字 */
+internal data class UpdateRowText(val label: String, val value: String?, val note: String?)
+
+internal fun updateRowText(state: AppUpdater.State, currentVersion: String): UpdateRowText = when (state.phase) {
+    AppUpdater.Phase.IDLE -> UpdateRowText("更新を確認", currentVersion, state.message)
+    AppUpdater.Phase.CHECKING -> UpdateRowText("更新を確認", "確認しています…", null)
+    AppUpdater.Phase.LATEST -> UpdateRowText("更新を確認", "$currentVersion が最新です", null)
+    AppUpdater.Phase.AVAILABLE -> UpdateRowText(
+        "${state.version} に更新する",
+        "約 ${(state.sizeBytes + 500_000) / 1_000_000} MB",
+        state.message ?: "ダウンロードが終わると、Android のインストールの確認画面が開きます。ペアリングと設定は残ります。",
+    )
+    AppUpdater.Phase.DOWNLOADING -> UpdateRowText("ダウンロードしています", "${state.percent}%", null)
+    AppUpdater.Phase.ERROR -> UpdateRowText("更新を確認", null, state.message)
+}
 
 /** 設定の一覧の項目（上の一覧は端末〜アプリ、下の一覧はガイド・ご意見） */
 internal enum class SettingsSub(val title: String) {

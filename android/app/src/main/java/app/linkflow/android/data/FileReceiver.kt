@@ -47,6 +47,16 @@ class FileReceiver(
         fun downloadsIntent(): Intent =
             Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
+        /** cache/apks の下に置いた APK の、インストールの確認画面を開く */
+        fun apkInstallIntent(context: Context, apk: File): Intent = apkInstallIntent(
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk),
+        )
+
+        private fun apkInstallIntent(contentUri: Uri): Intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, APK_MIME_TYPE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
         fun sanitizeFileName(raw: String, kind: Protocol.TransferKind): String {
             val baseName = raw.substringAfterLast('/').substringAfterLast('\\')
                 .replace(Regex("[\\r\\n\\t\\u0000]"), "_")
@@ -84,7 +94,7 @@ class FileReceiver(
         mimeType: String,
         kind: Protocol.TransferKind,
         inputStream: InputStream,
-    ): Protocol.UploadResponse {
+    ): Protocol.UploadResponse = TransferActivity.track {
         ensureNotificationChannel()
         val safeName = sanitizeFileName(rawFileName, kind)
         val resolvedMime = mimeType.ifBlank { defaultMimeFor(kind) }
@@ -102,7 +112,7 @@ class FileReceiver(
 
         runCatching { onSaved(safeName, savedPath, resolvedMime, kind) }
 
-        return Protocol.UploadResponse(
+        Protocol.UploadResponse(
             ok = true,
             transferId = transferId,
             savedPath = savedPath,
@@ -205,10 +215,7 @@ class FileReceiver(
             "${context.packageName}.fileprovider",
             target,
         )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(contentUri, APK_MIME_TYPE)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        val installIntent = apkInstallIntent(contentUri)
 
         // バックグラウンド起動制限で弾かれた場合でもタップで即起動できるよう通知を発行する
         notifySaved(

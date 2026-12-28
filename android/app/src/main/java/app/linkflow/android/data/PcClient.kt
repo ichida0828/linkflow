@@ -1227,6 +1227,19 @@ class PcClient(
         onProgress: ((sent: Long, total: Long) -> Unit)? = null,
         streamProvider: () -> InputStream?,
     ): Result<Protocol.UploadResponse> = withContext(Dispatchers.IO) {
+        TransferActivity.track { uploadToPcInternal(transferId, fileName, mimeType, kind, size, scanRequestId, onProgress, streamProvider) }
+    }
+
+    private suspend fun uploadToPcInternal(
+        transferId: String,
+        fileName: String,
+        mimeType: String,
+        kind: Protocol.TransferKind,
+        size: Long,
+        scanRequestId: String?,
+        onProgress: ((sent: Long, total: Long) -> Unit)?,
+        streamProvider: () -> InputStream?,
+    ): Result<Protocol.UploadResponse> = withContext(Dispatchers.IO) {
         // 呼び出し側の Job を取り消すと、通信中の送信も止まる（写真 1 枚だけの中止に使う）
         val uploadJob = coroutineContext[Job]
         val trackedStreamProvider: () -> InputStream? = {

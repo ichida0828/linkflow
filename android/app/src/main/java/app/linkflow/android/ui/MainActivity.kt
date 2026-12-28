@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -48,7 +49,9 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import app.linkflow.android.BuildConfig
 import app.linkflow.android.LinkFlowApp
+import app.linkflow.android.data.AppUpdater
 import app.linkflow.android.data.ClipboardHelper
+import app.linkflow.android.data.TransferActivity
 import app.linkflow.android.ui.theme.LinkFlowTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,6 +100,7 @@ class MainActivity : ComponentActivity() {
         app.presentationController.setAppVisible(true)
         // 戻ってきたら重ねたボタンを消し、ポインターが出ていれば止めて画面側の操作に戻す
         app.presentationController.stopBackground()
+        app.updater.checkIfDue()
     }
 
     override fun onStop() {
@@ -198,7 +202,7 @@ private data class ActiveNotice(
     val action: NoticeAction? = null,
 )
 
-private enum class NoticeAction { OPEN_CLOUD }
+private enum class NoticeAction { OPEN_CLOUD, OPEN_UPDATE }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -334,6 +338,28 @@ private fun LinkFlowMainScreen(
             )
         } else if (notice?.action == NoticeAction.OPEN_CLOUD) {
             notice = null
+        }
+    }
+
+    // 新しい版のお知らせ。発表中・ファイルの送受信中は出さず、終わってから出す
+    val updateState by app.updater.state.collectAsState()
+    val presentationOpen by app.presentationController.screenOpen.collectAsState()
+    val transferCount by TransferActivity.count.collectAsState()
+    val updateVersion = updateState.version.takeIf {
+        updateState.phase == AppUpdater.Phase.AVAILABLE && !presentationOpen && transferCount == 0
+    }
+    LaunchedEffect(updateVersion) {
+        if (updateVersion == null) {
+            if (notice?.action == NoticeAction.OPEN_UPDATE) notice = null
+        } else if (notice == null && app.updater.shouldNotify(updateVersion)) {
+            noticeSeq++
+            notice = ActiveNotice(
+                id = noticeSeq,
+                text = "LinkFlow $updateVersion が出ています",
+                tone = NoticeTone.WARNING,
+                subText = "押すと、更新の画面を開きます",
+                action = NoticeAction.OPEN_UPDATE,
+            )
         }
     }
 
@@ -509,6 +535,7 @@ private fun LinkFlowMainScreen(
                         authStore = app.authStore,
                         pcClient = app.pcClient,
                         billing = app.billing,
+                        updater = app.updater,
                         deviceFingerprint = app.tlsIdentity.fingerprint,
                         isPaired = isPaired,
                         history = history,
@@ -535,24 +562,29 @@ private fun LinkFlowMainScreen(
             // 下のお知らせ（チップの上）
             notice?.takeIf { overlayStep == null }?.let { n ->
                 BottomNotice(
-                    text = if (n.tone == NoticeTone.ERROR) "⚠ ${n.text}" else if (n.action != null) "☁ ${n.text}" else n.text,
+                    text = if (n.tone == NoticeTone.ERROR) "⚠ ${n.text}" else if (n.action == NoticeAction.OPEN_CLOUD) "☁ ${n.text}" else n.text,
                     icon = when (n.tone) {
                         NoticeTone.ERROR -> Icons.Outlined.ErrorOutline
-                        NoticeTone.WARNING -> Icons.Outlined.Cloud
+                        NoticeTone.WARNING ->
+                            if (n.action == NoticeAction.OPEN_UPDATE) Icons.Outlined.SystemUpdate else Icons.Outlined.Cloud
                         NoticeTone.SUCCESS -> Icons.Outlined.CheckCircle
                     },
                     tone = n.tone,
                     subText = n.subText,
-                    onClick = if (n.action == NoticeAction.OPEN_CLOUD) {
+                    onClick = n.action?.let { action ->
                         {
                             notice = null
-                            settingsExternalSub = cloudSettingsSub(BuildConfig.BILLING_ENABLED).name
+                            settingsExternalSub = when (action) {
+                                NoticeAction.OPEN_CLOUD -> cloudSettingsSub(BuildConfig.BILLING_ENABLED)
+                                NoticeAction.OPEN_UPDATE -> SettingsSub.APP
+                            }.name
                             scope.launch { pagerState.animateScrollToPage(MainPage.SETTINGS.ordinal) }
                         }
-                    } else {
-                        null
                     },
-                    onDismiss = { notice = null },
+                    onDismiss = {
+                        if (n.action == NoticeAction.OPEN_UPDATE) updateState.version?.let(app.updater::dismissNotice)
+                        notice = null
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 16.dp, vertical = 8.dp),

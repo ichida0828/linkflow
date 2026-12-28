@@ -39,6 +39,9 @@ class PresentationController(
 
     private val _screenOpen = MutableStateFlow(false)
 
+    /** 発表の画面を開いているか */
+    val screenOpen: StateFlow<Boolean> = _screenOpen.asStateFlow()
+
     private val _bindings = MutableStateFlow(settings.bindings)
     val bindings: StateFlow<KeyBindings> = _bindings.asStateFlow()
 

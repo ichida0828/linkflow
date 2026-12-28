@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
+import app.linkflow.android.data.AppUpdater
 import app.linkflow.android.data.AuthStore
 import app.linkflow.android.data.BatteryMonitor
 import app.linkflow.android.data.ClipboardHelper
@@ -28,10 +29,12 @@ import app.linkflow.android.data.Protocol
 import app.linkflow.android.data.ReceiveLog
 import app.linkflow.android.data.SubscriptionBilling
 import app.linkflow.android.data.TlsHelper
+import app.linkflow.android.data.TransferActivity
 import app.linkflow.android.service.LinkFlowNotificationListener
 import app.linkflow.android.service.LinkFlowService
 import app.linkflow.android.ui.DocumentScannerActivity
 import app.linkflow.android.ui.PresentationOverlay
+import app.linkflow.android.update.createAppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +73,10 @@ class LinkFlowApp : Application() {
     lateinit var billing: SubscriptionBilling
         private set
     lateinit var presentationController: PresentationController
+        private set
+
+    /** アプリの更新。git 版は GitHub のリリースから、play 版は何もしない実装（Google Play が更新する） */
+    lateinit var updater: AppUpdater
         private set
 
     @Volatile
@@ -162,6 +169,11 @@ class LinkFlowApp : Application() {
             clock = { android.os.SystemClock.uptimeMillis() },
             onQuietChange = { pcClient.setPresentationQuiet(it) },
         )
+        updater = createAppUpdater(this) {
+            !presentationController.screenOpen.value &&
+                !presentationController.backgroundActive.value &&
+                !TransferActivity.isBusy
+        }
     }
 
     /**
