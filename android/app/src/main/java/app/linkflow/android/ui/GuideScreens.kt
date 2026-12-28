@@ -163,6 +163,7 @@ internal fun SyncConsentScreen(onAnswer: (Boolean) -> Unit) {
                 Icons.Outlined.ContentPaste,
                 "クリップボード",
                 "コピーした文字や画像を、LinkFlow を開いたときに PC へ送ります。" +
+                    "LinkFlow キーボードで自動送信をオンにすると、アプリを閉じていても、コピーしたときに送ります。" +
                     "パスワードなどをコピーしていると、それも送ります。PC でコピーした内容もスマホに入ります。",
             ),
             Triple(

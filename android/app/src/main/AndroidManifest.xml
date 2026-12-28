@@ -138,6 +138,12 @@
             android:name=".data.FindPhoneStopReceiver"
             android:exported="false" />
 
+        <!-- LinkFlow キーボードからコピーした内容を受け取る。同じ署名のアプリかは KeyboardClipProvider の中で確かめる -->
+        <provider
+            android:name=".data.KeyboardClipProvider"
+            android:authorities="${applicationId}.keyboardclip"
+            android:exported="true" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -539,3 +539,13 @@ v1 は全接続・両方向で同一の静的鍵を使っていたため、(1) �
   任意の項目は、長すぎれば切り詰め、空や型違いは保存しない。「アプリの版・端末の情報」と「接続の状態」は、送る人が画面で外せる（既定は付ける）。送る前に、付ける値を画面に表示する。
 - 応答: `200 {"ok":true}`、`400`（JSON や項目が不正）、`413`（本体が 32 KiB を超える）、`415`（JSON でない）、`429`（同じ IP から 1 分に 3 回まで）、`500`（保存失敗）、`503`（D1 がない）。
 - 保存しないもの: IP アドレス（回数制限の判定にだけ使い、保存しない）、端末 ID、ペアリングの情報。
+
+## 15. LinkFlow キーボードからの受け取り（スマホの中だけ）
+
+- 別アプリの「LinkFlow キーボード」が、スマホでコピーした文字・画像を LinkFlow に渡す。Android 10 以降、裏にいるアプリはクリップボードを読めないが、既定のキーボードは読めるため。PC との通信は 7.1 と同じで、キーボードは通信しない。
+- 窓口: ContentProvider `{LinkFlow の applicationId}.keyboardclip` の `call()`。`checkSignatures` で同じ署名と確かめた相手だけを受け付け、違えば `SecurityException`。
+- `status`: 引数なし。`state` に `ready` / `not_paired` / `sync_off`（公開版は同意前も）を返す。
+- `send`: `arg` に `text` / `image`、`content` に読み取り用のパイプ（`ParcelFileDescriptor`）を渡す。文字は UTF-8 で 256 KiB まで、画像は元のファイルで 32 MiB まで。PC へは PNG にして 8 MiB 以内で送る。上限を超えたものは一部だけ送らず `unsupported` を返す。送り終わるまで返事をしない（最大 30 秒）。
+- `send` の `state`: `sent` / `already_synced`（PC と同じ内容）/ `unsupported` / `failed` と、`status` の `not_paired` / `sync_off`。
+- ループ防止: LinkFlow がスマホのクリップボードに書くときは、`ClipDescription.extras` に `app.linkflow.clip.SYNCED = true` を付ける。キーボードはこれが付いたコピーを渡さない。
+- キーボードは、機密の印（`EXTRA_IS_SENSITIVE`）が付いたコピーも渡さない。

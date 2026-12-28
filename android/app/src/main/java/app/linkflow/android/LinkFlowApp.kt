@@ -35,6 +35,8 @@ import app.linkflow.android.ui.PresentationOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * アプリ全体の共有コンポーネントを保持する Application クラス。
@@ -74,6 +76,11 @@ class LinkFlowApp : Application() {
 
     @Volatile
     var localHttpPort: Int = 0
+
+    private val ready = CountDownLatch(1)
+
+    /** 各部品の準備（onCreate）が終わるまで待つ。main スレッドからは呼ばない */
+    fun awaitReady(timeoutMs: Long): Boolean = ready.await(timeoutMs, TimeUnit.MILLISECONDS)
 
     val tlsIdentity: TlsHelper.DeviceTlsIdentity by lazy {
         TlsHelper.loadOrCreateIdentity(this)
@@ -162,6 +169,7 @@ class LinkFlowApp : Application() {
             clock = { android.os.SystemClock.uptimeMillis() },
             onQuietChange = { pcClient.setPresentationQuiet(it) },
         )
+        ready.countDown()
     }
 
     /**

@@ -8,11 +8,14 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -102,6 +105,20 @@ class ClipboardHelper(
     private val context: Context,
     val loopGuard: ClipboardLoopGuard = ClipboardLoopGuard(),
 ) {
+    companion object {
+        /**
+         * PC とそろっているコピーに付ける目印。LinkFlow キーボードはこれを見て送り返さない
+         * （画像は PNG にし直すとハッシュが変わり、ハッシュの比較だけでは PC から来たものと分からないため）
+         */
+        const val EXTRA_SYNCED = "app.linkflow.clip.SYNCED"
+
+        fun markSynced(clip: ClipData): ClipData = clip.apply {
+            description.extras = PersistableBundle(description.extras ?: PersistableBundle()).apply {
+                putBoolean(EXTRA_SYNCED, true)
+            }
+        }
+    }
+
     sealed interface ClipboardContent {
         val hash: String
 
@@ -174,6 +191,15 @@ class ClipboardHelper(
             readCurrentClipboard()
         } ?: return SyncResult.Empty
 
+        return sendContentToPc(pcClient, content, force)
+    }
+
+    /** 読み取り済みの内容を PC へ送る。[force] が false なら、PC と同じだと分かっている内容は送らない */
+    suspend fun sendContentToPc(
+        pcClient: PcClient,
+        content: ClipboardContent,
+        force: Boolean,
+    ): SyncResult {
         if (!force && loopGuard.shouldSuppressAutoSend(content.hash)) {
             return SyncResult.IgnoredByLoopGuard
         }
@@ -200,6 +226,16 @@ class ClipboardHelper(
         }
     }
 
+    /** キーボードから受け取った文字を送れる形にする。空・上限超えなら null */
+    fun textContent(text: String): ClipboardContent.Text? =
+        SelectedText.usable(text)?.let { ClipboardContent.Text(it, Protocol.sha256Hex(it)) }
+
+    /** キーボードから受け取った画像ファイルの中身を PNG にする。画像として読めなければ null */
+    fun imageContent(source: ByteArray): ClipboardContent.ImagePng? =
+        decodeToPngBytes { ByteArrayInputStream(source) }
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { ClipboardContent.ImagePng(it, Protocol.sha256Hex(it)) }
+
     /**
      * 利用者が選んだ・共有した文字を PC のクリップボードへ送る（手動の操作なので自動同期の設定は見ない）。
      * [alsoCopyToPhone] が true ならスマホのクリップボードにも入れる（文字を選んだときの「PC へコピー」用）。
@@ -214,7 +250,7 @@ class ClipboardHelper(
         val hash = Protocol.sha256Hex(usable)
         if (alsoCopyToPhone) {
             withContext(Dispatchers.Main) {
-                clipboardManager().setPrimaryClip(ClipData.newPlainText("LinkFlow", usable))
+                clipboardManager().setPrimaryClip(markSynced(ClipData.newPlainText("LinkFlow", usable)))
             }
         }
         val res = pcClient.sendClipboardText(usable, hash)
@@ -237,7 +273,7 @@ class ClipboardHelper(
 
         loopGuard.recordAppliedFromRemote(effectiveHash)
         runOnMainThread {
-            clipboardManager().setPrimaryClip(ClipData.newPlainText("LinkFlow", text))
+            clipboardManager().setPrimaryClip(markSynced(ClipData.newPlainText("LinkFlow", text)))
         }
         return effectiveHash
     }
@@ -268,7 +304,7 @@ class ClipboardHelper(
         loopGuard.recordAppliedFromRemote(effectiveHash)
         runOnMainThread {
             clipboardManager().setPrimaryClip(
-                ClipData.newUri(context.contentResolver, "LinkFlow Image", contentUri),
+                markSynced(ClipData.newUri(context.contentResolver, "LinkFlow Image", contentUri)),
             )
         }
         return effectiveHash
@@ -284,10 +320,12 @@ class ClipboardHelper(
         return false
     }
 
-    private fun decodeUriToPngBytes(uri: Uri): ByteArray? = runCatching {
-        val resolver = context.contentResolver
+    private fun decodeUriToPngBytes(uri: Uri): ByteArray? =
+        decodeToPngBytes { context.contentResolver.openInputStream(uri) }
+
+    private fun decodeToPngBytes(open: () -> InputStream?): ByteArray? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val maxEdge = max(bounds.outWidth, bounds.outHeight)
         var sampleSize = 1
         while (maxEdge > 0 && maxEdge / (sampleSize * 2) >= 2048) {
@@ -295,7 +333,7 @@ class ClipboardHelper(
         }
 
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        var bitmap = resolver.openInputStream(uri)?.use {
+        var bitmap = open()?.use {
             BitmapFactory.decodeStream(it, null, decodeOpts)
         } ?: return null
 
