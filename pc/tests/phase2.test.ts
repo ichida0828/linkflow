@@ -45,6 +45,7 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     downloadsDir: 'C:\\Downloads',
     autoCopyReceivedImages: true,
     openAtLogin: true,
+    autoUpdateEnabled: true,
     edgeDropEnabled: true,
     edgeDropSide: 'right',
     edgeDropVerticalPos: 50,

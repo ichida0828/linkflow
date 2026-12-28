@@ -25,13 +25,15 @@ export interface EditionFeatures {
   phoneControlTab: boolean;
   /** 「スマホを鳴らして探す」を「送信」タブに置く（スマホ操作タブが無い版） */
   findPhoneInTransferTab: boolean;
+  /** アプリが自分で更新する（Store 版は Microsoft Store が更新する） */
+  selfUpdate: boolean;
 }
 
 export function getEditionFeatures(edition: LinkFlowEdition): EditionFeatures {
   if (edition === 'store') {
-    return { betaFeatures: false, phoneControlTab: false, findPhoneInTransferTab: true };
+    return { betaFeatures: false, phoneControlTab: false, findPhoneInTransferTab: true, selfUpdate: false };
   }
-  return { betaFeatures: true, phoneControlTab: true, findPhoneInTransferTab: false };
+  return { betaFeatures: true, phoneControlTab: true, findPhoneInTransferTab: false, selfUpdate: true };
 }
 
 /** ビルド成果物の出力先（Git 版の dist / dist-electron を上書きしないよう Store 版は別フォルダ） */

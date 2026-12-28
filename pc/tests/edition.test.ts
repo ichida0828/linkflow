@@ -75,12 +75,14 @@ describe('版の分け方: 機能の有無', () => {
     expect(getEditionFeatures('git')).toEqual({
       betaFeatures: true,
       phoneControlTab: true,
-      findPhoneInTransferTab: false
+      findPhoneInTransferTab: false,
+      selfUpdate: true
     });
     expect(getEditionFeatures('store')).toEqual({
       betaFeatures: false,
       phoneControlTab: false,
-      findPhoneInTransferTab: true
+      findPhoneInTransferTab: true,
+      selfUpdate: false
     });
   });
 });

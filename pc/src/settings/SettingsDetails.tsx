@@ -6,6 +6,7 @@ import type {
   LinkFlowStateSnapshot,
   MeteredSyncMode
 } from '../../electron/types';
+import type { UpdateState } from '../../electron/updater';
 import { Icon } from '../ui/Icon';
 import { formatClock, formatHotkey } from '../ui/format';
 import { Field, Pill } from '../ui/parts';
@@ -688,6 +689,65 @@ export const KeyDetail: React.FC<DetailProps> = ({ state, patch }) => {
 };
 
 /* ---------- 起動時に開始 ---------- */
+const updateDescription = (update: UpdateState): string => {
+  switch (update.phase) {
+    case 'unsupported':
+      return 'この起動方法では自動で更新できません。インストーラーで入れた LinkFlow で使えます。';
+    case 'checking':
+      return '確認しています…';
+    case 'latest':
+      return `今の ${update.currentVersion} が最新です。`;
+    case 'downloading':
+      return `${update.version} をダウンロードしています（${update.percent ?? 0}%）`;
+    case 'ready':
+      return `${update.version} の準備ができました。LinkFlow を終了したときにも更新されます。`;
+    case 'error':
+      return update.message ?? '更新を確認できませんでした。';
+    default:
+      return `今の版は ${update.currentVersion} です。`;
+  }
+};
+
+/** 自動更新（Git 版だけ） */
+export const UpdateDetail: React.FC<DetailProps> = ({ state, patch }) => {
+  const { say } = useToast();
+  const { update } = state;
+  const ready = update.phase === 'ready';
+  const working = update.phase === 'checking' || update.phase === 'downloading';
+
+  const run = async () => {
+    try {
+      if (ready) {
+        await window.linkflow.installUpdate();
+      } else {
+        await window.linkflow.checkForUpdate();
+      }
+    } catch (err) {
+      say(err instanceof Error ? err.message : '更新できませんでした', 'err');
+    }
+  };
+
+  return (
+    <SetCard>
+      <ActionItem
+        label={ready ? `LinkFlow ${update.version} に更新できます` : 'LinkFlow の更新'}
+        desc={updateDescription(update)}
+        buttonLabel={ready ? '再起動して更新' : '更新を確認'}
+        primary={ready}
+        disabled={working || update.phase === 'unsupported'}
+        onClick={() => void run()}
+      />
+      <ToggleItem
+        label="自動で更新する"
+        desc="GitHub に新しい版が出ていないか 1 日 1 回確認し、裏でダウンロードします。"
+        checked={state.settings.autoUpdateEnabled}
+        disabled={update.phase === 'unsupported'}
+        onChange={(v) => void patch({ autoUpdateEnabled: v })}
+      />
+    </SetCard>
+  );
+};
+
 export const StartDetail: React.FC<DetailProps> = ({ state, patch }) => (
   <SetCard>
     <ToggleItem

@@ -56,6 +56,8 @@ import {
 } from './protocol';
 import { PcScreenStreamer } from './pcScreenStreamer';
 import { PresentationQuiet } from './presentationQuiet';
+import { transferActivity } from './transferActivity';
+import { canSelfUpdate, createElectronUpdaterBackend, UpdateManager, type UpdatePhase } from './updater';
 import { LruCache, mapWithConcurrency } from './photoThumbCache';
 import { RemoteControlManager } from './remoteControl';
 import { ScrcpyManager } from './scrcpyManager';
@@ -136,11 +138,13 @@ function guessTransferKind(fileName: string): TransferKind {
 /** スマホが発表モードの間は true になり、PC の通知（ポップアップ）を出さない */
 const presentationQuiet = new PresentationQuiet();
 
-function notifySimple(title: string, body: string): void {
+function notifySimple(title: string, body: string, onClick?: () => void): void {
   if (presentationQuiet.isQuiet()) return;
   try {
     if (Notification.isSupported()) {
-      new Notification({ title, body }).show();
+      const notification = new Notification({ title, body });
+      if (onClick) notification.on('click', onClick);
+      notification.show();
     }
   } catch {
     // 通知不可環境は無視
@@ -194,6 +198,23 @@ class LinkFlowAppController {
   private seamlessStandbyPromise: Promise<ScrcpyStatus> | null = null;
   private photoCacheDir = '';
   private stateDirtyWhileHidden = false;
+  /** Git 版の自動更新（Store 版・ソースから起動したときは何もしない） */
+  private readonly updates = new UpdateManager({
+    currentVersion: app.getVersion(),
+    backend: canSelfUpdate(this.features.selfUpdate, app.isPackaged, process.resourcesPath)
+      ? createElectronUpdaterBackend()
+      : null,
+    isAutoCheckEnabled: () => this.security.getSettings().autoUpdateEnabled,
+    isQuiet: () => presentationQuiet.isQuiet(),
+    isBusy: () => transferActivity.isBusy(),
+    onChanged: () => this.onUpdateChanged(),
+    onReady: (version) =>
+      notifySimple(
+        `LinkFlow ${version} に更新できます`,
+        '次に LinkFlow を終了したときに更新します。すぐ更新するときは、ここを押してください。',
+        () => this.showMainWindow()
+      )
+  });
 
   private readonly devServerUrl = process.env.VITE_DEV_SERVER_URL;
   private readonly appRootDir = path.resolve(__dirname, '..');
@@ -561,6 +582,7 @@ class LinkFlowAppController {
     this.syncClipboardPolling();
     void this.discovery.start(this.server.listeningPort);
     this.phoneClipboardWatcher?.start();
+    this.updates.start();
 
     powerMonitor.on('suspend', this.onSystemSuspend);
     powerMonitor.on('resume', this.onSystemResume);
@@ -628,6 +650,7 @@ class LinkFlowAppController {
   };
 
   shutdown(): void {
+    this.updates.stop();
     powerMonitor.off('suspend', this.onSystemSuspend);
     powerMonitor.off('resume', this.onSystemResume);
     powerMonitor.off('lock-screen', this.onScreenLock);
@@ -897,8 +920,21 @@ class LinkFlowAppController {
       scrcpyStatus: effectiveScrcpyStatus,
       seamlessCursor: cursorStatus,
       pendingScanRequestId: this.pendingScanRequestId,
-      latestScanResult: this.latestScanResult ? { ...this.latestScanResult } : null
+      latestScanResult: this.latestScanResult ? { ...this.latestScanResult } : null,
+      update: this.updates.getState()
     };
+  }
+
+  private lastUpdatePhase: UpdatePhase | null = null;
+
+  private onUpdateChanged(): void {
+    this.broadcastState();
+    // メニューは「再起動して更新」が出る・消えるときだけ作り直す
+    const { phase } = this.updates.getState();
+    if (phase !== this.lastUpdatePhase) {
+      this.lastUpdatePhase = phase;
+      this.rebuildTrayMenu?.();
+    }
   }
 
   private updateTrayTooltip(): void {
@@ -1943,6 +1979,9 @@ class LinkFlowAppController {
       };
       return sendFeedback(relayUrl, safeRequest, this.buildFeedbackPreview());
     });
+
+    ipcMain.handle('linkflow:check-update', () => this.updates.check());
+    ipcMain.handle('linkflow:install-update', () => this.updates.install());
   }
 
   /** ご意見に付ける情報（アプリの版・端末・操作中の端末の接続経路） */
@@ -2108,11 +2147,26 @@ class LinkFlowAppController {
       const pairedList = this.security.getPairedDevices();
       const activeId = this.security.getActiveDeviceId();
       const active = this.getActiveSession();
+      const update = this.updates.getState();
       const template: Electron.MenuItemConstructorOptions[] = [
         {
           label: 'LinkFlow を開く',
           click: () => this.showMainWindow()
         },
+        ...(update.phase === 'ready'
+          ? [
+              {
+                label: `再起動して更新（${update.version}）`,
+                click: () => {
+                  try {
+                    this.updates.install();
+                  } catch (err) {
+                    notifySimple('LinkFlow', err instanceof Error ? err.message : '更新できませんでした');
+                  }
+                }
+              } satisfies Electron.MenuItemConstructorOptions
+            ]
+          : []),
         // 2 台以上ペアリングしているときだけ、操作の対象端末を切り替えられる
         ...(pairedList.length >= 2
           ? [

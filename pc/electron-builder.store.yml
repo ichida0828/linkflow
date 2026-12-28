@@ -24,6 +24,8 @@ files:
   - assets/**
   - package.json
   - "!**/*.map"
+  # Store 版は Microsoft Store が更新するので、自動更新の部品は入れない
+  - "!node_modules/electron-updater/**"
 extraMetadata:
   main: dist-electron-store/main.js
 

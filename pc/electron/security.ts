@@ -60,6 +60,7 @@ export function createDefaultAppSettings(): AppSettings {
     downloadsDir: path.join(homeDir, 'Downloads', 'LinkFlow'),
     autoCopyReceivedImages: true,
     openAtLogin: true,
+    autoUpdateEnabled: true,
     edgeDropEnabled: true,
     edgeDropSide: 'right',
     // 既定は右下（画面の下端）
