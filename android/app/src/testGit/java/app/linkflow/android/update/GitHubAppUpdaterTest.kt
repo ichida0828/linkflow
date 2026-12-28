@@ -110,6 +110,20 @@ class GitHubAppUpdaterTest {
     }
 
     @Test
+    fun tapRightAfterCheckFinished_isNotIgnored() = repeat(50) {
+        enqueueRelease()
+        enqueueApk()
+        val updater = updater()
+        updater.check()
+        // 結果が出た瞬間に押す
+        runBlocking(Dispatchers.Unconfined) { updater.state.first { it.phase == Phase.AVAILABLE } }
+        updater.downloadAndInstall()
+        updater.awaitDownload()
+        assertEquals(it + 1, launched.size)
+        File(temp.root, "apks").deleteRecursively()
+    }
+
+    @Test
     fun sameOrOlderVersion_isLatest() {
         enqueueRelease(releaseJson("3.3.0"))
         val updater = updater()

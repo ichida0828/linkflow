@@ -7,7 +7,6 @@ import app.linkflow.android.data.AppUpdater.State
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,7 +53,10 @@ class GitHubAppUpdater(
 
     private var found: ReleaseApk? = null
     private var lastAttemptAt: Long? = null
-    private var job: Job? = null
+
+    /** 画面に出す状態で判断する。処理の終わりを待つ形だと、結果が出た直後に押された操作を取りこぼす */
+    private val isWorking: Boolean
+        get() = _state.value.phase == Phase.CHECKING || _state.value.phase == Phase.DOWNLOADING
 
     private val client by lazy {
         OkHttpClient.Builder()
@@ -85,10 +87,10 @@ class GitHubAppUpdater(
 
     @Synchronized
     override fun check() {
-        if (job?.isActive == true) return
+        if (isWorking) return
         lastAttemptAt = now()
         _state.value = State(Phase.CHECKING)
-        job = scope.launch {
+        scope.launch {
             try {
                 val release = fetchLatest()?.takeIf { isNewerVersion(it.version, currentVersion) }
                 found = release
@@ -114,13 +116,13 @@ class GitHubAppUpdater(
     @Synchronized
     override fun downloadAndInstall() {
         val release = found ?: return
-        if (job?.isActive == true) return
+        if (isWorking) return
         if (!canStart()) {
             _state.value = available(release, "発表中やファイルの送受信中は更新できません。終わってからお試しください")
             return
         }
         _state.value = available(release).copy(phase = Phase.DOWNLOADING)
-        job = scope.launch {
+        scope.launch {
             val message = try {
                 val apk = download(release)
                 when {
