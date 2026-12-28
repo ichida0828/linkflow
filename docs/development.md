@@ -45,6 +45,23 @@ cd android
 - Play 版の定期購入の商品 ID は `linkflow_cloud`。Play Console で、月額の基本プランと「新規のお客様・1 か月無料」の特典を作ります。無料期間の表示は Play が返した特典から決めるので、使えない人には出ません。画面で選べるプランは 1 つなので、基本プランは 1 つだけにします。
 - プライバシーポリシーは [privacy-policy.md](privacy-policy.md) を直すと、GitHub Pages の [公開ページ](https://ichida0828.github.io/linkflow/privacy-policy) に反映されます（`main` の `docs/` から作り、ほかの文書は `docs/_config.yml` で除いています）。内容を変えたら施行日も直してください。アプリから開く URL は `android/app/build.gradle.kts` の `PRIVACY_POLICY_URL` です。
 
+**Git 版のリリース**
+
+Git 版のアプリは、GitHub の最新のリリース（下書き・プレリリースは除く）を見て自動で更新します。リリースには次の 4 つを付けてください。名前は変えないでください。
+
+| ファイル | できる場所 | 使いみち |
+|---|---|---|
+| `LinkFlow-<版>.apk` | `assembleGitRelease` の APK を、この名前にしたもの | スマホの更新 |
+| `LinkFlow-Setup-<版>.exe` | `pc/release/` | PC の更新 |
+| `LinkFlow-Setup-<版>.exe.blockmap` | `pc/release/` | 変わった部分だけをダウンロードするため |
+| `latest.yml` | `pc/release/` | PC が新しい版を見つけるため |
+
+- タグは `v<版>`（例 `v3.4.0`）にします。`latest.yml` にはインストーラーの SHA-512 が入っているので、必ず同じビルドの組で付けます。作り直したら 3 つとも差し替えてください。
+- 4 つがそろうまで下書きにしておき、そろってから公開します。先に公開すると、`latest.yml` がない間は PC の更新の確認が失敗します。
+- スマホは、今のアプリと同じ署名鍵で、`versionCode` が大きい APK だけを受け付けます。
+- PC のインストーラーは署名していないので、更新の安全は GitHub のアカウントが守られていることが前提です。アカウントの 2 段階認証は必ずオンにしておいてください。
+- 更新のコードは、PC は `pc/electron/updater.ts`、スマホは `android/app/src/git/` の `update` です。公開版には入れません。PC でソースから起動したときは動きません。
+
 **中継サーバー**
 
 ```powershell
