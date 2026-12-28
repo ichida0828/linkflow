@@ -3,8 +3,8 @@
 > **これは下書きです。まだ効力はありません。** 公開する前に、【 】の部分を決めて書き換え、この囲みと題名の「（下書き・未公開）」を消してください。公開した URL は、Play Console と `android/app/build.gradle.kts` の `PRIVACY_POLICY_URL` の両方に入れます。
 
 施行日：【公開する日】
-開発者：【Google Play に表示する開発者名】
-連絡先：【問い合わせ用のメールアドレス】
+開発者：Ichida Shusuke
+連絡先：linkflow.support.jp@gmail.com
 
 このポリシーは、Android アプリ「LinkFlow」と、組み合わせて使う Windows アプリ「LinkFlow」（以下「本アプリ」）に適用します。
 
