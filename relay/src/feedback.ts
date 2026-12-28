@@ -3,11 +3,14 @@
  * - POST /feedback（JSON）。認証なし・匿名で送れる
  * - D1 の feedback 表に保存する。IP アドレスや端末 ID は保存しない
  * - 連続送信は Workers の Rate Limiting（FEEDBACK_LIMITER）で抑える（バインディングがなければ制限しない）
+ * - 受け取ってから 1 年を過ぎたものは、毎日の定期実行で消す（プライバシーポリシーの保存期間）
  * 本文・連絡先はログに出さない。
  */
 
 /** 受け付ける本文の最大文字数 */
 export const MAX_FEEDBACK_MESSAGE_LENGTH = 4000;
+/** ご意見の保存期間（365 日） */
+export const FEEDBACK_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
 /** 連絡先の最大文字数 */
 export const MAX_FEEDBACK_CONTACT_LENGTH = 200;
 /** リクエスト本体の最大バイト数 */
@@ -75,6 +78,15 @@ export function parseFeedback(body: unknown): ParseResult {
       transport: optionalText(b.transport, 16),
     },
   };
+}
+
+/** 保存期間を過ぎたご意見を消し、消した件数を返す。失敗は呼び出し元へ伝え、次の日にまた試す */
+export async function deleteExpiredFeedback(env: FeedbackEnv, now = Date.now()): Promise<number> {
+  if (!env.CODES_DB) return 0;
+  const result = await env.CODES_DB.prepare('DELETE FROM feedback WHERE created_at < ?1')
+    .bind(now - FEEDBACK_RETENTION_MS)
+    .run();
+  return result.meta.changes;
 }
 
 function json(status: number, body: unknown): Response {

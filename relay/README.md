@@ -240,4 +240,6 @@ node scripts/feedback.mjs list --since 2027-01-01 --limit 50
 node scripts/feedback.mjs show 3
 ```
 
+受け取ってから 1 年を過ぎたご意見は、毎日 3:00（日本時間）の定期実行で自動的に消えます（`src/feedback.ts` の `FEEDBACK_RETENTION_MS`）。消したものは元に戻せません。
+
 連絡先が書かれたご意見は個人情報を含むので、返事が済んだら消すことをおすすめします（`npx wrangler d1 execute linkflow-codes --remote --command "DELETE FROM feedback WHERE id = 3"`）。

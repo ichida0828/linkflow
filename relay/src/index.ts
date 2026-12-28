@@ -5,7 +5,7 @@ import {
   getEntitlementMode,
   parseEntitlementHeader,
 } from './entitlement';
-import { handleFeedback } from './feedback';
+import { deleteExpiredFeedback, handleFeedback } from './feedback';
 import { RelayRoom, type RelayEnv } from './relayRoom';
 
 export { RelayRoom };
@@ -23,6 +23,7 @@ function jsonResponse(status: number, body: unknown): Response {
  * - GET /health: 疎通確認
  * - GET /ws?room=<roomId>&role=pc|android (Authorization: Bearer <authProof>): Durable Object へ転送
  * - POST /feedback: ユーザーからのご意見を D1 に保存（docs/protocol.md 14 節）
+ * - 定期実行（毎日）: 保存期間を過ぎたご意見を消す
  */
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
@@ -71,5 +72,10 @@ export default {
     const roomObjectId = env.RELAY_ROOM.idFromName(roomObjectName(validated.roomId, validated.purpose));
     const stub = env.RELAY_ROOM.get(roomObjectId);
     return stub.fetch(request);
+  },
+
+  async scheduled(_controller: ScheduledController, env: RelayEnv): Promise<void> {
+    const deleted = await deleteExpiredFeedback(env);
+    console.log(`feedback[retention] deleted=${deleted}`);
   },
 };
