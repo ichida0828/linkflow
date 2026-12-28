@@ -61,6 +61,7 @@ Windows PC と Android スマートフォンをワイヤレスでつなぎ、写
 - [使い方と機能の詳細](docs/usage.md)：必要なもの、はじめかた、できることの一覧、つながり方と安全性、複数の端末、Git 版と公開版、β版機能の設定、中継サーバーを自分で立てる方法
 - [開発の手順](docs/development.md)：フォルダの構成、ビルドとテスト、APK の署名
 - [通信の仕様](docs/protocol.md)：PC・Android・中継サーバーの間のやり取り
+- [プライバシーポリシー](https://ichida0828.github.io/linkflow/privacy-policy)：送るデータ、保存するデータ、止め方・消し方
 
 ## ライセンス
 

@@ -1,10 +1,8 @@
-# LinkFlow プライバシーポリシー（下書き・未公開）
+# LinkFlow プライバシーポリシー
 
-> **これは下書きです。まだ効力はありません。** 公開する前に、【 】の部分を決めて書き換え、この囲みと題名の「（下書き・未公開）」を消してください。公開した URL は、Play Console と `android/app/build.gradle.kts` の `PRIVACY_POLICY_URL` の両方に入れます。
-
-施行日：【公開する日】
-開発者：Ichida Shusuke
-連絡先：linkflow.support.jp@gmail.com
+- 施行日：2026 年 12 月 28 日
+- 開発者：Ichida Shusuke
+- 連絡先：[linkflow.support.jp@gmail.com](mailto:linkflow.support.jp@gmail.com)
 
 このポリシーは、Android アプリ「LinkFlow」と、組み合わせて使う Windows アプリ「LinkFlow」（以下「本アプリ」）に適用します。
 
@@ -78,4 +76,4 @@ QR コードの読み取りと、通知の中から認証コードを見つけ�
 
 ## 7. 変更
 
-内容を変えるときは、このページを更新し、施行日を書き換えます。大きく変わるときは、アプリの中でもお知らせします。
+内容を変えるときは、このページを更新し、施行日を書き換えます。これまでの変更は、[GitHub の履歴](https://github.com/ichida0828/linkflow/commits/main/docs/privacy-policy.md)で確かめられます。

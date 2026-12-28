@@ -53,7 +53,7 @@ android {
         targetSdk = 36
         versionCode = 330
         versionName = "3.3.0"
-        buildConfigField("String", "PRIVACY_POLICY_URL", "\"\"")
+        buildConfigField("String", "PRIVACY_POLICY_URL", "\"https://ichida0828.github.io/linkflow/privacy-policy\"")
         // 画面は日本語のみなので、不要な他言語リソースを省く
         resourceConfigurations += listOf("ja", "en")
         // WebRTC のネイティブライブラリ（ABI ごとに 7〜16 MB）が APK を膨らませるので、32 ビット x86 は外す
@@ -64,7 +64,7 @@ android {
 
     // 版の分け方（docs/protocol.md 11 節）。git: GitHub 配布の版 / play: Google Play の公開版
     // STORE_EDITION: ストアの決まりに合わせる版。APK のインストール画面を開かず、通知は同意を得てから PC へ送る
-    // PRIVACY_POLICY_URL: 公開したプライバシーポリシーの URL。空の間は設定に出さない（公開版を出す前に必ず入れる）
+    // PRIVACY_POLICY_URL: 公開したプライバシーポリシーの URL（元の文書は docs/privacy-policy.md）。空なら設定に出さない
     flavorDimensions += "dist"
     productFlavors {
         create("git") {

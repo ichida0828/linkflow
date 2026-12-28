@@ -1,0 +1,10 @@
+# GitHub Pages の設定。公開するのはプライバシーポリシーだけで、ほかの文書は GitHub で読む
+title: LinkFlow
+description: Windows PC と Android スマホをつなぐアプリ
+lang: ja
+theme: jekyll-theme-primer
+exclude:
+  - demo
+  - usage.md
+  - development.md
+  - protocol.md

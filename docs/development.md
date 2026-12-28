@@ -43,7 +43,7 @@ cd android
 
 - Git 版の署名は `android/keystore.properties`、Play 版の署名は `android/keystore-play.properties`（どちらも `storeFile`・`storePassword`・`keyAlias`・`keyPassword`）。Play 版の鍵がなければ未署名の AAB ができます。これらの中身や署名鍵はリポジトリに入れないでください（`.gitignore` で除外しています）。
 - Play 版の定期購入の商品 ID は `linkflow_cloud`。Play Console で、月額の基本プランと「新規のお客様・1 か月無料」の特典を作ります。無料期間の表示は Play が返した特典から決めるので、使えない人には出ません。画面で選べるプランは 1 つなので、基本プランは 1 つだけにします。
-- Play 版を出す前に、公開したプライバシーポリシーの URL を `android/app/build.gradle.kts` の `PRIVACY_POLICY_URL` に入れます（空の間は設定に出ません）。下書きは [privacy-policy.md](privacy-policy.md) です。
+- プライバシーポリシーは [privacy-policy.md](privacy-policy.md) を直すと、GitHub Pages の [公開ページ](https://ichida0828.github.io/linkflow/privacy-policy) に反映されます（`main` の `docs/` から作り、ほかの文書は `docs/_config.yml` で除いています）。内容を変えたら施行日も直してください。アプリから開く URL は `android/app/build.gradle.kts` の `PRIVACY_POLICY_URL` です。
 
 **中継サーバー**
 
