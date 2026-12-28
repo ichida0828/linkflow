@@ -105,7 +105,7 @@ describe('自動更新', () => {
     expect(backend.check).toHaveBeenCalledTimes(1);
   });
 
-  it('Store 版・ソースから起動したとき・設定ファイルがないときは動かさない', () => {
+  it('機能を持たない版・ソースから起動したとき・設定ファイルがないときは動かさない', () => {
     const exists = (p: string) => p === path.join('res', 'app-update.yml');
     expect(canSelfUpdate(true, true, 'res', exists)).toBe(true);
     expect(canSelfUpdate(false, true, 'res', exists)).toBe(false);

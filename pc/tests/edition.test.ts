@@ -82,7 +82,7 @@ describe('版の分け方: 機能の有無', () => {
       betaFeatures: false,
       phoneControlTab: false,
       findPhoneInTransferTab: true,
-      selfUpdate: false
+      selfUpdate: true
     });
   });
 });

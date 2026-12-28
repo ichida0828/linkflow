@@ -3,3 +3,5 @@ dist-store/
 dist-electron-store/
 # Store 用パッケージ（MSIX）の出力
 release-store/
+# 公開版のインストーラーの出力
+release-public/

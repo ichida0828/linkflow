@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Git 版（GitHub のリリースで配る版）の自動更新。
+ * インストーラーで入れた LinkFlow の自動更新（Git 版は latest.yml、公開版は public.yml を見る）。
  * 1 日 1 回リリースを確認し、新しい版があれば裏でダウンロードして、
  * 「再起動して更新」を押したとき、またはアプリを終了したときに入れ替える。
- * Store 版は Microsoft Store が更新するので動かさない。
+ * Microsoft Store 用の MSIX は Store が更新するので動かさない。
  */
 
 export type UpdatePhase =
-  /** この起動方法では自動更新できない（Store 版・ソースから起動したとき） */
+  /** この起動方法では自動更新できない（MSIX・ソースから起動したとき） */
   | 'unsupported'
   | 'idle'
   | 'checking'
@@ -181,7 +181,7 @@ export function describeUpdateError(err: unknown): string {
 }
 
 /**
- * 自動更新できる起動方法か。インストーラーで入れた Git 版だけが対象
+ * 自動更新できる起動方法か。インストーラーで入れたものだけが対象
  * （app-update.yml は、インストーラーを作るときに electron-builder が入れる）。
  */
 export function canSelfUpdate(

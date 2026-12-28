@@ -25,7 +25,7 @@ export interface AppSettings {
   downloadsDir: string;
   autoCopyReceivedImages: boolean;
   openAtLogin: boolean;
-  /** 新しい版を 1 日 1 回確認し、裏でダウンロードする（Git 版だけ） */
+  /** 新しい版を 1 日 1 回確認し、裏でダウンロードする */
   autoUpdateEnabled: boolean;
   edgeDropEnabled: boolean;
   edgeDropSide: 'right' | 'left';
@@ -267,7 +267,7 @@ export interface LinkFlowStateSnapshot {
   seamlessCursor: SeamlessCursorStatus;
   pendingScanRequestId: string | null;
   latestScanResult: ScanResultInfo | null;
-  /** 自動更新の状態（Git 版だけが使う） */
+  /** 自動更新の状態 */
   update: UpdateState;
 }
 

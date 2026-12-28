@@ -110,7 +110,6 @@ fun PairingScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val pcDownloadUrl = remember { pcDownloadUrl(BuildConfig.BILLING_ENABLED) }
     var mode by rememberSaveable { mutableStateOf(MODE_INTRO) }
     var rawCode by remember { mutableStateOf("") }
     var isPairing by remember { mutableStateOf(false) }
@@ -212,7 +211,7 @@ fun PairingScreen(
         )
 
         MODE_GET_PC -> GetPcAppPage(
-            url = pcDownloadUrl.orEmpty(),
+            url = pcDownloadUrl(BuildConfig.STORE_EDITION),
             onBack = { mode = MODE_INTRO },
         )
 
@@ -221,13 +220,9 @@ fun PairingScreen(
             errorMessage = errorMessage,
             onBack = onBack,
             onQuitGuide = onQuitGuide,
-            onGetPcApp = if (pcDownloadUrl != null) {
-                {
-                    errorMessage = null
-                    mode = MODE_GET_PC
-                }
-            } else {
-                null
+            onGetPcApp = {
+                errorMessage = null
+                mode = MODE_GET_PC
             },
             onScan = { startScan() },
             onText = {
@@ -283,7 +278,7 @@ private fun IntroPage(
     errorMessage: String?,
     onBack: (() -> Unit)?,
     onQuitGuide: (() -> Unit)?,
-    onGetPcApp: (() -> Unit)?,
+    onGetPcApp: () -> Unit,
     onScan: () -> Unit,
     onText: () -> Unit,
 ) {
@@ -331,7 +326,7 @@ private fun IntroPage(
             StepRow(number = 1, text = "PC の LinkFlow を開きます")
             StepRow(number = 2, text = "下のボタンで、PC の QR を読み取ります")
         }
-        if (onGetPcApp != null) GetPcAppButton(onGetPcApp)
+        GetPcAppButton(onGetPcApp)
         if (errorMessage != null) ErrorBanner(errorMessage)
     }
 }
@@ -424,7 +419,7 @@ private fun GetPcAppPage(url: String, onBack: () -> Unit) {
         }
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             StepRow(number = 1, text = "PC で上のアドレスを開きます")
-            StepRow(number = 2, text = "「LinkFlow-Setup」をダウンロードして開きます")
+            StepRow(number = 2, text = pcDownloadStep(BuildConfig.STORE_EDITION))
             StepRow(number = 3, text = "この画面を戻って、QR を読み取ります")
         }
         if (openFailed) ErrorBanner("開けませんでした。上のアドレスを PC で入力してください。")

@@ -22,12 +22,15 @@ npm run dev    # 開発用に起動（Vite + Electron）
 npm run build        # Git 版（β 版の機能あり）
 npm start            # ビルドしたものを起動
 npm run pack:git     # Git 版のインストーラー（release/LinkFlow-Setup-<版>.exe）
-npm run build:store  # Microsoft Store 版（β 版の機能なし。出力は dist-store/ と dist-electron-store/）
+npm run pack:public  # 公開版のインストーラー（release-public/LinkFlow-Public-Setup.exe）
+npm run build:store  # 公開版のビルドだけ（β 版の機能なし。出力は dist-store/ と dist-electron-store/）
 ```
 
 Git 版のインストーラーの設定は `electron-builder.git.yml` です。署名はしていません。scrcpy は同梱しません。設定とペアリングの保存先は、ソースから動かしたときと同じ（`%APPDATA%\linkflow-pc`）です。
 
-Store 版の MSIX は `npm run pack:store` で作ります（`electron-builder.store.yml`）。Partner Center で決まる `identityName`・`publisher`・`publisherDisplayName` は、今は `<...>` の仮の値です。詳しくは `pc/build-store/README.md` を見てください。
+公開版（β 版の機能を出さない版）は、[GitHub Pages のトップページ](https://ichida0828.github.io/linkflow/)で配ります。設定は `electron-builder.public.yml`、ページは `docs/index.html` です。Git 版と同じ `appId` なので、同じ PC に入れるとあとから入れたほうに置き換わります。
+
+Microsoft Store には出さない方針ですが、MSIX を作る仕組みは残しています。MSIX は `npm run pack:store` で作ります（`electron-builder.store.yml`）。Partner Center で決まる `identityName`・`publisher`・`publisherDisplayName` は、今は `<...>` の仮の値です。詳しくは `pc/build-store/README.md` を見てください。
 
 **Android 版**（JDK 21 が必要です）
 
@@ -45,22 +48,24 @@ cd android
 - Play 版の定期購入の商品 ID は `linkflow_cloud`。Play Console で、月額の基本プランと「新規のお客様・1 か月無料」の特典を作ります。無料期間の表示は Play が返した特典から決めるので、使えない人には出ません。画面で選べるプランは 1 つなので、基本プランは 1 つだけにします。
 - プライバシーポリシーは [privacy-policy.md](privacy-policy.md) を直すと、GitHub Pages の [公開ページ](https://ichida0828.github.io/linkflow/privacy-policy) に反映されます（`main` の `docs/` から作り、ほかの文書は `docs/_config.yml` で除いています）。内容を変えたら施行日も直してください。アプリから開く URL は `android/app/build.gradle.kts` の `PRIVACY_POLICY_URL` です。
 
-**Git 版のリリース**
+**リリース**
 
-Git 版のアプリは、GitHub の最新のリリース（下書き・プレリリースは除く）を見て自動で更新します。リリースには次の 4 つを付けてください。名前は変えないでください。
+PC 版と、スマホの Git 版は、GitHub の最新のリリース（下書き・プレリリースは除く）を見て自動で更新します。リリースには次の 6 つを付けてください。名前は変えないでください。
 
 | ファイル | できる場所 | 使いみち |
 |---|---|---|
 | `LinkFlow-<版>.apk` | `assembleGitRelease` の APK を、この名前にしたもの | スマホの更新 |
 | `LinkFlow-Setup-<版>.exe` | `pc/release/` | PC の更新 |
 | `LinkFlow-Setup-<版>.exe.blockmap` | `pc/release/` | 変わった部分だけをダウンロードするため |
-| `latest.yml` | `pc/release/` | PC が新しい版を見つけるため |
+| `latest.yml` | `pc/release/` | PC の Git 版が新しい版を見つけるため |
+| `LinkFlow-Public-Setup.exe` | `pc/release-public/` | PC の公開版。トップページのダウンロードと更新 |
+| `public.yml` | `pc/release-public/` | PC の公開版が新しい版を見つけるため |
 
-- タグは `v<版>`（例 `v3.4.0`）にします。`latest.yml` にはインストーラーの SHA-512 が入っているので、必ず同じビルドの組で付けます。作り直したら 3 つとも差し替えてください。
-- 4 つがそろうまで下書きにしておき、そろってから公開します。先に公開すると、`latest.yml` がない間は PC の更新の確認が失敗します。
+- タグは `v<版>`（例 `v3.4.0`）にします。`latest.yml` と `public.yml` にはインストーラーの SHA-512 が入っているので、必ず同じビルドの組で付けます。作り直したら組ごと差し替えてください。
+- 6 つがそろうまで下書きにしておき、そろってから公開します。トップページと公開版の更新は「最新のリリース」のファイルを開くので、公開版の 2 つが欠けると、ダウンロードも更新もできなくなります。
 - スマホは、今のアプリと同じ署名鍵で、`versionCode` が大きい APK だけを受け付けます。
 - PC のインストーラーは署名していないので、更新の安全は GitHub のアカウントが守られていることが前提です。アカウントの 2 段階認証は必ずオンにしておいてください。
-- 更新のコードは、PC は `pc/electron/updater.ts`、スマホは `android/app/src/git/` の `update` です。公開版には入れません。PC でソースから起動したときは動きません。
+- 更新のコードは、PC は `pc/electron/updater.ts`、スマホは `android/app/src/git/` の `update` です。スマホの公開版には入れません。PC でソースから起動したときは動きません。
 
 **中継サーバー**
 
@@ -78,5 +83,5 @@ npm test
 push やプルリクエストのたびに、変わったフォルダの分だけ自動で確かめます（Actions の画面から手動でも動かせます）。リリースのタグを付けただけでは動きません。
 
 - `android.yml`（`android/` が変わったとき）: 古い Android に無い命令の検査（lint の `NewApi`）、Git 版・Play 版の単体テスト、Git 版 APK・Play 版 AAB の組み立て。CI には署名鍵を置いていないので、Git 版 APK はデバッグ用の鍵で署名され、Play 版 AAB は未署名です。Git 版 APK は動作確認用に 14 日間ダウンロードできます（配布には使わない）。テストで使う Robolectric の部品は、ダウンロードの失敗を減らすため GitHub のキャッシュに保存して使い回します。
-- `pc.yml`（`pc/` が変わったとき）: Windows で型チェック・テスト・Git 版と Store 版の組み立て（MSIX の生成はしない）。
+- `pc.yml`（`pc/` が変わったとき）: Windows で型チェック・テスト・Git 版と公開版の組み立て（インストーラーと MSIX の生成はしない）。
 - `relay.yml`（`relay/` が変わったとき）: 型チェックとテスト。Cloudflare への反映はしません。

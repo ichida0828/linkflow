@@ -198,7 +198,7 @@ class LinkFlowAppController {
   private seamlessStandbyPromise: Promise<ScrcpyStatus> | null = null;
   private photoCacheDir = '';
   private stateDirtyWhileHidden = false;
-  /** Git 版の自動更新（Store 版・ソースから起動したときは何もしない） */
+  /** 自動更新（MSIX・ソースから起動したときは何もしない） */
   private readonly updates = new UpdateManager({
     currentVersion: app.getVersion(),
     backend: canSelfUpdate(this.features.selfUpdate, app.isPackaged, process.resourcesPath)

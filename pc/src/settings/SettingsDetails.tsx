@@ -708,7 +708,7 @@ const updateDescription = (update: UpdateState): string => {
   }
 };
 
-/** 自動更新（Git 版だけ） */
+/** 自動更新 */
 export const UpdateDetail: React.FC<DetailProps> = ({ state, patch }) => {
   const { say } = useToast();
   const { update } = state;

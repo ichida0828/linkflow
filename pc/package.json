@@ -13,6 +13,7 @@
     "test": "vitest run",
     "start": "node scripts/start.mjs",
     "pack:git": "npm run build && electron-builder --config electron-builder.git.yml --win nsis --publish never",
+    "pack:public": "npm run build:store && electron-builder --config electron-builder.public.yml --win nsis --publish never",
     "pack:store": "npm run build:store && electron-builder --config electron-builder.store.yml --win appx"
   },
   "dependencies": {
