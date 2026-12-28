@@ -83,6 +83,8 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_POINTER_SENSITIVITY = "pointer_sensitivity"
         private const val KEY_CLIPBOARD_SYNC_ENABLED = "clipboard_sync_enabled"
         private const val KEY_NOTIFICATION_MIRROR_ENABLED = "notification_mirror_enabled"
+        private const val KEY_SYNC_CONSENT_ANSWERED = "sync_consent_answered"
+        private const val KEY_PHOTO_LIST_ENABLED = "photo_list_enabled"
         private const val KEY_NOTIFICATION_CONSENT = "notification_consent_given"
         private const val KEY_NOTIFICATION_FILTER_MODE = "notification_filter_mode"
         private const val KEY_ALLOWED_NOTIFICATION_PACKAGES = "allowed_notification_packages"
@@ -210,6 +212,32 @@ class AuthStore(private val prefs: SharedPreferences) {
     var clipboardSyncEnabled: Boolean
         get() = prefs.getBoolean(KEY_CLIPBOARD_SYNC_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_CLIPBOARD_SYNC_ENABLED, value).apply()
+
+    /** PC の写真一覧に、スマホの最近の写真を出すか（公開版の設定で切り替える） */
+    var photoListEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PHOTO_LIST_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_PHOTO_LIST_ENABLED, value).apply()
+
+    /** クリップボードと最近の写真を自動で送る説明に、同意する・しないを答えたか（公開版で使う） */
+    val syncConsentAnswered: Boolean
+        get() = prefs.getBoolean(KEY_SYNC_CONSENT_ANSWERED, false)
+
+    /** 説明への答えを保存する。同意しなければ両方オフにする（あとから設定で 1 つずつオンにできる） */
+    fun answerSyncConsent(agreed: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_CLIPBOARD_SYNC_ENABLED, agreed)
+            .putBoolean(KEY_PHOTO_LIST_ENABLED, agreed)
+            .putBoolean(KEY_SYNC_CONSENT_ANSWERED, true)
+            .apply()
+    }
+
+    /** クリップボードを自動で同期してよいか。[consentRequired]（公開版）では、答えるまで同期しない */
+    fun canSyncClipboard(consentRequired: Boolean): Boolean =
+        clipboardSyncEnabled && (!consentRequired || syncConsentAnswered)
+
+    /** 最近の写真を PC に見せてよいか。[consentRequired]（公開版）では、答えるまで見せない */
+    fun canSharePhotoList(consentRequired: Boolean): Boolean =
+        !consentRequired || (syncConsentAnswered && photoListEnabled)
 
     var notificationMirrorEnabled: Boolean
         get() = prefs.getBoolean(KEY_NOTIFICATION_MIRROR_ENABLED, true)

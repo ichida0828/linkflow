@@ -117,7 +117,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) return
-        if (!app.authStore.isPaired() || !app.authStore.clipboardSyncEnabled) return
+        if (!app.authStore.isPaired() || !app.authStore.canSyncClipboard(BuildConfig.STORE_EDITION)) return
         window.decorView.post {
             lifecycleScope.launch {
                 app.clipboardHelper.syncCurrentClipboardToPc(app.pcClient, force = false)
@@ -243,6 +243,10 @@ private fun LinkFlowMainScreen(
         app.authStore.guideStep = null
         app.authStore.onboardingShown = true
     }
+    // 公開版は、クリップボードと最近の写真を自動で送る前に、説明して同意を聞く（ペアリングの直後に 1 回）
+    var needsSyncConsent by remember {
+        mutableStateOf(BuildConfig.STORE_EDITION && !app.authStore.syncConsentAnswered)
+    }
     var showConnection by rememberSaveable { mutableStateOf(false) }
 
     // ペアリング画面を開いて戻っても同じページに戻れるよう、早期 return より前で保持する
@@ -290,8 +294,8 @@ private fun LinkFlowMainScreen(
 
     // ペアリングが済んでから権限を要求する（はじめての画面でいきなり聞かない）。
     // 使い方ガイドの間は、写真は写真の段、通知は最後の画面で聞く
-    LaunchedEffect(isPaired, guideStep == null) {
-        if (!isPaired || guideStep != null || guideAskedPermissions) return@LaunchedEffect
+    LaunchedEffect(isPaired, guideStep == null, needsSyncConsent) {
+        if (!isPaired || needsSyncConsent || guideStep != null || guideAskedPermissions) return@LaunchedEffect
         val needed = buildList {
             if (!hasMediaPermission) add(mediaPermission)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -394,6 +398,16 @@ private fun LinkFlowMainScreen(
             },
             onBack = if (isPaired) ({ showPairingScreen = false }) else null,
             onQuitGuide = if (guideStep == GuideStep.CONNECT) finishGuide else null,
+        )
+        return
+    }
+
+    if (needsSyncConsent) {
+        SyncConsentScreen(
+            onAnswer = { agreed ->
+                app.authStore.answerSyncConsent(agreed)
+                needsSyncConsent = false
+            },
         )
         return
     }

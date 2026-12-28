@@ -154,6 +154,7 @@ fun SettingsScreen(
     var meteredSyncMode by remember { mutableStateOf(authStore.meteredSyncMode) }
     var serviceEnabled by remember { mutableStateOf(authStore.serviceEnabled) }
     var clipboardSyncEnabled by remember { mutableStateOf(authStore.clipboardSyncEnabled) }
+    var photoListEnabled by remember { mutableStateOf(authStore.photoListEnabled) }
     var notificationMirrorEnabled by remember { mutableStateOf(authStore.notificationMirrorEnabled) }
     var notificationFilterMode by remember { mutableStateOf(authStore.notificationFilterMode) }
     var allowedPackages by remember { mutableStateOf(authStore.allowedNotificationPackages.toList().sorted()) }
@@ -571,6 +572,21 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // 公開版: 最初の説明で選んだ「最近の写真」を、あとから変えられるようにする
+                    if (BuildConfig.STORE_EDITION) {
+                        LfCard(radius = 22.dp) {
+                            SwitchRow(
+                                label = "最近の写真を PC に表示",
+                                description = "スクリーンショットを含む最近の写真を、ペアリングした PC の一覧に出します。オフでも、選んだ写真は送れます",
+                                checked = photoListEnabled,
+                                onCheckedChange = { checked ->
+                                    photoListEnabled = checked
+                                    authStore.photoListEnabled = checked
+                                },
+                            )
                         }
                     }
 

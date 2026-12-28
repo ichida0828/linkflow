@@ -15,10 +15,12 @@ import android.net.wifi.WifiManager
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import app.linkflow.android.BuildConfig
 import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.R
 import app.linkflow.android.data.BatteryMonitor
 import app.linkflow.android.data.BatteryOptimizationPolicy
+import app.linkflow.android.data.GatedPhotoProvider
 import app.linkflow.android.data.LocalHttpServer
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient
@@ -156,6 +158,7 @@ class LinkFlowService : Service() {
         }
 
         app.mediaRepository.startObservingNewPhotos(serviceScope) { photo ->
+            if (!app.authStore.canSharePhotoList(BuildConfig.STORE_EDITION)) return@startObservingNewPhotos
             val isMetered = app.networkMonitor.refresh().isMetered
             if (!app.authStore.shouldSuppressAutoPhotoPush(isMetered)) {
                 app.pcClient.notifyPhotoAdded(photo)
@@ -299,7 +302,9 @@ class LinkFlowService : Service() {
             isMeteredProvider = {
                 app.authStore.effectiveMeteredForPc(app.networkMonitor.refresh().isMetered)
             },
-            photoProvider = app.mediaRepository,
+            photoProvider = GatedPhotoProvider(app.mediaRepository) {
+                app.authStore.canSharePhotoList(BuildConfig.STORE_EDITION)
+            },
             onKnock = { pcId, hosts, port, remoteIp ->
                 app.pcClient.onKnockReceived(hosts, port, remoteIp, fromPcId = pcId)
             },
@@ -324,7 +329,7 @@ class LinkFlowService : Service() {
                 app.openUrlOnDevice(url)
             },
             onClipboardText = { text, hash, origin ->
-                if (origin != Protocol.ORIGIN_ANDROID && app.authStore.clipboardSyncEnabled) {
+                if (origin != Protocol.ORIGIN_ANDROID && app.authStore.canSyncClipboard(BuildConfig.STORE_EDITION)) {
                     app.pcClient.recordIncomingHistory(
                         "クリップボード",
                         text.take(60),
@@ -336,7 +341,7 @@ class LinkFlowService : Service() {
                 }
             },
             onClipboardImage = { pngBytes, hash, origin ->
-                if (origin != Protocol.ORIGIN_ANDROID && app.authStore.clipboardSyncEnabled) {
+                if (origin != Protocol.ORIGIN_ANDROID && app.authStore.canSyncClipboard(BuildConfig.STORE_EDITION)) {
                     app.pcClient.recordIncomingHistory(
                         "クリップボード",
                         "画像 (${pngBytes.size / 1024} KB)",

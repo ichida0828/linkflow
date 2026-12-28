@@ -35,6 +35,52 @@ class AuthStoreTest {
     }
 
     @Test
+    fun 同意が要る版では_答えるまでクリップボードも写真も送らない() {
+        assertFalse(authStore.canSyncClipboard(consentRequired = true))
+        assertFalse(authStore.canSharePhotoList(consentRequired = true))
+        // Git 版は今までどおり
+        assertTrue(authStore.canSyncClipboard(consentRequired = false))
+        assertTrue(authStore.canSharePhotoList(consentRequired = false))
+
+        authStore.answerSyncConsent(agreed = true)
+        assertTrue(authStore.canSyncClipboard(consentRequired = true))
+        assertTrue(authStore.canSharePhotoList(consentRequired = true))
+    }
+
+    @Test
+    fun 同意しなければ両方オフになり_あとから1つずつ変えられる() {
+        authStore.answerSyncConsent(agreed = false)
+        assertTrue(authStore.syncConsentAnswered)
+        assertFalse(authStore.canSyncClipboard(consentRequired = true))
+        assertFalse(authStore.canSharePhotoList(consentRequired = true))
+
+        authStore.photoListEnabled = true
+        assertTrue(authStore.canSharePhotoList(consentRequired = true))
+        assertFalse(authStore.canSyncClipboard(consentRequired = true))
+    }
+
+    @Test
+    fun 許されていない間は写真を1枚も渡さない() {
+        var allowed = false
+        val photo = Protocol.PhotoItem(id = "1", name = "a.jpg", takenAt = 0L, size = 3L, width = 1, height = 1, mimeType = "image/jpeg")
+        val gated = GatedPhotoProvider(
+            object : PhotoProvider {
+                override fun getRecentPhotos(limit: Int) = listOf(photo)
+                override fun loadThumbnailJpeg(photoId: String, maxEdgePx: Int) = ByteArray(3)
+                override fun openOriginalPhoto(photoId: String) = photo to ByteArray(3).inputStream()
+            },
+        ) { allowed }
+        assertTrue(gated.getRecentPhotos(10).isEmpty())
+        assertNull(gated.loadThumbnailJpeg("1", 320))
+        assertNull(gated.openOriginalPhoto("1"))
+
+        allowed = true
+        assertEquals(listOf(photo), gated.getRecentPhotos(10))
+        assertEquals(3, gated.loadThumbnailJpeg("1", 320)!!.size)
+        assertEquals(photo, gated.openOriginalPhoto("1")!!.first)
+    }
+
+    @Test
     fun 同意が要る版では_同意するまで通知を送らない() {
         // 転送のスイッチは初めからオン。それだけでは送らない
         assertTrue(authStore.notificationMirrorEnabled)

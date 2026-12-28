@@ -34,6 +34,21 @@ interface PhotoProvider {
     fun openOriginalPhoto(photoId: String): Pair<Protocol.PhotoItem, InputStream>?
 }
 
+/** 許されている間だけ写真を渡す。許されていなければ、写真が 1 枚もないときと同じに答える */
+class GatedPhotoProvider(
+    private val delegate: PhotoProvider,
+    private val isAllowed: () -> Boolean,
+) : PhotoProvider {
+    override fun getRecentPhotos(limit: Int): List<Protocol.PhotoItem> =
+        if (isAllowed()) delegate.getRecentPhotos(limit) else emptyList()
+
+    override fun loadThumbnailJpeg(photoId: String, maxEdgePx: Int): ByteArray? =
+        if (isAllowed()) delegate.loadThumbnailJpeg(photoId, maxEdgePx) else null
+
+    override fun openOriginalPhoto(photoId: String): Pair<Protocol.PhotoItem, InputStream>? =
+        if (isAllowed()) delegate.openOriginalPhoto(photoId) else null
+}
+
 data class LocalPhoto(
     val item: Protocol.PhotoItem,
     val contentUri: Uri,

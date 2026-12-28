@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -139,6 +140,58 @@ internal fun GuideWelcomeScreen(onStart: () -> Unit, onSkipGuide: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/**
+ * クリップボードと最近の写真を自動で送る前の説明（公開版）。ペアリングの直後に出す。
+ * どちらかのボタンを押すまでは同期を始めない。戻るなどで閉じても、同意とは扱わない。
+ */
+@Composable
+internal fun SyncConsentScreen(onAnswer: (Boolean) -> Unit) {
+    val extra = LinkFlowTheme.extra
+    GuideFullPage(
+        spacing = 20.dp,
+        foot = {
+            GuideButton("同意する", { onAnswer(true) }, Modifier.fillMaxWidth())
+            GuideButton("同意しない", { onAnswer(false) }, Modifier.fillMaxWidth(), primary = false)
+        },
+    ) {
+        GuideHeading("自動で PC へ送るもの", "ペアリングした PC だけに送ります。")
+        listOf(
+            Triple(
+                Icons.Outlined.ContentPaste,
+                "クリップボード",
+                "コピーした文字や画像を、LinkFlow を開いたときに PC へ送ります。" +
+                    "パスワードなどをコピーしていると、それも送ります。PC でコピーした内容もスマホに入ります。",
+            ),
+            Triple(
+                Icons.Outlined.PhotoLibrary,
+                "最近の写真",
+                "写真へのアクセスを許可すると、スクリーンショットを含む最近の写真を PC の一覧に出します。" +
+                    "アプリを閉じている間に撮った写真も含みます。",
+            ),
+        ).forEach { (icon, title, text) ->
+            LfCard {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    IconBox(icon, extra.priSoft, extra.priText, size = 48.dp, iconSize = 25.dp, radius = 14.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(text, fontSize = 14.sp, lineHeight = 21.sp, color = extra.mute)
+                    }
+                }
+            }
+        }
+        Text(
+            text = "外出先では暗号化して中継サーバーを通し、開発者は中身を読めません。" +
+                "同意しなくても、自分で選んだ写真やファイルは送れます。あとから設定で 1 つずつ変えられます。",
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+            color = extra.mute,
+        )
     }
 }
 

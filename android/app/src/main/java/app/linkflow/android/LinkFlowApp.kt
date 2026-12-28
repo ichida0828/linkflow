@@ -107,7 +107,7 @@ class LinkFlowApp : Application() {
             tlsIdentityProvider = { tlsIdentity },
             onOpenUrlFromPc = { url -> openUrlOnDevice(url) },
             onClipboardTextFromPc = { text, hash, _ ->
-                if (authStore.clipboardSyncEnabled) {
+                if (authStore.canSyncClipboard(BuildConfig.STORE_EDITION)) {
                     clipboardHelper.applyRemoteText(text, hash)
                     receiveLog.setClip(text, hash)
                 }
