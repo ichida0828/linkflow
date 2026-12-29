@@ -56,7 +56,9 @@ class RelayCryptoTest {
     private fun handshake(pc: RelayCrypto.RelaySession, android: RelayCrypto.RelaySession) {
         val reply = android.handleHello(pc.createHello()).reply
         assertNotNull(reply)
-        assertNull(pc.handleHello(reply!!).reply)
+        val confirm = pc.handleHello(reply!!).reply
+        assertNotNull(confirm)
+        assertNull(android.handleHello(confirm!!).reply)
     }
 
     private fun bytes(s: String) = s.toByteArray(StandardCharsets.UTF_8)
@@ -135,9 +137,11 @@ class RelayCryptoTest {
         val v1 = good.copyOf().also { it[0] = 0x01 }
         assertFalse(android.handleHello(v1).valid)
 
-        // 不正 HELLO を受けても未確立のまま、正規 HELLO で確立する
+        // 不正 HELLO を受けても未確立のまま。正規の HELLO も、返事でなければ確立しない
         assertFalse(android.isEstablished)
         assertTrue(android.handleHello(good).valid)
+        assertFalse(android.isEstablished)
+        handshake(pc, android)
         assertTrue(android.isEstablished)
     }
 
@@ -200,11 +204,11 @@ class RelayCryptoTest {
         assertEquals(2L, counterOf(s1p2))
         assertEquals("a1", String(pc.decrypt(android1.encrypt(bytes("a1"))), StandardCharsets.UTF_8))
 
-        // Android が新 nonce で再接続。PC は新 HELLO を受けて鍵を張り直し、カウンタが 1 に戻る
+        // Android が新 nonce で再接続。PC は返事を確かめてから鍵を張り直し、カウンタが 1 に戻る
         val r = pc.handleHello(android2.createHello())
-        assertTrue(r.newSession)
+        assertFalse(r.newSession)
         assertNotNull(r.reply)
-        android2.handleHello(r.reply!!)
+        assertTrue(pc.handleHello(android2.handleHello(r.reply!!).reply!!).newSession)
         val s2p1 = pc.encrypt(bytes("s2-1"))
         assertEquals(1L, counterOf(s2p1))
         assertEquals("s2-1", String(android2.decrypt(s2p1), StandardCharsets.UTF_8))
@@ -285,9 +289,55 @@ class RelayCryptoTest {
         // PC は同じ接続のまま Android だけ再接続した場合も、旧 Android セッションの録画は通らない
         val andNew2 = mk(RelayCrypto.ROLE_ANDROID, 0x05)
         val r = pcNew.handleHello(andNew2.createHello())
-        andNew2.handleHello(r.reply!!)
+        pcNew.handleHello(andNew2.handleHello(r.reply!!).reply!!)
         assertThrows(AEADBadTagException::class.java) { pcNew.decrypt(recordedFromAndroid) }
         assertEquals("again", String(andNew2.decrypt(pcNew.encrypt(bytes("again"))), StandardCharsets.UTF_8))
+    }
+
+    @Test
+    fun replayedHelloAfterFakeOffline_neverRestoresSameKey() {
+        val pc = session(RelayCrypto.ROLE_PC)
+        val android = session(RelayCrypto.ROLE_ANDROID)
+        val firstHello = pc.createHello()
+        handshake(pc, android)
+        val confirmHello = pc.createHello()
+        val recorded = pc.encrypt(bytes("recorded"))
+        assertEquals("recorded", String(android.decrypt(recorded), StandardCharsets.UTF_8))
+
+        // つながったままの再送では何も変わらない
+        listOf(firstHello, confirmHello).forEach {
+            assertFalse(android.handleHello(it).newSession)
+            assertThrows(SecurityException::class.java) { android.decrypt(recorded) }
+        }
+
+        // 中継が偽の「相手がオフライン」のあとに録画を送り直す
+        val oldNonce = android.localNonce.copyOf()
+        android.dropSession()
+        assertFalse(oldNonce.contentEquals(android.localNonce))
+        listOf(firstHello, confirmHello).forEach {
+            assertFalse(android.handleHello(it).newSession)
+            assertFalse(android.isEstablished)
+        }
+
+        // 本物の相手とは、新しい鍵でつなぎ直せる
+        handshake(pc, android)
+        assertThrows(AEADBadTagException::class.java) { android.decrypt(recorded) }
+        assertEquals("ok", String(android.decrypt(pc.encrypt(bytes("ok"))), StandardCharsets.UTF_8))
+    }
+
+    @Test
+    fun replayedHelloFromPreviousPeer_isIgnored() {
+        val android = session(RelayCrypto.ROLE_ANDROID)
+        val pc1 = session(RelayCrypto.ROLE_PC)
+        val pc2 = session(RelayCrypto.ROLE_PC)
+        handshake(pc1, android)
+        val hello1 = pc1.createHello()
+        handshake(pc2, android)
+
+        val r = android.handleHello(hello1)
+        assertFalse(r.valid)
+        assertNull(r.reply)
+        assertArrayEquals(pc2.localNonce, android.getPeerNonce())
     }
 
     @Test

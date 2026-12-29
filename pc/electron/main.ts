@@ -71,6 +71,7 @@ import {
 } from './security';
 import { LinkFlowServer } from './server';
 import { canUsePairingRelay, PairingRelayManager } from './pairingRelay';
+import { PAIR_PROOF_VERSION } from './pairProof';
 import { RelayTunnelClient } from './relayTunnel';
 import { isRunnableFile } from './runnableFile';
 import { defaultShowNotification, formatTimestampPrefix, TransferManager } from './transfer';
@@ -1622,7 +1623,7 @@ class LinkFlowAppController {
         pairToken: token,
         certFingerprint: identity.certFingerprint,
         ...(trimmedRelayUrl && isValidHttpUrl(trimmedRelayUrl) ? { relayUrl: trimmedRelayUrl } : {}),
-        ...(relayPair ? { relayPair: true } : {})
+        ...(relayPair ? { relayPair: true, pairProof: PAIR_PROOF_VERSION } : {})
       };
 
       if (relayPair) {
@@ -1665,6 +1666,7 @@ class LinkFlowAppController {
         await this.seamlessCursor.stopStandby('unpaired');
       }
       this.security.removePairedDevice(targetId);
+      this.server.disconnectDevice(targetId);
       presentationQuiet.update(targetId, false);
       this.syncSessionsFromPaired();
       this.thumbCache.clear();
@@ -1970,14 +1972,14 @@ class LinkFlowAppController {
 
     // ご意見を送る: 本文・連絡先はログに出さない
     ipcMain.handle('linkflow:send-feedback', (_event, request: FeedbackSendRequest) => {
-      const relayUrl = this.security.getSettings().relayUrl.trim() || DEFAULT_RELAY_URL;
       const safeRequest: FeedbackSendRequest = {
         message: typeof request?.message === 'string' ? request.message : '',
         contact: typeof request?.contact === 'string' ? request.contact : undefined,
         includeDeviceInfo: request?.includeDeviceInfo === true,
         includeConnection: request?.includeConnection === true
       };
-      return sendFeedback(relayUrl, safeRequest, this.buildFeedbackPreview());
+      // ご意見は開発者あて。自前の中継を設定していても、公式の中継へ送る
+      return sendFeedback(DEFAULT_RELAY_URL, safeRequest, this.buildFeedbackPreview());
     });
 
     ipcMain.handle('linkflow:check-update', () => this.updates.check());

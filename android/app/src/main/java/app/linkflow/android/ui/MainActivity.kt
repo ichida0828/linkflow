@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
         // 再描画や画面回転で二重送信しないよう消費済みにする
         intent.action = null
 
-        val sharedUris = buildList<Uri> {
+        val receivedUris = buildList<Uri> {
             if (action == Intent.ACTION_SEND) {
                 IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { add(it) }
             } else {
@@ -146,10 +146,16 @@ class MainActivity : ComponentActivity() {
                     ?.let { addAll(it) }
             }
         }
+        val sharedUris = receivedUris.filter { isShareableUri(this, it) }
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
 
         if (!app.authStore.isPaired()) {
             incomingShareNotice.value = "PC と未ペアリングのため共有送信できません。先にペアリングしてください。"
+            return
+        }
+
+        if (receivedUris.isNotEmpty() && sharedUris.isEmpty()) {
+            incomingShareNotice.value = "このファイルは送れません。「送る」画面から選んでください。"
             return
         }
 

@@ -400,7 +400,8 @@ class RelayClientTest {
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                         val packet = bytes.toByteArray()
                         if (RelayCrypto.looksLikeHello(packet)) {
-                            helloReceived.complete(packet)
+                            // 2 通目からは、PC の返信に対する Android の返事
+                            if (!helloReceived.complete(packet)) pcSession.handleHello(packet)
                             return
                         }
                         val plain = runCatching { pcSession.decrypt(packet) }.getOrNull() ?: return

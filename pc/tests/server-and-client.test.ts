@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -197,6 +198,41 @@ describe('server & client: ペアリング・認証・証明書ピンニング�
     );
     expect(replayRes.statusCode).toBe(401);
     expect(JSON.parse(replayRes.body)).toEqual({ error: 'unauthorized' });
+  });
+
+  it('pairKey 付きのペアリングには署名付きで返し、壊れた pairKey では pairToken を使わない', async () => {
+    const { security, server } = setupPcEnvironment();
+    const port = await server.start();
+    const identity = security.getOrCreateIdentity();
+    const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const { token } = security.issuePairToken();
+    const post = (pairKey: string) => {
+      const body = Buffer.from(
+        JSON.stringify({
+          pairToken: token,
+          deviceId: 'android-proof',
+          deviceName: 'Phone',
+          androidPort: 51821,
+          androidCertFingerprint: identity.certFingerprint,
+          pairKey
+        })
+      );
+      return pinnedHttpsRequest(
+        port,
+        identity.certFingerprint,
+        'POST',
+        '/api/pair',
+        { 'Content-Type': 'application/json', 'Content-Length': String(body.length) },
+        body
+      );
+    };
+    expect((await post('broken')).statusCode).toBe(400);
+    const res = await post(publicKey.export({ format: 'der', type: 'spki' }).toString('base64'));
+    expect(res.statusCode).toBe(200);
+    expect(Object.keys(JSON.parse(res.body) as object)).toEqual(['proof']);
+    const saved = security.getPairedDeviceById('android-proof');
+    expect(saved).not.toBeNull();
+    expect(res.body).not.toContain(saved!.authToken);
   });
 
   it('不正トークンや未認証リクエストを HTTP 401・WS 401 で拒否し、正規トークンのみ許可する', async () => {

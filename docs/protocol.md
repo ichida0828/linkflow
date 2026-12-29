@@ -68,9 +68,18 @@ PC が生成し、Android が読み取る（または文字列貼り付けで入
 1. PC は QR を作るとき、中継が使える設定なら、`pairToken` から 10.1 と同じ導出で `roomId` / `authProof` / 鍵を作り、`/ws?room=<roomId>&role=pc&purpose=pair` で待機する（QR に `relayPair: true` を入れる）。待機は、新しい QR を作った・`pairToken` が消費された・期限が切れた・アプリを終了したときに閉じる。
 2. Android はまず `hosts` へ直接 `POST /api/pair` を試す（`relayPair` があるときは接続待ちを短くする）。全部届かず、`relayPair: true` かつ `relayUrl` があれば、同じ導出で `role=android&purpose=pair` の部屋に入る。
 3. 10.3 の E2E ハンドシェイクのあと、10.4 の HTTP トンネルで同じ `POST /api/pair` を送る。PC は自分の HTTPS サーバーで受けるので、検証・台数制限・応答は直接のときと同じ。トンネル経由のときは相手の IP が 127.0.0.1 になるため、`lastLanIp` は保存しない。
-4. 成功したら、発行された `authToken` で通常の接続（同じ Wi-Fi・テザリング・中継）に移り、ペアリング用の部屋は閉じる。
+4. PC が対応していれば（QR の `pairProof: 1`）、Android は要求に使い捨ての P-256 公開鍵 `pairKey`（SPKI の base64）を足し、PC は次の返事を返す。Android は、確かめられない返事では登録しない。
+   ```json
+   { "proof": { "payload": "<JSON 文字列>", "cert": "<証明書 DER の base64>", "signature": "<base64>" } }
+   ```
+   - `payload` の中身: `{"v":1,"pcId","pcName","key":"<PC の使い捨て公開鍵>","sealedToken":"<base64(IV 12B || 暗号文 || タグ 16B)>"}`
+   - 署名: PC の証明書の秘密鍵で、RSA PKCS#1 v1.5 + SHA-256。対象は `"linkflow-pair-proof-v1\n" + hex(SHA-256(要求の本文)) + "\n" + payload`
+   - `sealedToken` は `authToken` の AES-256-GCM。鍵は `HKDF-SHA256(ikm = ECDH の共有値, salt = SHA-256(要求の本文), info = "linkflow-pair-seal-v1", 32)`
+   - Android は、`cert` の SHA-256 が QR の `certFingerprint` と同じこと、署名が正しいことを確かめてから `payload` を読む
+5. 直接・中継のどちらでも、返事の `pcId` が QR と違えば登録しない。
+6. 成功したら、発行された `authToken` で通常の接続（同じ Wi-Fi・テザリング・中継）に移り、ペアリング用の部屋は閉じる。
 
-安全性は直接のときと同じ。QR（または文字のコード）を持つ人だけが登録でき、`pairToken` は 5 分・1 回限り。中継には `pairToken` そのものを送らない。中継を使わない設定の PC、`relayPair` を知らない古い PC では、今までどおり同じ Wi-Fi が必要。
+QR（または文字のコード）を持つ人だけが登録でき、`pairToken` は 5 分・1 回限り。4 の署名で、直接のときの証明書の確認と同じく、QR を出した PC 本人からの返事だと確かめる。QR に `pairProof` がない 3.5.0 以前の PC とは、署名なしで今までどおりペアリングする。中継には `pairToken` そのものを送らない。中継を使わない設定の PC、`relayPair` を知らない古い PC では、今までどおり同じ Wi-Fi が必要。
 
 ## 4. 3段階自動接続フロー（対称接続）
 
@@ -433,7 +442,7 @@ Phase 1〜3 と完全後方互換を保ったまま、PC マウス・キーボ�
 
 v1 は全接続・両方向で同一の静的鍵を使っていたため、(1) 何度も再接続すると nonce が衝突しうる、(2) 悪意ある中継が過去のセッションをまるごと再生できる、という弱点があった。v2 では接続ごとに鍵を変え、方向ごとに鍵を分ける。**v1 とは互換性がない**（Android 1.0.3 以降と PC の同時更新が必要。版 `0x01` のパケットは拒否する）。
 
-**セッション鍵**: 各側は中継 WebSocket を開くたびに 32 バイトの乱数 `localNonce` を生成する（再接続のたびに作り直す）。両者の nonce が揃ったら、`salt = N_pc || N_android`（64 バイト、常に PC の nonce が先）として次を導出する。
+**セッション鍵**: 各側は中継 WebSocket を開くたび、またセッションを破棄するたびに、32 バイトの乱数 `localNonce` を生成する。両者の nonce が揃ったら、`salt = N_pc || N_android`（64 バイト、常に PC の nonce が先）として次を導出する。
 - `kPcToAndroid = HKDF-SHA256(ikm = baseKey, salt, info = UTF8("linkflow-relay-pc-to-android-v2"), 32)`
 - `kAndroidToPc = HKDF-SHA256(ikm = baseKey, salt, info = UTF8("linkflow-relay-android-to-pc-v2"), 32)`
 - 各側は送信に自分向きの鍵、受信に相手向きの鍵を使う。
@@ -442,9 +451,15 @@ v1 は全接続・両方向で同一の静的鍵を使っていたため、(1) �
 
 **ハンドシェイク規則**（ループしない）:
 1. 中継から `peerOnline: true` を受けたら `HELLO(myNonce, seen = 把握済みの相手 nonce または 0)` を送る。
-2. 有効な相手 HELLO(peerN, seenMine) を受けたら、peerN が保存済みの相手 nonce と異なる場合に限り、保存してセッション鍵を導出し直し、送受信カウンタを両方リセットする。そのうえで `seenMine != myNonce` なら `HELLO(myNonce, peerN)` を返信する（等しければ返信しない）。
-3. 中継から `peerOnline: false` を受けた、または自分の WS が閉じたら、相手 nonce とセッション鍵を破棄する。
+2. 有効な相手 HELLO(peerN, seenMine) を受けたら、次の順に判断する。
+   - 今の相手ではなく、同じ `myNonce` のまま一度使った peerN なら無視する（前の鍵に戻さない）。
+   - `seenMine != myNonce` なら、鍵は作らずに `HELLO(myNonce, peerN)` を返信して、返事を求める。
+   - `seenMine == myNonce` で peerN が今の相手と同じなら、何もしない。
+   - `seenMine == myNonce` で peerN が新しければ、保存してセッション鍵を導出し、送受信カウンタを両方リセットする。peerN を `seen` に入れた HELLO をまだ送っていなければ、1 回だけ返信する。
+3. 中継から `peerOnline: false` を受けた、または自分の WS が閉じたら、相手 nonce とセッション鍵を破棄し、`myNonce` も作り直す。在室通知は中継が作るもので、認証されていないため。
 4. セッション確立前はデータを送らず、「接続済み」とも扱わない。
+
+HELLO には時刻がなく、録画して送り直せる。`seen` で「今の `myNonce` への返事」だと確かめてから鍵を作ることで、同じ鍵とカウンタの組が二度できないようにしている。パケットの形は 3.5.0 までと同じで、`seen` を確かめない 3.5.0 以前の版ともつながるが、この保護が両方向に効くのは両端が新しい版のとき。
 
 **DATA パケット**: `[0x02][direction: 0x00=PC→Android / 0x01=Android→PC][12B nonce = 4B のゼロ + 8B Big-Endian counter（1 から）][AES-256-GCM 暗号文][16B 認証タグ]`、AAD = 先頭 2 バイト。受信側は方向が相手側であること、counter が現セッションの最後に受理した値より大きいことを要求し、GCM 認証に成功したときだけ counter を更新する。旧セッションのパケットは鍵が異なるため認証に失敗して捨てられる。
 

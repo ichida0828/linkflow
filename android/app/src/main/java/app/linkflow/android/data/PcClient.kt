@@ -120,6 +120,8 @@ class PcClient(
     private val powerProfileProvider: () -> PowerProfile = { PowerProfile() },
     /** 中継へ接続するときに付ける利用資格ヘッダー（X-LinkFlow-Entitlement）の値。資格がなければ null */
     private val entitlementHeaderProvider: () -> String? = { null },
+    /** 公式の中継か（テストで差し替える） */
+    private val isOfficialRelay: (String) -> Boolean = AuthStore::isOfficialRelay,
     /** アクティブ PC が切り替わった（解除で変わった場合も含む）とき。PC 画面ミラーの切断などに使う */
     private val onActivePcChanged: () -> Unit = {},
     /** WebRTC P2P の実体を作る（null なら P2P は使わない）。中継につながったあとに、直接つなげるか試す */
@@ -306,7 +308,7 @@ class PcClient(
                         if (!resp.isSuccessful) {
                             throw IOException("ペアリング失敗 (${resp.code})")
                         }
-                        Protocol.PairResponse.fromJson(JSONObject(body))
+                        Protocol.PairResponse.fromJson(JSONObject(body)).also { requireSamePc(payload, it) }
                     }
                 }
 
@@ -359,6 +361,13 @@ class PcClient(
             )
         }
 
+    /** 返事の PC が QR の PC と違えば止める（ほかの PC の登録を上書きされないように） */
+    private fun requireSamePc(payload: Protocol.PairingPayload, response: Protocol.PairResponse) {
+        if (response.pcId != payload.pcId) {
+            throw PairRejectedException("QR と違う PC から返事が来たため、ペアリングを中止しました")
+        }
+    }
+
     /**
      * 暗号化した中継経由でペアリングする（同じ Wi-Fi でないとき）。
      * 部屋と鍵は authToken の代わりに pairToken から作る。ペアリング用の接続は利用資格が要らない。
@@ -377,6 +386,10 @@ class PcClient(
             sharedRelayHttpClient = sharedRelayHttpClient,
             purpose = RelayClient.PURPOSE_PAIR,
         )
+        // PC が対応していれば、返事に PC の署名を求める
+        val proofKey = if (payload.pairProof) PairProof.generateKeyPair() else null
+        val requestBody = proofKey?.let { PairProof.withKey(requestBodyJson, it) } ?: requestBodyJson
+        val requestBytes = requestBody.toByteArray(Charsets.UTF_8)
         val outcome = runCatching {
             coroutineScope {
                 val connection = launch { relay.connectAndWait() }
@@ -395,8 +408,8 @@ class PcClient(
                         method = "POST",
                         path = "/api/pair",
                         headers = mapOf("Content-Type" to "application/json"),
-                        contentLength = requestBodyJson.toByteArray(Charsets.UTF_8).size.toLong(),
-                        bodyStreamProvider = { requestBodyJson.toByteArray(Charsets.UTF_8).inputStream() },
+                        contentLength = requestBytes.size.toLong(),
+                        bodyStreamProvider = { requestBytes.inputStream() },
                         timeoutMs = RELAY_PAIR_TOTAL_TIMEOUT_MS,
                     )
                     val body = String(resp.body, Charsets.UTF_8)
@@ -410,7 +423,13 @@ class PcClient(
                         }
                         resp.status !in 200..299 -> throw IOException("ペアリング失敗 (${resp.status})")
                     }
-                    Protocol.PairResponse.fromJson(JSONObject(body))
+                    val pairRes = if (proofKey != null) {
+                        PairProof.open(body, requestBody, proofKey.private, payload.certFingerprint)
+                    } else {
+                        Protocol.PairResponse.fromJson(JSONObject(body))
+                    }
+                    requireSamePc(payload, pairRes)
+                    pairRes
                 } finally {
                     relay.close()
                     connection.cancel()
@@ -1644,8 +1663,10 @@ class PcClient(
     }
 
     private suspend fun connectRelayAndWait(): Boolean {
-        val token = authStore.authToken ?: return false
-        val relayUrl = authStore.relayUrl.takeIf { it.isNotBlank() } ?: return false
+        // トークンと中継先は、必ず同じ PC のものを使う（途中で PC が切り替わっても混ざらないように）
+        val pc = authStore.getActivePc() ?: return false
+        val token = pc.authToken.takeIf { it.isNotBlank() } ?: return false
+        val relayUrl = authStore.relayUrlOf(pc).takeIf { it.isNotBlank() } ?: return false
         if (!authStore.relayEnabled) return false
 
         lateinit var client: RelayClient
@@ -1708,7 +1729,8 @@ class PcClient(
             sharedRelayHttpClient = sharedRelayHttpClient,
             sharedLocalClientProvider = ::getLocalLoopbackClient,
             powerProfileProvider = powerProfileProvider,
-            entitlementHeaderProvider = entitlementHeaderProvider,
+            // 購入の情報や無料コードは公式の中継にだけ送る
+            entitlementHeaderProvider = { if (isOfficialRelay(relayUrl)) entitlementHeaderProvider() else null },
             p2pHostFactory = p2pHostFactory,
             onP2pOpenChanged = { open -> handleP2pOpenChanged(client, open) },
         )

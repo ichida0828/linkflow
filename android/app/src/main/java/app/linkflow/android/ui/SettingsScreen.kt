@@ -200,6 +200,8 @@ fun SettingsScreen(
 
     val scrollState = rememberScrollState()
     LaunchedEffect(subName) { scrollState.scrollTo(0) }
+    // 中継先は PC ごとに違うので、PC を切り替えたら読み直す
+    LaunchedEffect(activePcId) { relayUrl = authStore.relayUrl }
     LaunchedEffect(isPaired) {
         manualIp = authStore.manualPcIp.orEmpty()
         relayEnabled = authStore.relayEnabled
@@ -1248,9 +1250,9 @@ private fun FeedbackForm(authStore: AuthStore, pcClient: PcClient) {
                 appInfo = if (attachAppInfo) appInfo else null,
                 transport = if (attachTransport) transportValue else null,
             )
-            val url = authStore.relayUrl
             scope.launch {
-                val result = FeedbackSender.send(url, body)
+                // ご意見は開発者あて。PC ごとの中継先の設定には左右されない
+                val result = FeedbackSender.send(AuthStore.DEFAULT_RELAY_URL, body)
                 sending = false
                 val error = FeedbackSender.errorMessage(result)
                 if (error == null) {

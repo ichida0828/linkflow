@@ -28,6 +28,8 @@ export interface PairingQrPayload {
   relayUrl?: string;
   /** true のとき、PC が中継経由のペアリング待機をしている（スマホは直接つなげなければ中継へ） */
   relayPair?: boolean;
+  /** PC が、中継でのペアリングの返事に署名できる（スマホは署名のない返事を受け付けない） */
+  pairProof?: number;
 }
 
 /** POST /api/pair リクエストボディ */
@@ -38,6 +40,8 @@ export interface PairRequest {
   androidPort: number;
   androidCertFingerprint: string;
   tailscaleIp?: string | null;
+  /** 使い捨ての公開鍵（P-256・SPKI の base64）。あれば、返事は署名付きになる */
+  pairKey?: string;
 }
 
 /** POST /api/pair レスポンスボディ */
@@ -832,7 +836,8 @@ export function decodePairingUri(uri: string): PairingQrPayload {
     pairToken: obj.pairToken.toLowerCase(),
     certFingerprint: obj.certFingerprint,
     ...(relayUrl ? { relayUrl } : {}),
-    ...(relayUrl && obj.relayPair === true ? { relayPair: true } : {})
+    ...(relayUrl && obj.relayPair === true ? { relayPair: true } : {}),
+    ...(typeof obj.pairProof === 'number' ? { pairProof: obj.pairProof } : {})
   };
 }
 

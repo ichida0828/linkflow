@@ -90,6 +90,8 @@ object Protocol {
         val relayUrl: String? = null,
         /** PC が中継で待機していて、同じ Wi-Fi でなくても中継経由でペアリングできる */
         val relayPair: Boolean = false,
+        /** PC が中継でのペアリングの返事に署名できる。true なら、署名のない返事は受け付けない */
+        val pairProof: Boolean = false,
     )
 
     /** 直接のペアリングを短い待ち時間で切り上げて、すぐ中継に回れるようにするか */
@@ -840,6 +842,7 @@ object Protocol {
             certFingerprint = fingerprint,
             relayUrl = relayUrl,
             relayPair = json.optBoolean("relayPair", false),
+            pairProof = json.optInt("pairProof", 0) >= PairProof.VERSION,
         )
     }
 

@@ -29,6 +29,7 @@ class PcClientMultiPcTest {
     private lateinit var relayServer: MockWebServer
     private var activePcChangedCount = 0
     private var entitlementHeader: String? = null
+    private var officialRelay = true
     private val identity = TlsHelper.generateSelfSignedIdentity()
 
     @Before
@@ -40,11 +41,13 @@ class PcClientMultiPcTest {
         relayServer = MockWebServer().apply { start() }
         activePcChangedCount = 0
         entitlementHeader = null
+        officialRelay = true
         pcClient = PcClient(
             authStore = authStore,
             networkMonitor = NetworkMonitor(context),
             tlsIdentityProvider = { identity },
             entitlementHeaderProvider = { entitlementHeader },
+            isOfficialRelay = { officialRelay },
             onActivePcChanged = { activePcChangedCount++ },
         )
     }
@@ -156,5 +159,19 @@ class PcClientMultiPcTest {
             while (relayServer.requestCount < 2) delay(50L)
         }
         assertEquals(2, relayServer.requestCount)
+    }
+
+    @Test
+    fun 公式でない中継には利用資格を送らない() = runBlocking {
+        pair("pc-a", "PC-A", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", emptyList())
+        authStore.relayUrl = relayServer.url("/").toString().trimEnd('/')
+        entitlementHeader = "dummy-header-value"
+        officialRelay = false
+        relayServer.enqueue(MockResponse().setResponseCode(402))
+
+        pcClient.start()
+        val first = relayServer.takeRequest(10, java.util.concurrent.TimeUnit.SECONDS)
+        assertNotNull(first)
+        assertNull(first!!.getHeader(Entitlement.HEADER_NAME))
     }
 }

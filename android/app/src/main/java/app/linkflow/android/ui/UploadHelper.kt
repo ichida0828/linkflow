@@ -26,6 +26,17 @@ internal data class UploadSummary(
     val firstFileName: String?,
 )
 
+/**
+ * ほかのアプリから共有された URI を送ってよいか。
+ * file:// や LinkFlow 自身のファイルは LinkFlow の権限で開けてしまうので、ほかのアプリの content:// だけを受け付ける。
+ */
+internal fun isShareableUri(context: Context, uri: Uri): Boolean {
+    if (!uri.scheme.equals("content", ignoreCase = true)) return false
+    // authority は「ユーザー番号@名前」の形もある
+    val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotEmpty() } ?: return false
+    return context.packageManager.resolveContentProvider(authority, 0)?.packageName != context.packageName
+}
+
 internal fun queryShareMeta(context: Context, uri: Uri, intentType: String?): ShareMeta {
     val contentResolver = context.contentResolver
     var displayName: String? = null

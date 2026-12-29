@@ -4,6 +4,7 @@ import https from 'node:https';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { RELAY_VIRTUAL_HOST } from './client';
+import { buildPairProof, parsePairKey } from './pairProof';
 import {
   CLIPBOARD_IMAGE_MAX_BYTES,
   CLIPBOARD_TEXT_MAX_BYTES,
@@ -376,13 +377,13 @@ export class LinkFlowServer {
     });
 
     const phoneScreenWss = new WebSocketServer({ noServer: true });
-    phoneScreenWss.on('connection', (ws) => {
-      this.handlePhoneScreenWsConnection(ws);
+    phoneScreenWss.on('connection', (ws, req) => {
+      this.handlePhoneScreenWsConnection(ws, req);
     });
 
     const pcScreenWss = new WebSocketServer({ noServer: true });
-    pcScreenWss.on('connection', (ws) => {
-      this.handlePcScreenWsConnection(ws);
+    pcScreenWss.on('connection', (ws, req) => {
+      this.handlePcScreenWsConnection(ws, req);
     });
 
     httpsServer.on('upgrade', (req, socket, head) => {
@@ -756,10 +757,38 @@ export class LinkFlowServer {
     });
   }
 
-  private handlePhoneScreenWsConnection(ws: WebSocket): void {
+  /** 画面用のソケットを端末にひも付ける（解除したときに、その端末の分だけ閉じるため） */
+  private bindScreenSocket(ws: WebSocket, req: IncomingMessage): void {
+    const deviceId = this.requestDevice.get(req);
+    if (deviceId) this.socketDevice.set(ws, deviceId);
+  }
+
+  private isSocketDevicePaired(ws: WebSocket): boolean {
+    const deviceId = this.socketDevice.get(ws);
+    return deviceId !== undefined && this.security.getPairedDeviceById(deviceId) !== null;
+  }
+
+  /**
+   * 端末の直結 WebSocket を、画面用も含めてすべて閉じる。
+   * 認証は接続時だけなので、解除や再ペアリングで古い鍵が無効になったら、開いている接続もここで切る。
+   */
+  disconnectDevice(deviceId: string): void {
+    for (const ws of [...this.activeSockets, ...this.phoneScreenSockets, ...this.pcScreenSockets]) {
+      if (this.socketDevice.get(ws) !== deviceId) continue;
+      try {
+        ws.terminate();
+      } catch {
+        // 既に閉じている場合は無視
+      }
+    }
+  }
+
+  private handlePhoneScreenWsConnection(ws: WebSocket, req: IncomingMessage): void {
+    this.bindScreenSocket(ws, req);
     this.phoneScreenSockets.add(ws);
 
     ws.on('message', (rawData) => {
+      if (!this.isSocketDevicePaired(ws)) return;
       const buf = rawDataToBuffer(rawData);
       const frame = unpackScreenFrame(buf);
       if (frame) {
@@ -776,7 +805,8 @@ export class LinkFlowServer {
     });
   }
 
-  private handlePcScreenWsConnection(ws: WebSocket): void {
+  private handlePcScreenWsConnection(ws: WebSocket, req: IncomingMessage): void {
+    this.bindScreenSocket(ws, req);
     this.pcScreenSockets.add(ws);
     this.updatePcScreenSubscribers();
 
@@ -832,6 +862,8 @@ export class LinkFlowServer {
     this.callbacks.onWsConnected?.(remoteIp, deviceId);
 
     ws.on('message', (rawData) => {
+      // 閉じる途中に届いた分も、解除済みの端末からは受け付けない
+      if (!this.isSocketDevicePaired(ws)) return;
       keepalive.lastInboundAt = Date.now();
       keepalive.pingSentAt = null;
       try {
@@ -1123,6 +1155,12 @@ export class LinkFlowServer {
       return;
     }
 
+    const phoneKey = parsed.pairKey === undefined ? null : parsePairKey(parsed.pairKey);
+    if (parsed.pairKey !== undefined && !phoneKey) {
+      sendJson(res, 400, { error: 'invalid_pair_payload' });
+      return;
+    }
+
     if (!this.security.consumePairToken(parsed.pairToken)) {
       sendUnauthorized(res);
       return;
@@ -1160,6 +1198,8 @@ export class LinkFlowServer {
       }
       throw err;
     }
+    // 同じ端末の再ペアリングなら、前の鍵で開いた接続は閉じる
+    this.disconnectDevice(paired.deviceId);
     this.callbacks.onPaired?.(paired, viaLoopback ? null : remoteIp);
 
     const response: PairResponse = {
@@ -1167,7 +1207,7 @@ export class LinkFlowServer {
       pcId: identity.pcId,
       pcName: identity.pcName
     };
-    sendJson(res, 200, response);
+    sendJson(res, 200, phoneKey ? buildPairProof(raw, phoneKey, response, identity) : response);
   }
 
   private async handleUpload(

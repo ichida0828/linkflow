@@ -174,8 +174,11 @@ class ClipboardHelper(
             }
         }
 
+        // URI だけのコピーは、中身を開かずに URI の文字として扱う（coerceToText は file:// も LinkFlow の権限で開いてしまう）
         val text = item.text?.toString()
-            ?: runCatching { item.coerceToText(context)?.toString() }.getOrNull()
+            ?: runCatching {
+                if (uri != null && uri.scheme != "content") uri.toString() else item.coerceToText(context)?.toString()
+            }.getOrNull()
         val nonEmpty = text?.takeIf { it.isNotEmpty() } ?: return null
         val utf8Bytes = nonEmpty.toByteArray(StandardCharsets.UTF_8)
         if (utf8Bytes.size > Protocol.MAX_CLIPBOARD_TEXT_BYTES) {

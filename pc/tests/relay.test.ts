@@ -259,12 +259,28 @@ function makeSessionPair(
   };
 }
 
-/** PC 先行のハンドシェイクを完了させる（PC: HELLO(seen=0) -> Android: 返信 -> PC: 受理） */
+/** PC 先行のハンドシェイクを完了させる（PC: HELLO(seen=0) -> Android: 返信 -> PC: 受理して返信 -> Android: 受理） */
 function handshake(pc: RelaySession, android: RelaySession): void {
   const reply = android.handleHello(pc.createHello()).reply;
   if (!reply) throw new Error('Android が返信しませんでした');
   const last = pc.handleHello(reply);
-  if (last.reply) throw new Error('PC が余計な返信を要求しました');
+  if (!last.reply) throw new Error('PC が返信しませんでした');
+  if (android.handleHello(last.reply).reply) throw new Error('Android が余計な返信を要求しました');
+}
+
+/** 中継が両方に peerOnline を送ったときのように、双方の HELLO を返信がなくなるまで配達する */
+function exchangeHellos(pc: RelaySession, android: RelaySession): void {
+  const toPc: Buffer[] = [android.createHello()];
+  const toAndroid: Buffer[] = [pc.createHello()];
+  for (let i = 0; toPc.length + toAndroid.length > 0; i += 1) {
+    if (i > 10) throw new Error('ハンドシェイクが終わりません');
+    const a = toAndroid.shift();
+    const fromAndroid = a && android.handleHello(a).reply;
+    if (fromAndroid) toPc.push(fromAndroid);
+    const p = toPc.shift();
+    const fromPc = p && pc.handleHello(p).reply;
+    if (fromPc) toAndroid.push(fromPc);
+  }
 }
 
 function isHelloPacket(buf: Buffer): boolean {
@@ -377,6 +393,9 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     // 不正 HELLO を何度受けても未確立のまま
     expect(android.isEstablished).toBe(false);
     expect(android.handleHello(good).valid).toBe(true);
+    // 返事ではない HELLO だけでは確立しない
+    expect(android.isEstablished).toBe(false);
+    handshake(pc, android);
     expect(android.isEstablished).toBe(true);
   });
 
@@ -459,11 +478,12 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     const a1p1 = android1.encrypt(Buffer.from('a1'));
     expect(pc.decrypt(a1p1).toString()).toBe('a1');
 
-    // Android が再接続（新 nonce）。PC は同じ接続のまま、新 HELLO を受けて鍵を張り直す
+    // Android が再接続（新 nonce）。PC は同じ接続のまま、返事を確かめてから鍵を張り直す
     const r = pc.handleHello(android2.createHello());
-    expect(r.newSession).toBe(true);
+    expect(r.newSession).toBe(false);
     expect(r.reply).not.toBeNull();
-    android2.handleHello(r.reply!);
+    const r2 = android2.handleHello(r.reply!);
+    expect(pc.handleHello(r2.reply!)).toMatchObject({ newSession: true, reply: null });
     const s2p1 = pc.encrypt(Buffer.from('s2-1'));
     expect(s2p1.readBigUInt64BE(6)).toBe(1n); // カウンタが 1 に戻る
     expect(android2.decrypt(s2p1).toString()).toBe('s2-1');
@@ -560,9 +580,108 @@ describe('relay: E2E 暗号・リプレイ防止・トンネル多重化・直�
     // PC だけが同じ接続のまま、Android が新 nonce で再接続した場合も、旧 Android セッションの録画は通らない
     const andNew2 = mk(RELAY_ROLE_ANDROID, 0x05);
     const r = pcNew.handleHello(andNew2.createHello());
-    andNew2.handleHello(r.reply!);
+    pcNew.handleHello(andNew2.handleHello(r.reply!).reply!);
     expect(() => pcNew.decrypt(recordedFromAndroid)).toThrow();
     expect(andNew2.decrypt(pcNew.encrypt(Buffer.from('again'))).toString()).toBe('again');
+  });
+
+  it('中継が偽の切断や録画した HELLO を送っても、同じ鍵とカウンタには戻らない', () => {
+    const { pc, android } = makeSessionPair(VEC_AUTH_TOKEN);
+    const firstHello = android.createHello();
+    handshake(pc, android);
+    const confirmHello = android.createHello(); // seen = PC の nonce が入った HELLO
+    const recorded = android.encrypt(Buffer.from('recorded'));
+    const before = pc.encrypt(Buffer.from('same plaintext'));
+    expect(pc.decrypt(recorded).toString()).toBe('recorded');
+
+    // つながったままの再送では何も変わらない
+    for (const hello of [firstHello, confirmHello]) {
+      expect(pc.handleHello(hello).newSession).toBe(false);
+      expect(() => pc.decrypt(recorded)).toThrow();
+    }
+
+    // 偽の「相手がオフライン」のあとに録画を送り直す
+    const oldNonce = Buffer.from(pc.localNonce);
+    pc.dropSession();
+    expect(pc.localNonce.equals(oldNonce)).toBe(false);
+    for (const hello of [firstHello, confirmHello]) {
+      expect(pc.handleHello(hello).newSession).toBe(false);
+      expect(pc.isEstablished).toBe(false);
+      expect(() => pc.decrypt(recorded)).toThrow();
+    }
+
+    // 本物の相手とは、新しい鍵でつなぎ直せる
+    exchangeHellos(pc, android);
+    const after = pc.encrypt(Buffer.from('same plaintext'));
+    expect(after.subarray(2, 14).equals(before.subarray(2, 14))).toBe(true);
+    expect(after.subarray(14).equals(before.subarray(14))).toBe(false);
+    expect(android.decrypt(after).toString()).toBe('same plaintext');
+    expect(() => pc.decrypt(recorded)).toThrow();
+  });
+
+  it('同じ接続の中で、前の相手の HELLO を送り直しても前の鍵には戻らない（A→B→A）', () => {
+    const { pc, android } = makeSessionPair(VEC_AUTH_TOKEN);
+    const { android: android2 } = makeSessionPair(VEC_AUTH_TOKEN);
+    handshake(pc, android);
+    const helloA = android.createHello();
+    const recorded = android.encrypt(Buffer.from('recorded'));
+    handshake(pc, android2);
+
+    expect(pc.handleHello(helloA)).toEqual({ valid: false, newSession: false, reply: null });
+    expect(() => pc.decrypt(recorded)).toThrow();
+    expect(android2.decrypt(pc.encrypt(Buffer.from('ok'))).toString()).toBe('ok');
+  });
+
+  it('HELLO の返事を確かめない旧版（3.5.0 まで）ともつながる', () => {
+    // 旧版: 新しい相手 nonce を見た時点で鍵を作り、seen が違うときだけ返信する
+    const creds = deriveRelayCredentials(VEC_AUTH_TOKEN);
+    const legacy = (role: RelayRole) => {
+      const nonce = Buffer.alloc(32, role + 0x41);
+      let peer: Buffer | null = null;
+      return {
+        nonce,
+        peer: () => peer,
+        hello: () => buildRelayHello(creds.helloMacKey, role, nonce, peer),
+        handle(packet: Buffer): Buffer | null {
+          const h = parseRelayHello(
+            creds.helloMacKey,
+            packet,
+            role === RELAY_ROLE_PC ? RELAY_ROLE_ANDROID : RELAY_ROLE_PC
+          )!;
+          peer = h.nonce;
+          return h.seenPeerNonce.equals(nonce) ? null : buildRelayHello(creds.helloMacKey, role, nonce, peer);
+        }
+      };
+    };
+    for (const newRole of [RELAY_ROLE_PC, RELAY_ROLE_ANDROID] as RelayRole[]) {
+      for (const firstNew of [true, false]) {
+        const { pc, android } = makeSessionPair(VEC_AUTH_TOKEN);
+        const session = newRole === RELAY_ROLE_PC ? pc : android;
+        const old = legacy(newRole === RELAY_ROLE_PC ? RELAY_ROLE_ANDROID : RELAY_ROLE_PC);
+        // 中継は両方に peerOnline を送るので、どちらも最初に HELLO を送る
+        const toOld: Buffer[] = [session.createHello()];
+        const toNew: Buffer[] = [old.hello()];
+        let rounds = 0;
+        while (toOld.length + toNew.length > 0) {
+          expect((rounds += 1)).toBeLessThan(10);
+          const steps = [
+            () => {
+              const p = toNew.shift();
+              const r = p && session.handleHello(p).reply;
+              if (r) toOld.push(r);
+            },
+            () => {
+              const p = toOld.shift();
+              const r = p && old.handle(p);
+              if (r) toNew.push(r);
+            }
+          ];
+          for (const step of firstNew ? steps : steps.reverse()) step();
+        }
+        expect(session.getPeerNonce()?.equals(old.nonce)).toBe(true);
+        expect(old.peer()?.equals(session.localNonce)).toBe(true);
+      }
+    }
   });
 
   it('内部フレーム・チャンクの pack/unpack が動作する', () => {

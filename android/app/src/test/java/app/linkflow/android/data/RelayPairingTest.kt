@@ -72,6 +72,13 @@ class RelayPairingTest {
     }
 
     @Test
+    fun parsePairingUri_本人確認の印() {
+        assertTrue(Protocol.parsePairingUri(encode { put("pairProof", 1) }).pairProof)
+        // 3.5.0 までの PC の QR には印がない
+        assertFalse(Protocol.parsePairingUri(encode { }).pairProof)
+    }
+
+    @Test
     fun 中継に回す判定_relayPairとrelayUrlがそろえば回す() {
         val p = payload(relayPair = true, relayUrl = "https://relay.example.com")
         assertTrue(Protocol.canPairViaRelay(p))

@@ -51,6 +51,8 @@ class AuthStore(private val prefs: SharedPreferences) {
         val pcCertFingerprint: String,
         val hosts: List<String> = emptyList(),
         val pcPort: Int = Protocol.PC_PORT,
+        /** この PC とつなぐ中継サーバー。null なら共通の設定（なければ既定）を使う。空文字は「使わない」 */
+        val relayUrl: String? = null,
     )
 
     init {
@@ -109,6 +111,10 @@ class AuthStore(private val prefs: SharedPreferences) {
                 .digest(url.trim().trimEnd('/').toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) } in legacyHashes
         }
+
+        /** 公式の中継か。購入の情報や無料コードは、ここにだけ送る */
+        fun isOfficialRelay(url: String): Boolean =
+            Protocol.normalizeHttpUrl(url)?.trimEnd('/').equals(DEFAULT_RELAY_URL, ignoreCase = true)
     }
 
     @Synchronized
@@ -145,20 +151,26 @@ class AuthStore(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_RELAY_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_RELAY_ENABLED, value).apply()
 
+    /** アクティブ PC とつなぐ中継サーバー。PC ごとに持ち、ある PC の設定がほかの PC の通信に影響しないようにする */
     var relayUrl: String
-        get() {
-            val stored = prefs.getString(KEY_RELAY_URL, null)?.trim() ?: return DEFAULT_RELAY_URL
-            if (isLegacyRelayUrl(stored)) {
-                prefs.edit().putString(KEY_RELAY_URL, DEFAULT_RELAY_URL).apply()
-                return DEFAULT_RELAY_URL
-            }
-            return stored
-        }
+        get() = relayUrlOf(getActivePc())
+        @Synchronized
         set(value) {
             var normalized = Protocol.normalizeHttpUrl(value)?.trimEnd('/').orEmpty()
             if (isLegacyRelayUrl(normalized)) normalized = DEFAULT_RELAY_URL
-            prefs.edit().putString(KEY_RELAY_URL, normalized).apply()
+            val id = activePcId
+            if (id == null) {
+                prefs.edit().putString(KEY_RELAY_URL, normalized).apply()
+            } else {
+                updatePc(id) { it.copy(relayUrl = normalized) }
+            }
         }
+
+    /** [pc] とつなぐ中継サーバー。PC ごとの設定がない登録（3.5.0 まで）は、以前の共通の設定を使う */
+    fun relayUrlOf(pc: PairedPc?): String {
+        val stored = (pc?.relayUrl ?: prefs.getString(KEY_RELAY_URL, null))?.trim() ?: return DEFAULT_RELAY_URL
+        return if (isLegacyRelayUrl(stored)) DEFAULT_RELAY_URL else stored
+    }
 
     var manualPcIp: String?
         get() = prefs.getString(KEY_MANUAL_PC_IP, null)?.takeIf { it.isNotBlank() }
@@ -391,6 +403,7 @@ class AuthStore(private val prefs: SharedPreferences) {
         relayUrl: String? = null,
     ) {
         val id = pcId.trim()
+        val current = readPcs()
         val pc = PairedPc(
             pcId = id,
             pcName = pcName.trim(),
@@ -398,23 +411,16 @@ class AuthStore(private val prefs: SharedPreferences) {
             pcCertFingerprint = Protocol.normalizeFingerprint(pcCertFingerprint),
             hosts = normalizeHosts(hosts),
             pcPort = pcPort.takeIf { it in 1..65535 } ?: Protocol.PC_PORT,
+            relayUrl = Protocol.normalizeHttpUrl(relayUrl)?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+                ?: current.firstOrNull { it.pcId == id }?.relayUrl,
         )
-        val current = readPcs()
         val replaced = if (current.any { it.pcId == id }) {
             current.map { if (it.pcId == id) pc else it }
         } else {
             (current + pc).takeLast(MAX_PAIRED_PCS)
         }
         writePcs(replaced)
-        val normalizedRelayUrl = Protocol.normalizeHttpUrl(relayUrl)?.trimEnd('/')
-        prefs.edit()
-            .putString(KEY_ACTIVE_PC_ID, id)
-            .apply {
-                if (!normalizedRelayUrl.isNullOrEmpty()) {
-                    putString(KEY_RELAY_URL, normalizedRelayUrl)
-                }
-            }
-            .apply()
+        prefs.edit().putString(KEY_ACTIVE_PC_ID, id).apply()
     }
 
     /** すべての PC のペアリングを解除する */
@@ -519,6 +525,7 @@ class AuthStore(private val prefs: SharedPreferences) {
                         pcCertFingerprint = fingerprint,
                         hosts = normalizeHosts(hosts),
                         pcPort = o.optInt("pcPort", Protocol.PC_PORT).takeIf { it in 1..65535 } ?: Protocol.PC_PORT,
+                        relayUrl = if (o.has("relayUrl")) o.optString("relayUrl").trim() else null,
                     ),
                 )
             }
@@ -535,7 +542,8 @@ class AuthStore(private val prefs: SharedPreferences) {
                     .put("authToken", pc.authToken)
                     .put("pcCertFingerprint", pc.pcCertFingerprint)
                     .put("hosts", JSONArray().apply { pc.hosts.forEach { put(it) } })
-                    .put("pcPort", pc.pcPort),
+                    .put("pcPort", pc.pcPort)
+                    .apply { pc.relayUrl?.let { put("relayUrl", it) } },
             )
         }
         prefs.edit().putString(KEY_PAIRED_PCS_JSON, arr.toString()).apply()

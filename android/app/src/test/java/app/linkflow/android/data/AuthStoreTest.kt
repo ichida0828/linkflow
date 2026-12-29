@@ -245,4 +245,51 @@ class AuthStoreTest {
         authStore.relayUrl = "https://relay.example.com"
         assertEquals("https://relay.example.com", authStore.relayUrl)
     }
+
+    private fun pair(id: String, relayUrl: String?) = authStore.savePairing(
+        pcId = id,
+        pcName = id,
+        authToken = "token-$id",
+        pcCertFingerprint = "AB".repeat(32),
+        hosts = emptyList(),
+        relayUrl = relayUrl,
+    )
+
+    @Test
+    fun relayUrl_別のPCとペアリングしてもほかのPCの中継先は変わらない() {
+        pair("pc-a", AuthStore.DEFAULT_RELAY_URL)
+        pair("pc-b", "https://other.example.com")
+        assertEquals("https://other.example.com", authStore.relayUrl)
+
+        authStore.setActivePc("pc-a")
+        assertEquals(AuthStore.DEFAULT_RELAY_URL, authStore.relayUrl)
+
+        // 設定画面での変更も、いまの PC だけに効く
+        authStore.relayUrl = "https://mine.example.com"
+        assertEquals("https://mine.example.com", authStore.relayUrl)
+        authStore.setActivePc("pc-b")
+        assertEquals("https://other.example.com", authStore.relayUrl)
+
+        authStore.removePc("pc-b")
+        assertEquals("https://mine.example.com", authStore.relayUrl)
+    }
+
+    @Test
+    fun relayUrl_以前の版の共通の設定は引き継ぐ() {
+        authStore.relayUrl = "https://mine.example.com" // まだ PC がないので共通の設定に入る
+        pair("pc-a", null)
+        assertEquals("https://mine.example.com", authStore.relayUrl)
+        // 空にすると「使わない」
+        authStore.relayUrl = ""
+        assertEquals("", authStore.relayUrl)
+    }
+
+    @Test
+    fun isOfficialRelay_既定のURLだけがtrue() {
+        assertTrue(AuthStore.isOfficialRelay(AuthStore.DEFAULT_RELAY_URL))
+        assertTrue(AuthStore.isOfficialRelay(AuthStore.DEFAULT_RELAY_URL + "/"))
+        assertFalse(AuthStore.isOfficialRelay(AuthStore.DEFAULT_RELAY_URL + ".example.com"))
+        assertFalse(AuthStore.isOfficialRelay(AuthStore.DEFAULT_RELAY_URL.replace("https", "http")))
+        assertFalse(AuthStore.isOfficialRelay(""))
+    }
 }

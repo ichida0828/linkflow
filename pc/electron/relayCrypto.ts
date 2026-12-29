@@ -188,13 +188,17 @@ export interface RelayHelloResult {
  * データパケット: [0x02][direction][12B nonce = 4B 0 + 8B BE counter][ciphertext][16B tag]、AAD = 先頭 2 bytes
  */
 export class RelaySession {
-  readonly localNonce: Buffer;
+  private nonce: Buffer;
   private readonly helloMacKey: Buffer;
   private readonly baseKey: Buffer;
   private readonly localRole: RelayRole;
   private readonly localDirection: RelayDirection;
   private readonly peerDirection: RelayDirection;
   private peerNonce: Buffer | null = null;
+  /** 相手に「受け取った」と返した（seen に入れて送った）最後の相手 nonce */
+  private confirmedPeerNonce: Buffer | null = null;
+  /** 今の localNonce と組み合わせて鍵を作ったことのある相手 nonce */
+  private readonly usedPeerNonces = new Set<string>();
   private outboundKey: Buffer | null = null;
   private inboundKey: Buffer | null = null;
   private txCounter = 0n;
@@ -212,10 +216,14 @@ export class RelaySession {
       if (options.localNonce.length !== RELAY_SESSION_NONCE_BYTES) {
         throw new Error('localNonce は 32 バイトである必要があります。');
       }
-      this.localNonce = Buffer.from(options.localNonce);
+      this.nonce = Buffer.from(options.localNonce);
     } else {
-      this.localNonce = crypto.randomBytes(RELAY_SESSION_NONCE_BYTES);
+      this.nonce = crypto.randomBytes(RELAY_SESSION_NONCE_BYTES);
     }
+  }
+
+  get localNonce(): Buffer {
+    return this.nonce;
   }
 
   /** 相手 nonce が確定し、データを送受信できる状態か */
@@ -227,39 +235,59 @@ export class RelaySession {
     return this.peerNonce ? Buffer.from(this.peerNonce) : null;
   }
 
-  /** 現在把握している相手 nonce（なければ全 0）を seen に入れた HELLO を作る。 */
+  /** 確立済みの相手 nonce（なければ全 0）を seen に入れた HELLO を作る。 */
   createHello(): Buffer {
-    return buildRelayHello(this.helloMacKey, this.localRole, this.localNonce, this.peerNonce);
+    return this.helloFor(this.peerNonce);
+  }
+
+  private helloFor(seen: Buffer | null): Buffer {
+    if (seen) this.confirmedPeerNonce = seen;
+    return buildRelayHello(this.helloMacKey, this.localRole, this.nonce, seen);
   }
 
   /**
    * 受信した HELLO を処理する。不正な HELLO は無視（valid=false）。
-   * 相手 nonce が変わったらセッション鍵を導出し直し、送受信カウンタを 0 に戻す。
-   * seen が自分の nonce と異なるときだけ返信を要求する（ループしない）。
+   * HELLO は録画して送り直せるので、seen に今の localNonce が入っているもの（＝今の接続への返事）でだけ鍵を作る。
+   * それ以外には、相手の nonce を seen に入れた HELLO を返して、返事を求める。
+   * 同じ localNonce で一度使った相手 nonce には戻らない（同じ鍵でカウンタが 0 に戻るのを防ぐ）。
    */
   handleHello(packet: Buffer): RelayHelloResult {
     const peerRole = this.localRole === RELAY_ROLE_PC ? RELAY_ROLE_ANDROID : RELAY_ROLE_PC;
     const hello = parseRelayHello(this.helloMacKey, packet, peerRole);
     if (!hello) return { valid: false, newSession: false, reply: null };
 
-    let newSession = false;
-    if (this.peerNonce === null || !this.peerNonce.equals(hello.nonce)) {
-      this.peerNonce = hello.nonce;
-      const pcNonce = this.localRole === RELAY_ROLE_PC ? this.localNonce : hello.nonce;
-      const androidNonce = this.localRole === RELAY_ROLE_PC ? hello.nonce : this.localNonce;
-      const keys = deriveRelaySessionKeys(this.baseKey, pcNonce, androidNonce);
-      this.outboundKey = this.localRole === RELAY_ROLE_PC ? keys.pcToAndroid : keys.androidToPc;
-      this.inboundKey = this.localRole === RELAY_ROLE_PC ? keys.androidToPc : keys.pcToAndroid;
-      this.txCounter = 0n;
-      this.lastRxCounter = 0n;
-      newSession = true;
+    const isCurrent = this.peerNonce !== null && this.peerNonce.equals(hello.nonce);
+    const nonceId = hello.nonce.toString('hex');
+    if (!isCurrent && this.usedPeerNonces.has(nonceId)) {
+      return { valid: false, newSession: false, reply: null };
     }
-    const reply = hello.seenPeerNonce.equals(this.localNonce) ? null : this.createHello();
-    return { valid: true, newSession, reply };
+    if (!hello.seenPeerNonce.equals(this.nonce)) {
+      return { valid: true, newSession: false, reply: this.helloFor(hello.nonce) };
+    }
+    if (isCurrent) return { valid: true, newSession: false, reply: null };
+
+    this.peerNonce = hello.nonce;
+    this.usedPeerNonces.add(nonceId);
+    const pcNonce = this.localRole === RELAY_ROLE_PC ? this.nonce : hello.nonce;
+    const androidNonce = this.localRole === RELAY_ROLE_PC ? hello.nonce : this.nonce;
+    const keys = deriveRelaySessionKeys(this.baseKey, pcNonce, androidNonce);
+    this.outboundKey = this.localRole === RELAY_ROLE_PC ? keys.pcToAndroid : keys.androidToPc;
+    this.inboundKey = this.localRole === RELAY_ROLE_PC ? keys.androidToPc : keys.pcToAndroid;
+    this.txCounter = 0n;
+    this.lastRxCounter = 0n;
+    // 相手の nonce をまだ返していなければ返す（相手も、これを受け取るまで鍵を作らない）
+    const confirmed = this.confirmedPeerNonce?.equals(hello.nonce) === true;
+    return { valid: true, newSession: true, reply: confirmed ? null : this.helloFor(hello.nonce) };
   }
 
-  /** セッションを破棄する（相手がオフラインになったとき）。localNonce は変えない。 */
+  /**
+   * セッションを破棄する（相手がオフラインになったとき）。
+   * 「オフライン」の知らせは中継が送るもので信用できないため、localNonce も作り直し、同じ鍵が二度とできないようにする。
+   */
   dropSession(): void {
+    this.nonce = crypto.randomBytes(RELAY_SESSION_NONCE_BYTES);
+    this.usedPeerNonces.clear();
+    this.confirmedPeerNonce = null;
     this.peerNonce = null;
     this.outboundKey = null;
     this.inboundKey = null;
