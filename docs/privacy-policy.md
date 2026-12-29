@@ -1,6 +1,6 @@
 # LinkFlow プライバシーポリシー
 
-- 施行日：2026 年 12 月 28 日
+- 施行日：2026 年 12 月 29 日
 - 開発者：Ichida Shusuke
 - 連絡先：[linkflow.support.jp@gmail.com](mailto:linkflow.support.jp@gmail.com)
 
