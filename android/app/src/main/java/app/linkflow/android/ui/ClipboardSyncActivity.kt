@@ -48,6 +48,7 @@ class ClipboardSyncActivity : ComponentActivity() {
                 is ClipboardHelper.SyncResult.SentImage -> "クリップボードの画像を PC へ送信しました"
                 ClipboardHelper.SyncResult.Empty -> "送信できるテキストまたは画像がありません"
                 ClipboardHelper.SyncResult.IgnoredByLoopGuard -> "直前に受信したクリップボード内容と同一です"
+                ClipboardHelper.SyncResult.SkippedSensitive -> "機密の印が付いた内容のため送信しませんでした"
                 is ClipboardHelper.SyncResult.Failed -> "クリップボード送信に失敗: ${result.reason}"
             }
             Toast.makeText(this@ClipboardSyncActivity, message, Toast.LENGTH_SHORT).show()

@@ -1,6 +1,7 @@
 package app.linkflow.android.data
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -112,6 +113,12 @@ class ClipboardHelper(
          */
         const val EXTRA_SYNCED = "app.linkflow.clip.SYNCED"
 
+        /** パスワードなどのコピーに元のアプリが付ける印（ClipDescription.EXTRA_IS_SENSITIVE。定数は API 33 から） */
+        private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
+
+        fun isSensitive(description: ClipDescription?): Boolean =
+            description?.extras?.getBoolean(EXTRA_IS_SENSITIVE) == true
+
         fun markSynced(clip: ClipData): ClipData = clip.apply {
             description.extras = PersistableBundle(description.extras ?: PersistableBundle()).apply {
                 putBoolean(EXTRA_SYNCED, true)
@@ -138,6 +145,7 @@ class ClipboardHelper(
         data class SentImage(val hash: String) : SyncResult
         data object Empty : SyncResult
         data object IgnoredByLoopGuard : SyncResult
+        data object SkippedSensitive : SyncResult
         data class Failed(val reason: String) : SyncResult
     }
 
@@ -181,12 +189,18 @@ class ClipboardHelper(
 
     /**
      * クリップボードを読み取り、必要に応じて PC へ送信する。
-     * @param force true の場合は重複送信・クールダウン抑止を無視して即時送信する（手動送信ボタン/タイル用）
+     * @param force true の場合は重複送信・クールダウン抑止と機密の印を無視して即時送信する（手動送信ボタン/タイル用）
      */
     suspend fun syncCurrentClipboardToPc(
         pcClient: PcClient,
         force: Boolean = false,
     ): SyncResult {
+        // 自動のときは、機密の印が付いたコピーの中身を読まない
+        val skip = !force && withContext(Dispatchers.Main) {
+            isSensitive(clipboardManager().primaryClipDescription)
+        }
+        if (skip) return SyncResult.SkippedSensitive
+
         val content = withContext(Dispatchers.Main) {
             readCurrentClipboard()
         } ?: return SyncResult.Empty
