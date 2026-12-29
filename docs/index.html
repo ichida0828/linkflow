@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LinkFlow</title>
+<meta name="description" content="Windows PC と Android スマホをワイヤレスでつなぎ、写真・ファイル・クリップボード・通知をやり取りするアプリです。">
+<meta property="og:title" content="LinkFlow">
+<meta property="og:description" content="Windows PC と Android スマホをワイヤレスでつなぐアプリ">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='22 22 64 64'%3E%3Crect x='22' y='22' width='64' height='64' rx='15'/%3E%3Cpath d='M44.6 49.4h26L63 41.7M63.4 58.6h-26l7.7 7.7' fill='none' stroke='%23fff' stroke-width='4.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+/* 色はアプリの画面（pc/src の :root）に合わせる */
+:root {
+  color-scheme: light dark;
+  --bg: #fff; --surf: #f5f5f7; --line: #dcdce0; --ink: #0a0a0a; --mute: #55555e; --link: #1450c8;
+  --blue: #1a66f5; --deep: #0f4bc4;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #000; --surf: #141416; --line: #2a2c31; --ink: #fff; --mute: #a1a1aa; --link: #7faeff; --blue: #1450c8; --deep: #0d3a96; }
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.75 'Segoe UI Variable Text', 'Segoe UI', 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans JP', sans-serif; }
+a { color: var(--link); }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; border-radius: 6px; }
+h1, h2, h3, p, ol, dl, dd, figure { margin: 0; }
+h1, h2, h3 { line-height: 1.3; text-wrap: balance; word-break: auto-phrase; }
+h2 { font-size: clamp(25px, 3.4vw, 34px); }
+h3 { font-size: 19px; }
+.in { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+.hero { background: var(--blue); color: #fff; overflow: hidden; }
+.bar { display: flex; align-items: center; gap: 10px; padding-top: 20px; font-weight: 700; font-size: 18px; }
+.bar svg { width: 34px; height: 34px; }
+.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 40px; align-items: center; padding-top: 32px; padding-bottom: 56px; }
+.hero h1 { font-size: clamp(32px, 4.6vw, 50px); }
+.hero .lead { margin-top: 18px; font-size: 17px; }
+.btn { display: inline-flex; align-items: center; gap: 10px; min-height: 56px; margin-top: 28px; padding: 12px 26px; border-radius: 14px; background: #fff; color: #0a0a0a; font-weight: 700; font-size: 18px; text-decoration: none; }
+.btn:hover { background: #e7effe; }
+.hero small { display: block; margin-top: 12px; font-size: 14px; }
+.scene { width: 100%; height: auto; display: block; }
+section { padding: 64px 0; }
+.alt { background: var(--surf); }
+.shots { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr); gap: 32px 40px; margin-top: 32px; align-items: end; }
+.shots img { width: 100%; height: auto; display: block; border-radius: 16px; border: 1px solid var(--line); }
+figcaption { margin-top: 12px; font-weight: 600; }
+.note { margin-top: 20px; font-size: 14px; color: var(--mute); }
+.can { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 40px; margin-top: 32px; }
+.can p, .steps p { margin-top: 6px; color: var(--mute); }
+.steps { padding: 0; margin-top: 28px; list-style: none; counter-reset: s; display: grid; gap: 24px; max-width: 760px; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 16px; }
+.steps li::before { content: counter(s); display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--blue); color: #fff; font-weight: 700; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; }
+.two h2 + p { margin-top: 14px; }
+.two p + p { margin-top: 12px; }
+footer { padding: 32px 0 48px; border-top: 1px solid var(--line); font-size: 15px; }
+footer nav { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+footer a { display: inline-block; padding: 8px 0; }
+@media (max-width: 760px) {
+  .split, .two, .shots { grid-template-columns: minmax(0, 1fr); }
+  .can { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .split { gap: 28px; padding-bottom: 40px; }
+  .shots figure:first-child img { width: 62%; }
+  section { padding: 48px 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fly { animation: fly 5s ease-in-out infinite; }
+  @keyframes fly { 0%, 12% { transform: translate(118px, 26px); opacity: 0; } 24% { opacity: 1; } 62%, 88% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="in bar">
+    <svg viewBox="22 22 64 64" aria-hidden="true"><rect x="22" y="22" width="64" height="64" rx="15" fill="#000"/><path d="M44.6 49.4h26L63 41.7M63.4 58.6h-26l7.7 7.7" fill="none" stroke="#fff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    LinkFlow
+  </div>
+  <div class="in split">
+    <div>
+      <h1>スマホと PC を、ケーブルなしでつなぐ</h1>
+      <p class="lead">写真やファイルを送る。コピーした文字を共有する。スマホの通知を PC で読む。一度ペアリングすれば、あとは自動でつながります。</p>
+      <!-- いつも最新のリリースの公開版を開く。ファイル名は pc/electron-builder.public.yml と合わせる -->
+      <a class="btn" href="https://github.com/ichida0828/linkflow/releases/latest/download/LinkFlow-Public-Setup.exe">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
+        PC 版をダウンロード
+      </a>
+      <small>Windows 11（64 ビット）用・約 97 MB・無料<br>スマホで見ている方は、PC でこのページを開いてください。</small>
+    </div>
+    <svg class="scene" viewBox="0 0 560 380" role="img" aria-label="スマホの写真が PC の画面へ飛んでいくイラスト">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd98f"/><stop offset="1" stop-color="#ff9d7e"/></linearGradient>
+        <linearGradient id="day" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fd0ff"/><stop offset="1" stop-color="#dff2ff"/></linearGradient>
+        <g id="sea"><rect width="96" height="72" rx="8" fill="url(#sky)"/><circle cx="62" cy="34" r="11" fill="#fff3cf"/><path d="M0 46h96v18a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="#2369ab"/><path d="M50 52h25M55 58h15" stroke="#ffd98f" stroke-width="3" stroke-linecap="round"/></g>
+        <g id="hill"><rect width="96" height="72" rx="8" fill="url(#day)"/><path d="M0 50 28 26l22 18 16-12 30 24v8a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="#4b9a78"/><path d="M0 58q30-14 96 2v4a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="#2f7559"/></g>
+      </defs>
+      <ellipse cx="225" cy="336" rx="235" ry="16" fill="var(--deep)"/>
+      <rect x="40" y="52" width="370" height="246" rx="16" fill="#0a0a0a"/>
+      <rect x="51" y="63" width="348" height="222" rx="7" fill="#fff"/>
+      <rect x="51" y="63" width="74" height="222" rx="7" fill="#ededf0"/>
+      <rect x="62" y="80" width="52" height="16" rx="8" fill="#1a66f5"/><rect x="62" y="106" width="44" height="8" rx="4" fill="#b4b4bc"/><rect x="62" y="126" width="48" height="8" rx="4" fill="#b4b4bc"/><rect x="62" y="146" width="38" height="8" rx="4" fill="#b4b4bc"/>
+      <rect x="140" y="80" width="92" height="10" rx="5" fill="#0a0a0a"/>
+      <use href="#hill" x="140" y="106"/><use href="#sea" x="140" y="190"/><use href="#hill" x="248" y="190"/>
+      <rect x="249" y="107" width="94" height="70" rx="8" fill="#e8f0fe" stroke="#1a66f5" stroke-width="2" stroke-dasharray="6 5"/>
+      <path d="M12 298h426l-14 26a12 12 0 0 1-10 6H36a12 12 0 0 1-10-6z" fill="#d5d8e0"/><path d="M12 298h426l-4 8H16z" fill="#f5f6fa"/>
+      <rect x="430" y="118" width="118" height="222" rx="20" fill="#0a0a0a"/>
+      <rect x="437" y="125" width="104" height="208" rx="14" fill="#141416"/>
+      <rect x="449" y="142" width="44" height="8" rx="4" fill="#fff"/>
+      <g transform="translate(446 162) scale(.44)"><use href="#sea"/><use href="#hill" x="104"/><use href="#hill" y="80"/><use href="#sea" x="104" y="80"/><use href="#sea" y="160"/><use href="#hill" x="104" y="160"/></g>
+      <rect x="470" y="318" width="38" height="4" rx="2" fill="#fff"/>
+      <g class="fly"><rect x="300" y="98" width="108" height="84" rx="12" fill="#fff" stroke="#0a0a0a" stroke-width="2"/><use href="#sea" x="306" y="104"/></g>
+    </svg>
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="in">
+      <h2>なぞって送る、ドラッグして送る</h2>
+      <div class="shots">
+        <figure>
+          <img src="demo/send-photo-to-pc.gif" width="320" height="694" loading="lazy" alt="スマホの写真を長押しして上へドラッグし、PC へ送るところ">
+          <figcaption>スマホの写真は、長押しして上へ</figcaption>
+        </figure>
+        <figure>
+          <img src="demo/send-file-to-phone.gif" width="640" height="360" loading="lazy" alt="PC のファイルを画面右端の帯へドラッグし、スマホへ送るところ">
+          <figcaption>PC のファイルは、画面の端の帯へドラッグ</figcaption>
+        </figure>
+      </div>
+      <p class="note">説明用に描いたイメージです。実際の画面とは、見た目や動きの速さが違うところがあります。</p>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="in">
+      <h2>できること</h2>
+      <div class="can">
+        <div><h3>クリップボードを共有</h3><p>スマホでコピーした文字を、PC でそのまま貼り付け。PC からスマホへも送れます。</p></div>
+        <div><h3>通知を PC で見る</h3><p>メッセージに PC から返信できます。届いた認証コードは自動でコピーします。</p></div>
+        <div><h3>スマホで PC を操作</h3><p>タッチパッド、キーボード、音楽の操作に。PC の画面を見ながらでも操作できます。</p></div>
+        <div><h3>発表に使う</h3><p>スマホがレーザーポインターになり、スライドも送れます。発表中は LinkFlow の通知を止めます。</p></div>
+        <div><h3>書類を撮って送る</h3><p>スマホのカメラで撮った書類を、白黒の画像や PDF にして PC へ送ります。</p></div>
+        <div><h3>外出先でもつながる</h3><p>同じ Wi-Fi にいないときは、暗号化した通信でつながります。中継するサーバーから中身は見えません。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="in">
+      <h2>はじめかた</h2>
+      <ol class="steps">
+        <li><div><h3>PC に LinkFlow を入れる</h3><p>上の「PC 版をダウンロード」を押し、届いたファイルを開きます。管理者の許可は要りません。</p><p>「Windows によって PC が保護されました」と出たときは、「詳細情報」を押してから「実行」を押します。個人で開発していて、発行元の署名を付けていないために出る画面です。ダウンロードは必ずこのページから行ってください。</p></div></li>
+        <li><div><h3>スマホに LinkFlow を入れる</h3><p>Android 8.0 以降で使えます。入手先は、下の「スマホ版」を見てください。</p></div></li>
+        <li><div><h3>QR コードを読み取る</h3><p>PC の画面に出る QR コードを、スマホの LinkFlow で読み取ります。ペアリングは最初の 1 回だけです。</p></div></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="in two">
+      <div>
+        <h2>スマホ版</h2>
+        <p>Google Play での公開を準備しています。</p>
+        <p>先に試したい方は、GitHub で配っている Git 版の APK を使えます。<a href="https://github.com/ichida0828/linkflow/releases/latest">最新のリリース</a>から <code>LinkFlow-（バージョン）.apk</code> をダウンロードしてください。</p>
+      </div>
+      <div>
+        <h2>料金</h2>
+        <p>PC 版は無料です。同じ Wi-Fi やテザリングでつなぐ間は、スマホ版も無料で使えます。</p>
+        <p>Google Play 版では、外出先での通信に定期購入が必要になる予定です。初めての方は、最初の 1 か月を無料にする予定です。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="in">
+    <nav aria-label="関連ページ">
+      <a href="https://github.com/ichida0828/linkflow/blob/main/docs/usage.md">使い方と機能の詳細</a>
+      <a href="privacy-policy">プライバシーポリシー</a>
+      <a href="https://github.com/ichida0828/linkflow">ソースコード（GitHub）</a>
+      <a href="mailto:linkflow.support.jp@gmail.com">お問い合わせ</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

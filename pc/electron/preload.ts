@@ -4,6 +4,7 @@ import type {
   PhotoItem
 } from './protocol';
 import type { FeedbackPreview, FeedbackResult, FeedbackSendRequest } from './feedback';
+import type { UpdateState } from './updater';
 import type {
   AppSettings,
   ClipboardHistoryItem,
@@ -207,6 +208,10 @@ const api: LinkFlowBridgeApi = {
 
   sendFeedback: (request: FeedbackSendRequest) =>
     invoke('linkflow:send-feedback', request) as Promise<FeedbackResult>,
+
+  checkForUpdate: () => invoke('linkflow:check-update') as Promise<UpdateState>,
+
+  installUpdate: () => invoke('linkflow:install-update') as Promise<void>,
 
   getDropFilePaths: (files: File[]) =>
     files

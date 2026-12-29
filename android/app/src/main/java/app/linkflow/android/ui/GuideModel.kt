@@ -2,10 +2,16 @@ package app.linkflow.android.ui
 
 import app.linkflow.android.data.PhotoSendTracker
 
-/** PC 版をダウンロードできるページ（Git 版だけ。公開版は Microsoft Store に出すまで案内しない） */
-private const val PC_DOWNLOAD_PAGE = "https://github.com/ichida0828/linkflow/releases"
+/**
+ * PC 版をダウンロードできるページ。公開版は、β 版の機能がない PC の公開版を配るページ（docs/index.html）、
+ * Git 版はリリースの一覧を開く
+ */
+internal fun pcDownloadUrl(storeEdition: Boolean): String =
+    if (storeEdition) "https://ichida0828.github.io/linkflow/" else "https://github.com/ichida0828/linkflow/releases"
 
-internal fun pcDownloadUrl(billingEnabled: Boolean): String? = if (billingEnabled) null else PC_DOWNLOAD_PAGE
+/** PC でページを開いたあとの、ダウンロードの手順 */
+internal fun pcDownloadStep(storeEdition: Boolean): String =
+    if (storeEdition) "「PC 版をダウンロード」を押し、届いたファイルを開きます" else "「LinkFlow-Setup」をダウンロードして開きます"
 
 /** 進み具合の線に出す段の数（つなぐ・写真・タッチパッド・画面ミラー・発表） */
 internal const val GUIDE_STEP_COUNT = 5

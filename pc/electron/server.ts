@@ -53,6 +53,7 @@ import { extractBearerToken, PairedDeviceLimitError, type SecurityManager } from
 import type { ReceiveFileResult, TransferManager } from './transfer';
 import type { PairedDeviceInfo } from './types';
 import { decideKeepalive } from './wsKeepalive';
+import { transferActivity } from './transferActivity';
 
 /** 中継など、直結 WebSocket 以外の経路へ文字列を送る関数（送れたら true） */
 export type RelayWsSender = (rawText: string) => boolean;
@@ -1061,7 +1062,7 @@ export class LinkFlowServer {
       const deviceId = device.deviceId;
 
       if (method === 'POST' && pathname === '/api/upload') {
-        await this.handleUpload(req, res, deviceId);
+        await transferActivity.run(() => this.handleUpload(req, res, deviceId));
         return;
       }
 

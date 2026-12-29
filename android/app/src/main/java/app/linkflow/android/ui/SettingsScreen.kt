@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Policy
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -97,7 +98,9 @@ import androidx.lifecycle.LifecycleOwner
 import app.linkflow.android.BuildConfig
 import app.linkflow.android.R
 import app.linkflow.android.data.FeedbackSender
+import app.linkflow.android.data.AppUpdater
 import app.linkflow.android.data.AuthStore
+import app.linkflow.android.data.NoAppUpdater
 import app.linkflow.android.data.NoSubscriptionBilling
 import app.linkflow.android.data.PcClient
 import app.linkflow.android.data.Protocol
@@ -114,6 +117,7 @@ fun SettingsScreen(
     authStore: AuthStore,
     pcClient: PcClient,
     billing: SubscriptionBilling = NoSubscriptionBilling(),
+    updater: AppUpdater = NoAppUpdater(),
     deviceFingerprint: String,
     isPaired: Boolean,
     history: List<PcClient.TransferHistoryItem>,
@@ -779,6 +783,7 @@ fun SettingsScreen(
                             },
                         )
                     }
+                    if (updater.supported) UpdateCard(updater)
                     // 公開した URL を入れるまでは出さない（build.gradle.kts の PRIVACY_POLICY_URL）
                     if (BuildConfig.PRIVACY_POLICY_URL.isNotBlank()) {
                         ListCard(
@@ -955,6 +960,55 @@ private fun LabeledField(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
             contentDescription = label,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** アプリの更新（Git 版だけ） */
+@Composable
+private fun UpdateCard(updater: AppUpdater) {
+    val state by updater.state.collectAsState()
+    var autoCheck by remember { mutableStateOf(updater.autoCheckEnabled) }
+    val row = updateRowText(state, BuildConfig.VERSION_NAME)
+    val working = state.phase == AppUpdater.Phase.CHECKING || state.phase == AppUpdater.Phase.DOWNLOADING
+    ListCard(
+        rows = listOf(
+            {
+                ListRow(
+                    icon = Icons.Outlined.SystemUpdate,
+                    label = row.label,
+                    value = row.value,
+                    showChevron = !working,
+                    onClick = if (working) {
+                        null
+                    } else if (state.phase == AppUpdater.Phase.AVAILABLE) {
+                        { updater.downloadAndInstall() }
+                    } else {
+                        { updater.check() }
+                    },
+                )
+            },
+            {
+                SwitchRow(
+                    label = "自動で更新を確認",
+                    description = "新しい版が出ていないか、GitHub を 1 日 1 回確認します",
+                    checked = autoCheck,
+                    onCheckedChange = { checked ->
+                        autoCheck = checked
+                        updater.autoCheckEnabled = checked
+                    },
+                )
+            },
+        ),
+    )
+    if (row.note != null) {
+        Text(
+            text = row.note,
+            fontSize = 12.sp,
+            color = LinkFlowTheme.extra.mute,
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
 }

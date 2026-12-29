@@ -124,9 +124,9 @@ class GuideModelTest {
     }
 
     @Test
-    fun PC版の入手先は公開版では出さない() {
-        assertNull(pcDownloadUrl(billingEnabled = true))
-        assertEquals("https://github.com/ichida0828/linkflow/releases", pcDownloadUrl(billingEnabled = false))
+    fun PC版の入手先は_公開版は配布ページ_Git版はリリースの一覧() {
+        assertEquals("https://ichida0828.github.io/linkflow/", pcDownloadUrl(storeEdition = true))
+        assertEquals("https://github.com/ichida0828/linkflow/releases", pcDownloadUrl(storeEdition = false))
     }
 
     @Test

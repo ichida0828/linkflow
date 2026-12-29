@@ -1,0 +1,54 @@
+# 公開版（Google Play 版のスマホと組み合わせて使う、β 版の機能を出さない版）の Windows インストーラーの設定。
+# 使い方: npm run pack:public → release-public/LinkFlow-Public-Setup.exe と public.yml
+#
+# 配る場所は GitHub Pages のトップページ（docs/index.html）。Pages には 100MB を超えるファイルを置けないので、
+# ファイルは GitHub のリリースに付け、ページから「最新のリリース」のアドレスで開く。
+# そのため、ファイル名に版を入れない（入れるとページのリンクを毎回直すことになる）。
+#
+# appId と名前は Git 版と同じ。同じ PC に両方は入らず、あとから入れたほうに置き換わる（ペアリングと設定は残る）。
+appId: com.linkflow.pc
+productName: LinkFlow
+copyright: LinkFlow
+
+directories:
+  output: release-public
+  buildResources: assets
+
+# β 版の機能を外したビルド（npm run build:store の出力）だけを入れる
+files:
+  - dist-store/**
+  - dist-electron-store/**
+  - assets/**
+  - package.json
+  - "!**/*.map"
+extraMetadata:
+  main: dist-electron-store/main.js
+  description: LinkFlow
+
+# 自動更新の確認先。Git 版の latest.yml と混ざらないよう、public.yml を見る
+publish:
+  provider: generic
+  url: https://github.com/ichida0828/linkflow/releases/latest/download
+  channel: public
+
+electronLanguages:
+  - ja
+  - en-US
+
+win:
+  icon: assets/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  artifactName: LinkFlow-Public-Setup.${ext}
+  # 名前に版がなく、前の版の .blockmap を探せないので、いつも全体をダウンロードする
+  differentialPackage: false
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: LinkFlow
+  deleteAppDataOnUninstall: false

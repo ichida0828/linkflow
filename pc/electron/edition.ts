@@ -1,7 +1,7 @@
 /**
  * 版の分け方（Git 版 / Store 版）。ビルド時の LINKFLOW_EDITION で決まる。
  * - git（既定）: β版機能（ADB・scrcpy・シームレスカーソル）を含む今までの版
- * - store: Microsoft Store 版。β版機能は出さず、動かさない
+ * - store: 公開版。β版機能は出さず、動かさない。GitHub Pages のページで配る（Microsoft Store 用の MSIX も作れる）
  * main / renderer のどちらからも読める純粋な定義だけを置く（fs などは使わない）。
  */
 
@@ -25,13 +25,18 @@ export interface EditionFeatures {
   phoneControlTab: boolean;
   /** 「スマホを鳴らして探す」を「送信」タブに置く（スマホ操作タブが無い版） */
   findPhoneInTransferTab: boolean;
+  /**
+   * アプリが自分で更新する機能を持つ。実際に動くのは、インストーラーで入れたときだけ
+   * （updater.ts の canSelfUpdate。Microsoft Store 用の MSIX では動かない）
+   */
+  selfUpdate: boolean;
 }
 
 export function getEditionFeatures(edition: LinkFlowEdition): EditionFeatures {
   if (edition === 'store') {
-    return { betaFeatures: false, phoneControlTab: false, findPhoneInTransferTab: true };
+    return { betaFeatures: false, phoneControlTab: false, findPhoneInTransferTab: true, selfUpdate: true };
   }
-  return { betaFeatures: true, phoneControlTab: true, findPhoneInTransferTab: false };
+  return { betaFeatures: true, phoneControlTab: true, findPhoneInTransferTab: false, selfUpdate: true };
 }
 
 /** ビルド成果物の出力先（Git 版の dist / dist-electron を上書きしないよう Store 版は別フォルダ） */

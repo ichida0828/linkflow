@@ -13,7 +13,7 @@ const CONTACT_MAX = 200;
 /** 画面に出す「版・端末」の 1 行（例: LinkFlow 2.1.0（Git 版）・Windows 10.0.26300・x64） */
 export function formatDeviceInfoLine(preview: FeedbackPreview): string {
   const info = preview.deviceInfo;
-  const edition = info.edition === 'store' ? 'Store 版' : 'Git 版';
+  const edition = info.edition === 'store' ? '公開版' : 'Git 版';
   return `LinkFlow ${info.appVersion}（${edition}）・${info.os}・${info.device}`;
 }
 

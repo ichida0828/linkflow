@@ -24,6 +24,13 @@ extraMetadata:
   # productName はここに書かない。書くと設定の保存先（%APPDATA%\linkflow-pc）が変わり、
   # ソースから動かしていた人のペアリングが引き継がれない
 
+# 自動更新の確認先。これがあると、インストーラーと一緒に latest.yml と .blockmap ができる。
+# リリースには 3 つとも付ける（latest.yml がないと、使っている人のアプリが新しい版を見つけられない）
+publish:
+  provider: github
+  owner: ichida0828
+  repo: linkflow
+
 electronLanguages:
   - ja
   - en-US

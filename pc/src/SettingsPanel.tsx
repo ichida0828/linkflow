@@ -23,6 +23,7 @@ import {
   PowerDetail,
   SendToPhoneDetail,
   StartDetail,
+  UpdateDetail,
   type PatchFn
 } from './settings/SettingsDetails';
 import { ActionItem, SetCard } from './settings/SettingsParts';
@@ -84,7 +85,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     notify: onOff(s.notificationMirrorEnabled),
     quick: onOff(s.edgeDropEnabled),
     control: 'β',
-    app: ''
+    app: FEATURES.selfUpdate && state.update.phase === 'ready' ? '更新あり' : ''
   };
 
   const select = (key: SettingsKey) => {
@@ -176,6 +177,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             <Group title="Windows 起動時に開始">
               <StartDetail {...props} />
             </Group>
+            {FEATURES.selfUpdate && (
+              <Group title="更新">
+                <UpdateDetail {...props} />
+              </Group>
+            )}
             {!FEATURES.betaFeatures && (
               <Group title="リモート電源操作">
                 <PowerDetail {...props} />

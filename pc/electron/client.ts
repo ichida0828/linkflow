@@ -37,6 +37,7 @@ import {
   type UploadResponse
 } from './protocol';
 import { computeCertFingerprintFromDer, constantTimeEqual } from './security';
+import { transferActivity } from './transferActivity';
 
 export const RELAY_VIRTUAL_HOST = '__relay__';
 
@@ -317,7 +318,11 @@ export class AndroidHttpsClient {
   }
 
   /** POST /api/upload */
-  async uploadFile(host: string, port: number, input: UploadFileInput): Promise<UploadResponse> {
+  uploadFile(host: string, port: number, input: UploadFileInput): Promise<UploadResponse> {
+    return transferActivity.run(() => this.sendUpload(host, port, input));
+  }
+
+  private async sendUpload(host: string, port: number, input: UploadFileInput): Promise<UploadResponse> {
     const data = input.buffer ?? (input.filePath ? await fs.promises.readFile(input.filePath) : undefined);
     if (!data) {
       throw new Error('送信するファイルデータまたはパスが指定されていません。');
@@ -393,7 +398,9 @@ export class AndroidHttpsClient {
     photoId: string
   ): Promise<{ buffer: Buffer; contentType: string }> {
     const encodedId = encodeURIComponent(photoId);
-    const res = await this.requestRaw(host, port, 'GET', `/api/photos/${encodedId}/full`, {}, undefined, true);
+    const res = await transferActivity.run(() =>
+      this.requestRaw(host, port, 'GET', `/api/photos/${encodedId}/full`, {}, undefined, true)
+    );
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw new HttpStatusError(res.statusCode, res.body.toString('utf8'));
     }

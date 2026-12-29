@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import worker, { type RelayEnv } from '../src/index';
 import {
+  deleteExpiredFeedback,
+  FEEDBACK_RETENTION_MS,
   handleFeedback,
   MAX_FEEDBACK_CONTACT_LENGTH,
   MAX_FEEDBACK_MESSAGE_LENGTH,
@@ -129,5 +131,43 @@ describe('handleFeedback', () => {
     expect(ok.status).toBe(200);
     const other = await worker.fetch(new Request('https://relay.example/ws', { method: 'POST' }), e);
     expect(other.status).toBe(405);
+  });
+});
+
+describe('deleteExpiredFeedback', () => {
+  /** 消す SQL と期限を記録するだけの D1 モック */
+  function deleting(changes: number) {
+    const calls: { sql: string; args: unknown[] }[] = [];
+    const db = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          run: async () => {
+            calls.push({ sql, args });
+            return { meta: { changes } };
+          },
+        }),
+      }),
+    };
+    return { calls, env: { CODES_DB: db as unknown as D1Database } };
+  }
+
+  it('受け取った時刻が 365 日より前のものだけを消す', async () => {
+    const { calls, env: e } = deleting(2);
+    const now = Date.UTC(2028, 0, 1);
+    expect(await deleteExpiredFeedback(e, now)).toBe(2);
+    expect(FEEDBACK_RETENTION_MS).toBe(365 * 86_400_000);
+    expect(calls).toEqual([
+      { sql: 'DELETE FROM feedback WHERE created_at < ?1', args: [now - FEEDBACK_RETENTION_MS] },
+    ]);
+  });
+
+  it('データベースがなければ何もしない', async () => {
+    expect(await deleteExpiredFeedback({})).toBe(0);
+  });
+
+  it('定期実行から呼ばれる', async () => {
+    const { calls, env: e } = deleting(0);
+    await worker.scheduled({} as ScheduledController, e as unknown as RelayEnv);
+    expect(calls).toHaveLength(1);
   });
 });

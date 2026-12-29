@@ -10,6 +10,7 @@ import type {
 
 import type { LinkFlowEdition } from './edition';
 import type { FeedbackPreview, FeedbackResult, FeedbackSendRequest } from './feedback';
+import type { UpdateState } from './updater';
 import type { RelayConnectionState } from './relayTunnel';
 
 /** モバイル回線（5G / クラウド中継）時の同期モード */
@@ -24,6 +25,8 @@ export interface AppSettings {
   downloadsDir: string;
   autoCopyReceivedImages: boolean;
   openAtLogin: boolean;
+  /** 新しい版を 1 日 1 回確認し、裏でダウンロードする */
+  autoUpdateEnabled: boolean;
   edgeDropEnabled: boolean;
   edgeDropSide: 'right' | 'left';
   edgeDropVerticalPos: number;
@@ -264,6 +267,8 @@ export interface LinkFlowStateSnapshot {
   seamlessCursor: SeamlessCursorStatus;
   pendingScanRequestId: string | null;
   latestScanResult: ScanResultInfo | null;
+  /** 自動更新の状態 */
+  update: UpdateState;
 }
 
 /** 発表モードのレーザー点の状態（x, y は画面に対する 0〜1 の割合） */
@@ -331,4 +336,8 @@ export interface LinkFlowBridgeApi {
   getFeedbackPreview(): Promise<FeedbackPreview>;
   /** ご意見を送る（中継サーバーの /feedback へ） */
   sendFeedback(request: FeedbackSendRequest): Promise<FeedbackResult>;
+  /** 新しい版を確認し、あれば裏でダウンロードする */
+  checkForUpdate(): Promise<UpdateState>;
+  /** 再起動して更新する */
+  installUpdate(): Promise<void>;
 }

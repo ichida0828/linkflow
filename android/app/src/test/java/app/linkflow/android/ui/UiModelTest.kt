@@ -1,5 +1,6 @@
 package app.linkflow.android.ui
 
+import app.linkflow.android.data.AppUpdater
 import app.linkflow.android.data.Entitlement
 import app.linkflow.android.data.NetworkMonitor
 import app.linkflow.android.data.PcClient.ConnectionStatus
@@ -163,5 +164,15 @@ class UiModelTest {
         assertEquals("未検出", networkLineLabel(isWifiConnected = false, hasCellular = false))
         // 型の参照（NetworkSnapshot の既定値が回線なしであること）
         assertFalse(NetworkMonitor.NetworkSnapshot().isWifiConnected)
+    }
+
+    @Test
+    fun updateRow_showsNextActionAndReason() {
+        val found = AppUpdater.State(AppUpdater.Phase.AVAILABLE, version = "3.4.0", sizeBytes = 39_656_804)
+        assertEquals("3.4.0 に更新する", updateRowText(found, "3.3.0").label)
+        assertEquals("約 40 MB", updateRowText(found, "3.3.0").value)
+        assertEquals("理由", updateRowText(found.copy(message = "理由"), "3.3.0").note)
+        assertEquals("45%", updateRowText(found.copy(phase = AppUpdater.Phase.DOWNLOADING, percent = 45), "3.3.0").value)
+        assertEquals("3.3.0 が最新です", updateRowText(AppUpdater.State(AppUpdater.Phase.LATEST), "3.3.0").value)
     }
 }
