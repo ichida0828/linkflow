@@ -52,6 +52,7 @@ import app.linkflow.android.LinkFlowApp
 import app.linkflow.android.data.AppUpdater
 import app.linkflow.android.data.ClipboardHelper
 import app.linkflow.android.data.TransferActivity
+import app.linkflow.android.data.TrialReminder
 import app.linkflow.android.ui.theme.LinkFlowTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -202,7 +203,7 @@ private data class ActiveNotice(
     val action: NoticeAction? = null,
 )
 
-private enum class NoticeAction { OPEN_CLOUD, OPEN_UPDATE }
+private enum class NoticeAction { OPEN_CLOUD, OPEN_UPDATE, OPEN_TRIAL }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -359,6 +360,22 @@ private fun LinkFlowMainScreen(
                 tone = NoticeTone.WARNING,
                 subText = "押すと、更新の画面を開きます",
                 action = NoticeAction.OPEN_UPDATE,
+            )
+        }
+    }
+
+    // 無料期間がもうすぐ終わるお知らせ（通知を出せないスマホだけ）。ほかのお知らせがあれば、消えてから出す
+    val billingState by app.billing.state.collectAsState()
+    LaunchedEffect(billingState.trialReminder, notice == null) {
+        val text = billingState.trialReminder
+        if (text != null && notice == null) {
+            noticeSeq++
+            notice = ActiveNotice(
+                id = noticeSeq,
+                text = TrialReminder.TITLE,
+                tone = NoticeTone.WARNING,
+                subText = text,
+                action = NoticeAction.OPEN_TRIAL,
             )
         }
     }
@@ -573,15 +590,17 @@ private fun LinkFlowMainScreen(
                     subText = n.subText,
                     onClick = n.action?.let { action ->
                         {
+                            if (action == NoticeAction.OPEN_TRIAL) app.billing.onTrialReminderSeen()
                             notice = null
                             settingsExternalSub = when (action) {
-                                NoticeAction.OPEN_CLOUD -> cloudSettingsSub(BuildConfig.BILLING_ENABLED)
+                                NoticeAction.OPEN_CLOUD, NoticeAction.OPEN_TRIAL -> cloudSettingsSub(BuildConfig.BILLING_ENABLED)
                                 NoticeAction.OPEN_UPDATE -> SettingsSub.APP
                             }.name
                             scope.launch { pagerState.animateScrollToPage(MainPage.SETTINGS.ordinal) }
                         }
                     },
                     onDismiss = {
+                        if (n.action == NoticeAction.OPEN_TRIAL) app.billing.onTrialReminderSeen()
                         if (n.action == NoticeAction.OPEN_UPDATE) updateState.version?.let(app.updater::dismissNotice)
                         notice = null
                     },

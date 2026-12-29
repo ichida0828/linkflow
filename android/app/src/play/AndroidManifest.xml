@@ -3,4 +3,11 @@
 
     <!-- 外出先の通信の定期購入（Google Play Billing）。play 版だけに入る -->
     <uses-permission android:name="com.android.vending.BILLING" />
+
+    <application>
+        <!-- 無料期間が終わる前のお知らせ -->
+        <receiver
+            android:name=".billing.TrialReminderReceiver"
+            android:exported="false" />
+    </application>
 </manifest>

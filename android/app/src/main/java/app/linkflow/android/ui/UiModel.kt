@@ -137,15 +137,15 @@ internal data class PurchaseOffer(
     val terms: String?,
 )
 
-/** 価格が取れるまでは条件を示せないので、[PurchaseOffer.terms] は null（購入ボタンも押せなくする） */
-internal fun purchaseOffer(state: SubscriptionBilling.State): PurchaseOffer {
-    val price = state.priceText
-    if (!state.canPurchase || price == null) return PurchaseOffer(null, "定期購入を始める", null)
-    val trial = periodLabel(state.freeTrialPeriod)
+/** 選んだプランの条件。価格が取れるまで（[plan] が null）は示せないので、[PurchaseOffer.terms] は null（購入ボタンも押せなくする） */
+internal fun purchaseOffer(plan: SubscriptionBilling.Plan?): PurchaseOffer {
+    if (plan == null) return PurchaseOffer(null, "定期購入を始める", null)
+    val price = plan.priceText
+    val trial = periodLabel(plan.freeTrialPeriod)
     val cancel = "解約は、Google Play の「定期購入」からいつでもできます。"
     return if (trial != null) {
         PurchaseOffer(
-            trialLabel = if (state.freeTrialPeriod == "P1M") "初月無料" else "最初の $trial 無料",
+            trialLabel = if (plan.freeTrialPeriod == "P1M") "初月無料" else "最初の $trial 無料",
             buttonLabel = "最初の $trial 無料で始める",
             terms = "無料期間の $trial が終わると、$price が自動で請求され、解約するまで続きます。" +
                 "無料期間中に解約すれば請求されません。$cancel",
@@ -159,6 +159,22 @@ internal fun purchaseOffer(state: SubscriptionBilling.State): PurchaseOffer {
     }
 }
 
+/** プランの呼び名 */
+internal fun planLabel(plan: SubscriptionBilling.Plan): String = when (plan.months) {
+    1 -> "月払い"
+    12 -> "年払い"
+    null -> "定期購入"
+    else -> "${plan.months} か月払い"
+}
+
+/** 月払いを同じ期間続けるより何 % 安いか（端数は切り捨て）。安くなければ null */
+internal fun planSavingPercent(plan: SubscriptionBilling.Plan, plans: List<SubscriptionBilling.Plan>): Int? {
+    val months = plan.months?.takeIf { it > 1 } ?: return null
+    val monthly = plans.firstOrNull { it.months == 1 }?.priceMicros?.takeIf { it > 0 } ?: return null
+    val full = monthly * months
+    return ((full - plan.priceMicros) * 100 / full).toInt().takeIf { it > 0 }
+}
+
 /** 無料コードの画面のボタン。消せるのは、保存したコードがあって欄を空にしたときだけ */
 internal data class FreeCodeAction(val label: String, val enabled: Boolean)
 
@@ -168,6 +184,6 @@ internal fun freeCodeAction(input: String, saved: String?): FreeCodeAction = whe
     else -> FreeCodeAction("有効にする", enabled = false)
 }
 
-/** 外出先の画面（公開版）で「使えます」と出すか。定期購入中か、無料コードを入れてあるとき */
+/** 外出先の画面（公開版）で、使っているときの表示にするか。定期購入中か、無料コードを入れてあるとき */
 internal fun cloudAccessActive(status: SubscriptionBilling.Status, hasFreeCode: Boolean): Boolean =
     status == SubscriptionBilling.Status.ACTIVE || hasFreeCode

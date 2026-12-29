@@ -75,6 +75,11 @@ class AuthStore(private val prefs: SharedPreferences) {
         private const val KEY_FREE_CODE = "entitlement_free_code"
         private const val KEY_PLAY_PURCHASE_TOKEN = "entitlement_play_purchase_token"
         private const val KEY_PLAY_SUBSCRIPTION_ACTIVE = "entitlement_play_subscription_active"
+        private const val KEY_PLAY_TRIAL_PERIOD = "play_trial_period"
+        private const val KEY_PLAY_TRIAL_PRICE = "play_trial_price"
+        private const val KEY_PLAY_TRIAL_ENDS_AT = "play_trial_ends_at"
+        private const val KEY_PLAY_TRIAL_WILL_RENEW = "play_trial_will_renew"
+        private const val KEY_PLAY_TRIAL_REMINDER_SHOWN = "play_trial_reminder_shown"
         private const val KEY_METERED_SYNC_MODE = "metered_sync_mode"
         private const val KEY_DATA_SAVER_ON_METERED = "data_saver_on_metered"
         private const val KEY_SERVICE_ENABLED = "service_enabled"
@@ -451,6 +456,32 @@ class AuthStore(private val prefs: SharedPreferences) {
             if (value == null) edit.remove(KEY_PLAY_SUBSCRIPTION_ACTIVE) else edit.putBoolean(KEY_PLAY_SUBSCRIPTION_ACTIVE, value)
             edit.apply()
         }
+
+    // 無料期間が終わる前のお知らせ（play 版だけが保存する）
+
+    /** 購入画面で選んだ無料期間（ISO 8601）。購入が済んだら [playTrialEndsAtMs] に変えて消す */
+    var playTrialPeriod: String?
+        get() = prefs.getString(KEY_PLAY_TRIAL_PERIOD, null)
+        set(value) = prefs.edit().putString(KEY_PLAY_TRIAL_PERIOD, value).apply()
+
+    /** 無料期間のあとの価格の表示 */
+    var playTrialPrice: String?
+        get() = prefs.getString(KEY_PLAY_TRIAL_PRICE, null)
+        set(value) = prefs.edit().putString(KEY_PLAY_TRIAL_PRICE, value).apply()
+
+    /** 無料期間が終わる日時の見込み */
+    var playTrialEndsAtMs: Long?
+        get() = prefs.getLong(KEY_PLAY_TRIAL_ENDS_AT, 0L).takeIf { it > 0L }
+        set(value) = prefs.edit().putLong(KEY_PLAY_TRIAL_ENDS_AT, value ?: 0L).apply()
+
+    /** 自動更新が続くか。解約すると false */
+    var playTrialWillRenew: Boolean
+        get() = prefs.getBoolean(KEY_PLAY_TRIAL_WILL_RENEW, true)
+        set(value) = prefs.edit().putBoolean(KEY_PLAY_TRIAL_WILL_RENEW, value).apply()
+
+    var playTrialReminderShown: Boolean
+        get() = prefs.getBoolean(KEY_PLAY_TRIAL_REMINDER_SHOWN, false)
+        set(value) = prefs.edit().putBoolean(KEY_PLAY_TRIAL_REMINDER_SHOWN, value).apply()
 
     // ===== 保存形式（PC 一覧は JSON 配列。旧単一形式からは初回に自動移行する） =====
 

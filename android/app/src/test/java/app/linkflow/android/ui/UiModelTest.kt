@@ -10,7 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
-import app.linkflow.android.data.SubscriptionBilling.State
+import app.linkflow.android.data.SubscriptionBilling.Plan
 import app.linkflow.android.data.periodLabel
 import org.junit.Test
 
@@ -94,7 +94,7 @@ class UiModelTest {
 
     @Test
     fun 無料期間が使える人には無料期間と自動請求と価格と解約を出す() {
-        val offer = purchaseOffer(State(canPurchase = true, priceText = "¥200 / 月", freeTrialPeriod = "P1M"))
+        val offer = purchaseOffer(monthly.copy(freeTrialPeriod = "P1M"))
         assertEquals("初月無料", offer.trialLabel)
         assertEquals("最初の 1 か月 無料で始める", offer.buttonLabel)
         val terms = offer.terms!!
@@ -103,7 +103,7 @@ class UiModelTest {
 
     @Test
     fun 一か月でない無料期間は長さを見出しに出す() {
-        val offer = purchaseOffer(State(canPurchase = true, priceText = "¥200 / 月", freeTrialPeriod = "P7D"))
+        val offer = purchaseOffer(monthly.copy(freeTrialPeriod = "P7D"))
         assertEquals("最初の 7 日 無料", offer.trialLabel)
     }
 
@@ -118,7 +118,7 @@ class UiModelTest {
 
     @Test
     fun 無料期間が使えない人には無料と出さない() {
-        val offer = purchaseOffer(State(canPurchase = true, priceText = "¥200 / 月"))
+        val offer = purchaseOffer(monthly)
         assertNull(offer.trialLabel)
         assertFalse(offer.buttonLabel.contains("無料"))
         assertFalse(offer.terms!!.contains("無料"))
@@ -127,16 +127,28 @@ class UiModelTest {
 
     @Test
     fun 価格が取れないうちは条件も無料も出さない() {
-        for (state in listOf(
-            State(),
-            State(canPurchase = true, freeTrialPeriod = "P1M"),
-            State(canPurchase = false, priceText = "¥200 / 月", freeTrialPeriod = "P1M"),
-        )) {
-            val offer = purchaseOffer(state)
-            assertNull(offer.terms)
-            assertNull(offer.trialLabel)
-            assertFalse(offer.buttonLabel.contains("無料"))
-        }
+        val offer = purchaseOffer(null)
+        assertNull(offer.terms)
+        assertNull(offer.trialLabel)
+        assertFalse(offer.buttonLabel.contains("無料"))
+    }
+
+    private val monthly = Plan(id = "monthly", months = 1, priceText = "¥200 / 月", priceMicros = 200_000_000)
+    private val yearly = Plan(id = "yearly", months = 12, priceText = "¥1,200 / 年", priceMicros = 1_200_000_000)
+
+    @Test
+    fun 選んだプランの価格を条件に出す() {
+        assertTrue(purchaseOffer(yearly.copy(freeTrialPeriod = "P2M")).terms!!.contains("¥1,200 / 年 が自動で請求"))
+        assertEquals("月払い", planLabel(monthly))
+        assertEquals("年払い", planLabel(yearly))
+    }
+
+    @Test
+    fun 年払いの割引は月払いと比べて安いときだけ出す() {
+        assertEquals(50, planSavingPercent(yearly, listOf(monthly, yearly)))
+        assertNull(planSavingPercent(monthly, listOf(monthly, yearly)))
+        assertNull(planSavingPercent(yearly, listOf(yearly)))
+        assertNull(planSavingPercent(yearly.copy(priceMicros = 2_400_000_000), listOf(monthly, yearly)))
     }
 
     @Test

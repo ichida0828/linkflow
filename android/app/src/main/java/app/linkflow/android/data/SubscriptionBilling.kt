@@ -20,14 +20,26 @@ interface SubscriptionBilling {
         ACTIVE("定期購入中"),
     }
 
+    /** 定期購入のプラン（Play Console の基本プラン） */
+    data class Plan(
+        /** 基本プランの ID */
+        val id: String,
+        /** 何か月ごとの支払いか。分からなければ null */
+        val months: Int?,
+        /** 価格の表示（例: 「¥200 / 月」） */
+        val priceText: String,
+        /** 価格（通貨の 100 万分の 1 単位）。プランを比べるときに使う */
+        val priceMicros: Long,
+        /** 無料期間（ISO 8601。例: P2M）。Play が「この人は使える」と返したときだけ入る */
+        val freeTrialPeriod: String? = null,
+    )
+
     data class State(
         val status: Status = Status.UNKNOWN,
-        /** 購入画面を開けるか（Play に接続できて商品が取れたとき） */
-        val canPurchase: Boolean = false,
-        /** 商品の価格表示（例: 「¥300 / 月」）。分かるときだけ */
-        val priceText: String? = null,
-        /** いま選べる無料期間（ISO 8601。例: P1M）。Play が「この人は使える」と返したときだけ入る */
-        val freeTrialPeriod: String? = null,
+        /** 選べるプラン（月払い・年払い）。期間の短い順。Play に接続できて商品が取れるまでは空 */
+        val plans: List<Plan> = emptyList(),
+        /** 無料期間が終わる前のお知らせ。通知を出せないときだけ入り、アプリの中で見せる */
+        val trialReminder: String? = null,
         /** 利用者に見せる補足・失敗理由 */
         val message: String? = null,
     )
@@ -37,11 +49,14 @@ interface SubscriptionBilling {
     /** Play から購入状態を取り直す（設定画面を開いたとき・購入後に呼ぶ） */
     fun refresh()
 
-    /** 購入画面（Play のシート）を開く */
-    fun launchPurchase(activity: Activity)
+    /** [planId] のプランの購入画面（Play のシート）を開く */
+    fun launchPurchase(activity: Activity, planId: String)
 
     /** 購入の管理（解約など）の Play のページ。開けないときは null */
     fun manageSubscriptionUrl(): String?
+
+    /** [State.trialReminder] を利用者が見た（閉じた・押した）。もう出さない */
+    fun onTrialReminderSeen() = Unit
 }
 
 /** 期間（ISO 8601 の年・月・週・日が 1 つだけのもの）を「1 か月」「7 日」のように表す。読めなければ null */
@@ -63,7 +78,7 @@ class NoSubscriptionBilling : SubscriptionBilling {
 
     override fun refresh() = Unit
 
-    override fun launchPurchase(activity: Activity) = Unit
+    override fun launchPurchase(activity: Activity, planId: String) = Unit
 
     override fun manageSubscriptionUrl(): String? = null
 }

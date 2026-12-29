@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,8 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -30,6 +29,8 @@ import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -45,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -96,7 +98,10 @@ private fun CloudMainPage(
     val hasFreeCode = authStore.freeCode != null
     val active = cloudAccessActive(state.status, hasFreeCode)
     val subscribed = state.status == SubscriptionBilling.Status.ACTIVE
-    val offer = purchaseOffer(state)
+    // 何も選んでいないうちは、先頭（月払い）を選んだことにする
+    var planId by rememberSaveable { mutableStateOf<String?>(null) }
+    val plan = state.plans.firstOrNull { it.id == planId } ?: state.plans.firstOrNull()
+    val offer = purchaseOffer(plan)
 
     Column(
         modifier = Modifier
@@ -114,14 +119,6 @@ private fun CloudMainPage(
         ) {
             if (active) {
                 // 使っているとき
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(start = 4.dp),
-                ) {
-                    Box(Modifier.size(10.dp).background(extra.ok, CircleShape))
-                    Text(text = "使えます", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = extra.okText)
-                }
                 ListCard(
                     rows = listOf(
                         {
@@ -159,24 +156,31 @@ private fun CloudMainPage(
                         )
                     }
                 }
-                ListCard(
-                    rows = listOf(
-                        {
-                            // 無料期間は、Google Play がこの人に使えると返したときだけ出す。
-                            // そのあとの価格は、購入ボタンのすぐ上の説明に書く
-                            if (offer.trialLabel != null) {
-                                ListRow(icon = Icons.Outlined.CardGiftcard, label = offer.trialLabel)
-                            } else {
-                                ListRow(
-                                    icon = Icons.Outlined.Schedule,
-                                    label = "価格",
-                                    value = state.priceText ?: "確認中",
-                                    valueColor = extra.mute,
+                // 無料期間は、Google Play がこの人に使えると返したときだけ出す
+                offer.trialLabel?.let { label ->
+                    ListCard(rows = listOf({ ListRow(icon = Icons.Outlined.CardGiftcard, label = label) }))
+                }
+                if (plan == null) {
+                    ListCard(
+                        rows = listOf({
+                            ListRow(icon = Icons.Outlined.Schedule, label = "価格", value = "確認中", valueColor = extra.mute)
+                        }),
+                    )
+                } else {
+                    LfCard(radius = 22.dp) {
+                        Column(Modifier.selectableGroup()) {
+                            state.plans.forEachIndexed { index, item ->
+                                if (index > 0) ListDivider()
+                                PlanRow(
+                                    plan = item,
+                                    savingPercent = planSavingPercent(item, state.plans),
+                                    selected = item.id == plan.id,
+                                    onSelect = { planId = item.id },
                                 )
                             }
-                        },
-                    ),
-                )
+                        }
+                    }
+                }
             }
 
             // 同一 Wi-Fi とテザリングは、いつでも無料
@@ -237,7 +241,7 @@ private fun CloudMainPage(
                 }
                 val canStart = offer.terms != null && state.status != SubscriptionBilling.Status.PENDING
                 LfButton(
-                    onClick = { (context as? Activity)?.let { billing.launchPurchase(it) } },
+                    onClick = { if (plan != null) (context as? Activity)?.let { billing.launchPurchase(it, plan.id) } },
                     enabled = canStart,
                     height = 52.dp,
                     radius = 16.dp,
@@ -260,6 +264,43 @@ private fun CloudMainPage(
                 LfButtonLabel(if (hasFreeCode) "無料コードを変える" else "無料コードを入れる", size = 15)
             }
         }
+    }
+}
+
+/** 月払い・年払いを選ぶ 1 行 */
+@Composable
+private fun PlanRow(
+    plan: SubscriptionBilling.Plan,
+    savingPercent: Int?,
+    selected: Boolean,
+    onSelect: () -> Unit,
+) {
+    val extra = LinkFlowTheme.extra
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, onClick = onSelect, role = Role.RadioButton)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = MaterialTheme.colorScheme.primary,
+                unselectedColor = extra.off,
+            ),
+        )
+        Text(text = planLabel(plan), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = savingPercent?.let { "$it% お得" }.orEmpty(),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = extra.okText,
+            modifier = Modifier.weight(1f),
+        )
+        Text(text = plan.priceText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

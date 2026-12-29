@@ -19,6 +19,7 @@ import app.linkflow.android.data.SubscriptionBilling
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.Period
 
 /** play 版: Play Billing の定期購入 `linkflow_cloud` を扱う実装 */
 fun createSubscriptionBilling(
@@ -41,6 +42,8 @@ internal class PlayBillingGateway(
 
     private val _state = MutableStateFlow(SubscriptionBilling.State())
     override val state: StateFlow<SubscriptionBilling.State> = _state.asStateFlow()
+
+    private val trial = TrialReminderNotifier(context, authStore, manageSubscriptionUrl())
 
     @Volatile
     private var productDetails: ProductDetails? = null
@@ -76,7 +79,7 @@ internal class PlayBillingGateway(
                         } else {
                             _state.value.status
                         },
-                        canPurchase = false,
+                        plans = emptyList(),
                         message = "Google Play に接続できませんでした（コード ${result.responseCode}）",
                     )
                 }
@@ -87,6 +90,7 @@ internal class PlayBillingGateway(
     }
 
     override fun refresh() {
+        trial.schedule()
         withConnection {
             queryPurchases()
             queryProduct()
@@ -116,14 +120,9 @@ internal class PlayBillingGateway(
             val details = queryResult.productDetailsList.firstOrNull()
             if (result.responseCode == BillingClient.BillingResponseCode.OK && details != null) {
                 productDetails = details
-                val offer = pickOffer(details)
-                _state.value = _state.value.copy(
-                    canPurchase = offer != null,
-                    priceText = offer?.let { offerPriceText(it) },
-                    freeTrialPeriod = offer?.let { freeTrialPeriod(it) },
-                )
+                _state.value = _state.value.copy(plans = pickOffers(details).mapNotNull(::toPlan))
             } else {
-                _state.value = _state.value.copy(canPurchase = false)
+                _state.value = _state.value.copy(plans = emptyList())
             }
         }
     }
@@ -132,12 +131,24 @@ internal class PlayBillingGateway(
     private fun freeTrialPeriod(offer: ProductDetails.SubscriptionOfferDetails): String? =
         offer.pricingPhases.pricingPhaseList.firstOrNull { it.priceAmountMicros == 0L }?.billingPeriod
 
-    /** 無料期間のあるオファー（お試し）を優先し、なければ先頭のオファーを使う */
-    private fun pickOffer(details: ProductDetails): ProductDetails.SubscriptionOfferDetails? {
-        val offers = details.subscriptionOfferDetails.orEmpty()
-        return offers.firstOrNull { offer ->
-            offer.pricingPhases.pricingPhaseList.any { it.priceAmountMicros == 0L }
-        } ?: offers.firstOrNull()
+    /** 基本プラン（月払い・年払い）ごとに 1 つ、無料期間のあるオファーを優先して選ぶ。期間の短い順 */
+    private fun pickOffers(details: ProductDetails): List<ProductDetails.SubscriptionOfferDetails> =
+        details.subscriptionOfferDetails.orEmpty()
+            .groupBy { it.basePlanId }
+            .values
+            .map { offers -> offers.firstOrNull { freeTrialPeriod(it) != null } ?: offers.first() }
+            .sortedBy { toPlan(it)?.months ?: Int.MAX_VALUE }
+
+    private fun toPlan(offer: ProductDetails.SubscriptionOfferDetails): SubscriptionBilling.Plan? {
+        val phase = offer.pricingPhases.pricingPhaseList.lastOrNull() ?: return null
+        return SubscriptionBilling.Plan(
+            id = offer.basePlanId,
+            months = runCatching { Period.parse(phase.billingPeriod) }.getOrNull()
+                ?.takeIf { it.days == 0 }?.toTotalMonths()?.toInt()?.takeIf { it > 0 },
+            priceText = offerPriceText(offer) ?: return null,
+            priceMicros = phase.priceAmountMicros,
+            freeTrialPeriod = freeTrialPeriod(offer),
+        )
     }
 
     /** 無料期間のあとの通常価格を表示用の文字にする */
@@ -163,6 +174,8 @@ internal class PlayBillingGateway(
                 authStore.playSubscriptionActive = true
                 _state.value = _state.value.copy(status = SubscriptionBilling.Status.ACTIVE, message = null)
                 if (!purchased.isAcknowledged) acknowledge(purchased)
+                trial.onPurchased(purchased.purchaseTime, willRenew = purchased.isAutoRenewing)
+                checkTrialReminder()
             }
             pending != null -> {
                 _state.value = _state.value.copy(status = SubscriptionBilling.Status.PENDING, message = null)
@@ -170,12 +183,27 @@ internal class PlayBillingGateway(
             else -> {
                 authStore.playPurchaseToken = null
                 authStore.playSubscriptionActive = false
-                _state.value = _state.value.copy(status = SubscriptionBilling.Status.NOT_SUBSCRIBED, message = null)
+                trial.onNoPurchase()
+                _state.value = _state.value.copy(
+                    status = SubscriptionBilling.Status.NOT_SUBSCRIBED,
+                    trialReminder = null,
+                    message = null,
+                )
             }
         }
         if (before != (authStore.playPurchaseToken to authStore.playSubscriptionActive)) {
             onEntitlementChanged()
         }
+    }
+
+    /** 無料期間の終わりが近ければ知らせる */
+    fun checkTrialReminder() {
+        _state.value = _state.value.copy(trialReminder = trial.check())
+    }
+
+    override fun onTrialReminderSeen() {
+        trial.markShown()
+        _state.value = _state.value.copy(trialReminder = null)
     }
 
     private fun acknowledge(purchase: Purchase) {
@@ -189,9 +217,9 @@ internal class PlayBillingGateway(
         }
     }
 
-    override fun launchPurchase(activity: Activity) {
+    override fun launchPurchase(activity: Activity, planId: String) {
         val details = productDetails
-        val offer = details?.let { pickOffer(it) }
+        val offer = details?.let(::pickOffers)?.firstOrNull { it.basePlanId == planId }
         if (details == null || offer == null) {
             _state.value = _state.value.copy(message = "購入できる商品を取得できていません。少し待ってからもう一度お試しください")
             refresh()
@@ -204,6 +232,7 @@ internal class PlayBillingGateway(
         val flowParams = BillingFlowParams.newBuilder()
             .setProductDetailsParamsList(listOf(productParams))
             .build()
+        trial.onLaunchPurchase(freeTrialPeriod(offer), offerPriceText(offer))
         val result = client.launchBillingFlow(activity, flowParams)
         if (result.responseCode != BillingClient.BillingResponseCode.OK) {
             _state.value = _state.value.copy(message = "購入画面を開けませんでした（コード ${result.responseCode}）")
