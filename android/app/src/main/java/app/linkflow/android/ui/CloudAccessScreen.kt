@@ -24,7 +24,6 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Keyboard
-import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Wifi
@@ -41,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -126,18 +126,8 @@ private fun CloudMainPage(
                     rows = listOf(
                         {
                             ListRow(
-                                icon = Icons.Outlined.MonitorHeart,
-                                label = "状態",
-                                value = if (subscribed) "定期購入中" else "無料コード入力済み",
-                                valueColor = MaterialTheme.colorScheme.onSurface,
-                            )
-                        },
-                        {
-                            ListRow(
                                 icon = Icons.Default.Check,
-                                label = "使っているもの",
-                                value = if (subscribed) "定期購入" else "無料コード",
-                                valueColor = MaterialTheme.colorScheme.onSurface,
+                                label = if (subscribed) "定期購入中" else "無料コード入力済み",
                             )
                         },
                     ),
@@ -170,27 +160,22 @@ private fun CloudMainPage(
                     }
                 }
                 ListCard(
-                    rows = buildList<@Composable () -> Unit> {
-                        // 無料期間は、Google Play がこの人に使えると返したときだけ出す
-                        if (offer.trialLabel != null) {
-                            add {
+                    rows = listOf(
+                        {
+                            // 無料期間は、Google Play がこの人に使えると返したときだけ出す。
+                            // そのあとの価格は、購入ボタンのすぐ上の説明に書く
+                            if (offer.trialLabel != null) {
+                                ListRow(icon = Icons.Outlined.CardGiftcard, label = offer.trialLabel)
+                            } else {
                                 ListRow(
-                                    icon = Icons.Outlined.CardGiftcard,
-                                    label = "最初の ${offer.trialLabel}",
-                                    value = "無料",
-                                    valueColor = extra.okText,
+                                    icon = Icons.Outlined.Schedule,
+                                    label = "価格",
+                                    value = state.priceText ?: "確認中",
+                                    valueColor = extra.mute,
                                 )
                             }
-                        }
-                        add {
-                            ListRow(
-                                icon = Icons.Outlined.Schedule,
-                                label = if (offer.trialLabel != null) "そのあと" else "価格",
-                                value = state.priceText ?: "確認中",
-                                valueColor = extra.mute,
-                            )
-                        }
-                    },
+                        },
+                    ),
                 )
             }
 
@@ -250,15 +235,16 @@ private fun CloudMainPage(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     )
                 }
+                val canStart = offer.terms != null && state.status != SubscriptionBilling.Status.PENDING
                 LfButton(
                     onClick = { (context as? Activity)?.let { billing.launchPurchase(it) } },
-                    enabled = offer.terms != null && state.status != SubscriptionBilling.Status.PENDING,
+                    enabled = canStart,
                     height = 52.dp,
                     radius = 16.dp,
                     container = MaterialTheme.colorScheme.primary,
                     content = MaterialTheme.colorScheme.onPrimary,
                     border = null,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().dimmedUnless(canStart),
                 ) {
                     LfButtonIcon(Icons.Outlined.Cloud)
                     LfButtonLabel(offer.buttonLabel, size = 15)
@@ -329,6 +315,7 @@ private fun FreeCodePage(
             }
         }
         Spacer(Modifier.height(0.dp))
+        val action = freeCodeAction(input = code, saved = authStore.freeCode)
         LfButton(
             onClick = {
                 authStore.freeCode = code
@@ -341,16 +328,19 @@ private fun FreeCodePage(
                     onBack()
                 }
             },
-            enabled = code.isNotBlank() || authStore.freeCode != null,
+            enabled = action.enabled,
             height = 52.dp,
             radius = 16.dp,
             container = MaterialTheme.colorScheme.primary,
             content = MaterialTheme.colorScheme.onPrimary,
             border = null,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().dimmedUnless(action.enabled),
         ) {
             LfButtonIcon(Icons.Default.Check)
-            LfButtonLabel(if (code.isBlank()) "コードを消す" else "有効にする", size = 15)
+            LfButtonLabel(action.label, size = 15)
         }
     }
 }
+
+/** 押せないボタンを薄く見せる */
+private fun Modifier.dimmedUnless(enabled: Boolean): Modifier = if (enabled) this else alpha(0.4f)

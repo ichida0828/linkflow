@@ -129,7 +129,7 @@ internal fun cloudSettingsSub(billingEnabled: Boolean): SettingsSub =
 
 /**
  * 購入ボタンと、そのすぐ上に出す説明。
- * [trialLabel] は無料期間（例: 1 か月）。使えない人・まだ分からないときは null で、無料とは出さない。
+ * [trialLabel] は無料期間の見出し（例: 初月無料）。使えない人・まだ分からないときは null で、無料とは出さない。
  */
 internal data class PurchaseOffer(
     val trialLabel: String?,
@@ -145,7 +145,7 @@ internal fun purchaseOffer(state: SubscriptionBilling.State): PurchaseOffer {
     val cancel = "解約は、Google Play の「定期購入」からいつでもできます。"
     return if (trial != null) {
         PurchaseOffer(
-            trialLabel = trial,
+            trialLabel = if (state.freeTrialPeriod == "P1M") "初月無料" else "最初の $trial 無料",
             buttonLabel = "最初の $trial 無料で始める",
             terms = "無料期間の $trial が終わると、$price が自動で請求され、解約するまで続きます。" +
                 "無料期間中に解約すれば請求されません。$cancel",
@@ -157,6 +157,15 @@ internal fun purchaseOffer(state: SubscriptionBilling.State): PurchaseOffer {
             terms = "購入するとすぐに $price が請求され、解約するまで自動で更新されます。$cancel",
         )
     }
+}
+
+/** 無料コードの画面のボタン。消せるのは、保存したコードがあって欄を空にしたときだけ */
+internal data class FreeCodeAction(val label: String, val enabled: Boolean)
+
+internal fun freeCodeAction(input: String, saved: String?): FreeCodeAction = when {
+    input.isNotBlank() -> FreeCodeAction("有効にする", enabled = true)
+    saved != null -> FreeCodeAction("コードを消す", enabled = true)
+    else -> FreeCodeAction("有効にする", enabled = false)
 }
 
 /** 外出先の画面（公開版）で「使えます」と出すか。定期購入中か、無料コードを入れてあるとき */

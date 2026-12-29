@@ -562,7 +562,7 @@ private fun LinkFlowMainScreen(
             // 下のお知らせ（チップの上）
             notice?.takeIf { overlayStep == null }?.let { n ->
                 BottomNotice(
-                    text = if (n.tone == NoticeTone.ERROR) "⚠ ${n.text}" else if (n.action == NoticeAction.OPEN_CLOUD) "☁ ${n.text}" else n.text,
+                    text = if (n.tone == NoticeTone.ERROR) "⚠ ${n.text}" else n.text,
                     icon = when (n.tone) {
                         NoticeTone.ERROR -> Icons.Outlined.ErrorOutline
                         NoticeTone.WARNING ->

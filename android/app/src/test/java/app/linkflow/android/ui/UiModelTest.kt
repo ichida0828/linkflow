@@ -95,10 +95,25 @@ class UiModelTest {
     @Test
     fun 無料期間が使える人には無料期間と自動請求と価格と解約を出す() {
         val offer = purchaseOffer(State(canPurchase = true, priceText = "¥200 / 月", freeTrialPeriod = "P1M"))
-        assertEquals("1 か月", offer.trialLabel)
+        assertEquals("初月無料", offer.trialLabel)
         assertEquals("最初の 1 か月 無料で始める", offer.buttonLabel)
         val terms = offer.terms!!
         for (word in listOf("1 か月", "¥200 / 月", "自動で請求", "解約")) assertTrue(word, terms.contains(word))
+    }
+
+    @Test
+    fun 一か月でない無料期間は長さを見出しに出す() {
+        val offer = purchaseOffer(State(canPurchase = true, priceText = "¥200 / 月", freeTrialPeriod = "P7D"))
+        assertEquals("最初の 7 日 無料", offer.trialLabel)
+    }
+
+    @Test
+    fun 無料コードのボタンは何も入れていなければ押せない() {
+        assertEquals(FreeCodeAction("有効にする", enabled = false), freeCodeAction(input = "", saved = null))
+        assertEquals(FreeCodeAction("有効にする", enabled = true), freeCodeAction(input = "ABCD", saved = null))
+        assertEquals(FreeCodeAction("有効にする", enabled = true), freeCodeAction(input = "ABCD", saved = "WXYZ"))
+        // 保存したコードがあるときだけ、欄を空にして消せる
+        assertEquals(FreeCodeAction("コードを消す", enabled = true), freeCodeAction(input = " ", saved = "WXYZ"))
     }
 
     @Test
