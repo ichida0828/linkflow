@@ -51,8 +51,8 @@ android {
     defaultConfig {
         minSdk = 26
         targetSdk = 36
-        versionCode = 350
-        versionName = "3.5.0"
+        versionCode = 351
+        versionName = "3.5.1"
         buildConfigField("String", "PRIVACY_POLICY_URL", "\"https://ichida0828.github.io/linkflow/privacy-policy\"")
         // 画面は日本語のみなので、不要な他言語リソースを省く
         resourceConfigurations += listOf("ja", "en")
